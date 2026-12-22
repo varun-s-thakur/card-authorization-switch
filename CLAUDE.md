@@ -1,0 +1,105 @@
+# Card authorization switch
+
+A small card-payment switch that speaks ISO 8583 over TCP. A simulated acquirer sends authorization
+requests; the switch routes them by card range (BIN) to simulated issuers and handles timeouts,
+reversals, duplicates, issuer outages and load. Built from the public ISO 8583 spec only.
+
+**Status:** no application code yet. Setup (S0) is done; T01 designs milestone 1. Current task:
+`.claude/plans/current-task.json`.
+
+## Stack and modules
+
+| Decision | Choice |
+|---|---|
+| Language | Java 25 (LTS), no preview features. Virtual threads: one blocking virtual thread per connection |
+| TCP | Plain blocking sockets. Netty only if milestone 5 profiling shows a need |
+| ISO 8583 | Own parser for a ~15-field subset. Framing: 2-byte unsigned big-endian length prefix |
+| Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA) |
+| Tests | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service |
+| Build | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim` |
+| Later | `admin` (Spring Boot, read-only API) and `console/` (React + TypeScript) in milestone 7 |
+
+## Rules
+
+1. **Persist before send.** Commit a state change before the message that reflects it goes out. If the
+   commit fails or its outcome is unknown, send nothing.
+2. **68 vs 91.** `91`: the request never left the switch, nothing to reverse. `68`: it was sent but no
+   usable answer came in time; queue a `0420` reversal advice in SAF at once, even if the issuer is up.
+3. **Idempotency.** Key = acquirer ID + STAN + transmission date/time + inferred year, enforced by a
+   unique index in the journal, not only in memory. Never forward a request to an issuer twice.
+4. **Compare-and-set state changes:** `UPDATE ... WHERE id = ? AND state = ?`. Zero rows changed means
+   the caller lost a race: record an event, send nothing.
+5. **Bounded everything.** Every queue, map and executor has a cap and a stated policy when full. Every
+   socket read, connect, wait, lock and database call has a timeout.
+6. **Card numbers.** Never logged in full (first 6 and last 4 only). Encrypted at rest (AES-256-GCM, key
+   from the environment) and HMAC-hashed for matching. Test cards only: generated, Luhn-valid, BINs
+   starting with `99`. Never type a card-like number into a file.
+7. **Public spec only.** Nothing from any employer or client, no personal notes, nothing from `private/`
+   in tracked files. The repo is public.
+8. No Spring or web dependency in `iso`, `switch`, `issuer-sim` or `acquirer-sim`.
+9. Every behaviour change has a test. `.\gradlew.bat build` runs before a task is called done.
+10. Plain Java first. A library needs a reason written in `docs/design.md`.
+11. Money is `long` minor units. Time comes from an injected `Clock`. JVM and database sessions use UTC.
+12. Commit or push only when the user asks. Never force-push. Never push to `main` once it is on GitHub.
+
+## How to work here
+
+One task per session. The loop, in short (full text: `.claude/instructions/workflow.md`):
+
+1. **Settings first.** Run the `start-task` skill: read `.claude/plans/current-task.json`, show the
+   recommended model, effort and mode against what is active, and **wait for the user's "go"**.
+2. **Load only what the task needs:** `instructions/workflow.md`, the task spec in
+   `.claude/plans/tasks/<id>.md`, the `docs/design.md` sections that `knowledge/design-index.md` names,
+   matching lines of `knowledge/code-map.md` and `knowledge/lessons.md`. Not whole folders.
+3. **Check the ground:** Docker running if tests need it, right branch, clean tree, tests green.
+4. **Work** in small steps, tests with code. If the spec's approach proves wrong, stop and say so.
+5. **Finish gate:** run the `finish-task` skill. Fill every row of `.claude/logs/gates/<id>.md` with
+   evidence, write the next session's prompt to `.claude/plans/next-session.md`, back up to OneDrive.
+6. **Hand over:** what changed, test result, open points, commit commands, the next prompt in a code
+   block, then `TASK COMPLETE: <id>` on a line of its own. The Stop hook checks the gate; if it blocks,
+   the task is not complete.
+
+When this file and a spec disagree, say so and ask. A cheaper model or lower effort is better when the
+task allows it (`.claude/instructions/model-routing.md`).
+
+## What Claude Code does not load by itself
+
+Read these on purpose, when the loop says so. Do not `@import` them: imports cost tokens every session.
+
+| Folder | Holds | Read when |
+|---|---|---|
+| `.claude/instructions/` | workflow, model routing, testing, git | Step 2 of the loop; `testing.md` before running tests; `git.md` before any git work |
+| `.claude/knowledge/` | environment, design index, code map, lessons | Environment: first build or tool trouble. Others: step 2 |
+| `.claude/templates/` | task spec, gate report, session prompt, benchmark entry, design section | When writing that kind of file |
+| `.claude/plans/`, `.claude/logs/` | the current task, specs, gate files, logs (git-ignored) | Step 1 and step 5 |
+
+`.claude/rules/*.md` load by themselves when a matching file is read. Skills and agents are listed in
+`.claude/README.md`. Use an agent only when it keeps a lot of output out of the main session.
+
+## Design notes
+
+`docs/design.md` (written from T01) holds every decision with its reason. Read only the section that
+`.claude/knowledge/design-index.md` points to, never the whole file. Behaviour changes update the same
+section in the same change.
+
+## Commands
+
+Windows. Use PowerShell, or Claude's Bash tool (Git Bash). `bash` inside PowerShell starts WSL, which is
+not what you want.
+
+| Command | Does |
+|---|---|
+| `node --test .claude/hooks/test/` | Hook tests (about 10 s) |
+| `node .claude/hooks/finish-gate.mjs --check <id>` | Check a task's gate file by hand |
+
+T02 adds `.\gradlew.bat build` and the test commands; later tasks add the run commands.
+
+## Safety
+
+- Hooks (`.claude/hooks/`) block force push, push to `main` after the first push, edits to tracked
+  migrations and writes to `.env` or key files. They ask before `git push`, `terraform apply/destroy`,
+  AWS create/delete and Luhn-valid numbers outside the `99` BINs. Do not work around a block: say why it
+  fired and ask.
+- Docker Compose maps PostgreSQL 18 to host port **5433**. Never point the switch, tests or a benchmark at
+  a PostgreSQL service on 5432.
+- Laptop numbers are for before/after only. A number quoted publicly comes from the EC2 run (T33).

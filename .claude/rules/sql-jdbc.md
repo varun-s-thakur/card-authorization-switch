@@ -1,0 +1,56 @@
+---
+paths:
+  - "**/*.sql"
+  - "**/Journal*.java"
+  - "**/Saf*.java"
+  - "**/Database*.java"
+---
+
+Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
+
+# SQL and JDBC rules (PostgreSQL 18, Flyway, HikariCP)
+
+## Statements
+
+- **Bind parameters only.** No string concatenation into SQL, ever, including table names that come
+  from input.
+- **Compare-and-set state changes:** `UPDATE ... SET state = ? WHERE id = ? AND state = ?`, and check
+  the returned row count. Zero rows means the caller lost the race: record an event, send nothing. In
+  PostgreSQL 18, `RETURNING OLD.state, NEW.state` can return both sides in one statement.
+- **Idempotency lives in a unique index**, not in memory. Insert and handle the unique violation
+  (`ON CONFLICT DO NOTHING` plus a row-count check, or catch SQLState `23505`).
+- **SAF and other queues:** `SELECT ... FOR UPDATE SKIP LOCKED` with a `LIMIT`. SKIP LOCKED gives a
+  deliberately inconsistent view; that is fine for a queue, wrong for anything that must see every row.
+- Every polling query has an index that serves its `WHERE` and `ORDER BY`. Check with `EXPLAIN`.
+- Select the columns you need; no `SELECT *` in application code.
+
+## Transactions and connections
+
+- **Short transactions.** No network call, sleep or wait inside one. Persist first, commit, then send.
+- If a commit fails or its outcome is unknown, send nothing (see `CLAUDE.md` rule 1).
+- Set `autoCommit` deliberately; commit or roll back on every path; close in try-with-resources.
+- Every call has a timeout: Hikari `connectionTimeout`, `maxLifetime` below the server's limit,
+  `Statement.setQueryTimeout`, and `socketTimeout`/`connectTimeout` in the JDBC URL.
+- Pool size is a decision recorded in `design.md`, not the default.
+- **`LISTEN` uses one dedicated connection outside the pool**, held for the life of the process, and it
+  reconnects and re-`LISTEN`s after a failure. `NOTIFY` payloads must stay under 8000 bytes: send a key,
+  not data. Notifications are delivered only after the sending transaction commits, and a full queue
+  makes the sender's commit fail. A notification is a hint to refresh, never the only source of truth:
+  reload on startup and on reconnect.
+
+## Schema
+
+- `timestamptz` for every instant. JVM and database sessions run in UTC (`-Duser.timezone=UTC`,
+  `SET TIME ZONE 'UTC'` or the URL option), so no Windows time-zone name ever reaches the server.
+- Money as `bigint` minor units plus a currency column. PAN: ciphertext (`bytea`) plus HMAC hash for
+  matching, and the first 6 and last 4 as masked text. No full PAN column.
+- Constraints in the schema: `NOT NULL`, `CHECK` on state values, foreign keys, unique keys.
+- Primary keys: `bigint` identity, or `uuidv7()` (new in PostgreSQL 18) when ids are made outside the
+  database. Say which in `design.md`.
+
+## Migrations (Flyway)
+
+- Append-only once committed: never edit a tracked `V` file; add a new one. The guard hook enforces it.
+- One concern per migration; name it for what it does (`V3__add_saf_retry_columns.sql`).
+- Test migrations from scratch in the integration tests (Testcontainers `postgres:18-alpine`), never
+  against the local service on port 5432.

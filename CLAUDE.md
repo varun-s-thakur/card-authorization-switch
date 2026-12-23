@@ -4,8 +4,8 @@ A small card-payment switch that speaks ISO 8583 over TCP. A simulated acquirer 
 requests; the switch routes them by card range (BIN) to simulated issuers and handles timeouts,
 reversals, duplicates, issuer outages and load. Built from the public ISO 8583 spec only.
 
-**Status:** no application code yet. Setup (S0) is done; T01 designs milestone 1. Current task:
-`.claude/plans/current-task.json`.
+**Status:** no application code yet. Setup (S0) and the milestone 1 design (T01) are done; T02 builds the
+skeleton. Current task: `.claude/plans/current-task.json`.
 
 ## Stack and modules
 
@@ -13,7 +13,7 @@ reversals, duplicates, issuer outages and load. Built from the public ISO 8583 s
 | -------- | -------------------------------------------------------------------------------------------------------- |
 | Language | Java 25 (LTS), no preview features. Virtual threads: one blocking virtual thread per connection          |
 | TCP      | Plain blocking sockets. Netty only if milestone 5 profiling shows a need                                 |
-| ISO 8583 | Own parser for a ~15-field subset. Framing: 2-byte unsigned big-endian length prefix                     |
+| ISO 8583 | Own parser for a 16-field subset. Framing: 2-byte unsigned big-endian length prefix                      |
 | Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA)                                                     |
 | Tests    | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service              |
 | Build    | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim` |

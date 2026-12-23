@@ -36,6 +36,8 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     jvmArgs("-Duser.timezone=UTC")
+    // Gradle does not pass its own -D properties on to the test JVM.
+    providers.systemProperty("fuzz.seed").orNull?.let { systemProperty("fuzz.seed", it) }
     testLogging {
         events("failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

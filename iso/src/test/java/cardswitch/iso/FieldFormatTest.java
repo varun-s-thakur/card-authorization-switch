@@ -156,8 +156,9 @@ class FieldFormatTest {
 
   @Test
   void cardNumber_isAcceptedFromTwelveToNineteenDigits() {
-    for (int length : new int[] { 12, 19 }) {
-      IsoMessage message = IsoMessage.builder(Mti.AUTHORIZATION_REQUEST).set(Field.PAN, card(length)).build();
+    for (int length : new int[] {12, 19}) {
+      IsoMessage message =
+          IsoMessage.builder(Mti.AUTHORIZATION_REQUEST).set(Field.PAN, card(length)).build();
 
       assertThat(message.pan().orElseThrow().digits().length()).isEqualTo(length);
     }

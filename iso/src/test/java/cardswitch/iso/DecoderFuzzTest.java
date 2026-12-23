@@ -12,10 +12,7 @@ import java.util.TreeSet;
 import java.util.random.RandomGenerator;
 import org.junit.jupiter.api.Test;
 
-/**
- * The decoder gives a result for anything. Repeat a failing run with
- * {@code -Dfuzz.seed=<n>}.
- */
+/** The decoder gives a result for anything. Repeat a failing run with {@code -Dfuzz.seed=<n>}. */
 class DecoderFuzzTest {
 
   private static final long SEED = Long.getLong("fuzz.seed", 20_261_223L);
@@ -24,7 +21,8 @@ class DecoderFuzzTest {
   @Test
   void changedValidMessages_alwaysGetAResult() {
     RandomGenerator random = new SplittableRandom(SEED);
-    List<byte[]> samples = Arrays.stream(Mti.values()).map(mti -> IsoCodec.encode(SampleMessages.of(mti))).toList();
+    List<byte[]> samples =
+        Arrays.stream(Mti.values()).map(mti -> IsoCodec.encode(SampleMessages.of(mti))).toList();
 
     for (int run = 0; run < RUNS; run++) {
       byte[] input = samples.get(random.nextInt(samples.size()));
@@ -121,17 +119,18 @@ class DecoderFuzzTest {
         assertMasked(invalid.validFields(), context);
       }
       case DecodeResult.Unreadable unreadable ->
-        assertThat(unreadable.offset())
-            .as("offset inside the message, %s", context)
-            .isBetween(0, input.length);
+          assertThat(unreadable.offset())
+              .as("offset inside the message, %s", context)
+              .isBetween(0, input.length);
     }
   }
 
   private static void assertMasked(IsoMessage message, String context) {
     message
         .pan()
-        .ifPresent(pan -> assertThat(message.toString().contains(pan.digits()))
-            .as("full card number printed, %s", context)
-            .isFalse());
+        .ifPresent(pan ->
+            assertThat(message.toString().contains(pan.digits()))
+                .as("full card number printed, %s", context)
+                .isFalse());
   }
 }

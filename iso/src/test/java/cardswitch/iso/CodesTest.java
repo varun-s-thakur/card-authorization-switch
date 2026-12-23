@@ -12,15 +12,15 @@ class CodesTest {
 
   @ParameterizedTest
   @CsvSource({
-      "0800, 0810",
-      "0100, 0110",
-      "0400, 0410",
-      "0420, 0430",
-      "0421, 0430",
-      "0810,",
-      "0110,",
-      "0410,",
-      "0430,"
+    "0800, 0810",
+    "0100, 0110",
+    "0400, 0410",
+    "0420, 0430",
+    "0421, 0430",
+    "0810,",
+    "0110,",
+    "0410,",
+    "0430,"
   })
   void eachType_knowsWhatAnswersIt(String request, String response) {
     Mti mti = Mti.fromCode(request).orElseThrow();

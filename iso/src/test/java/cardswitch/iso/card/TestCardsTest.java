@@ -41,7 +41,7 @@ class TestCardsTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = { "401234", "989999", "199999", "99999", "999999999", "99999a", "" })
+  @ValueSource(strings = {"401234", "989999", "199999", "99999", "999999999", "99999a", ""})
   void generate_refusesABinThatIsNotSixToEightDigitsStartingWith99(String bin) {
     assertThatThrownBy(() -> TestCards.generate(bin, 16, new SplittableRandom(SEED)))
         .isInstanceOf(IllegalArgumentException.class)
@@ -50,7 +50,7 @@ class TestCardsTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = { -1, 0, 11, 20 })
+  @ValueSource(ints = {-1, 0, 11, 20})
   void generate_refusesALengthOutside12To19(int length) {
     assertThatThrownBy(() -> TestCards.generate("999999", length, new SplittableRandom(SEED)))
         .isInstanceOf(IllegalArgumentException.class)

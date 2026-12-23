@@ -12,15 +12,11 @@ import java.util.StringJoiner;
 import java.util.regex.Pattern;
 
 /**
- * One message: its type and its fields. It can't be changed once built. Values
- * are stored as they
- * are on the wire, padding included, and each follows its field's format.
- * Whether the right fields
+ * One message: its type and its fields. It can't be changed once built. Values are stored as they
+ * are on the wire, padding included, and each follows its field's format. Whether the right fields
  * are present for the type is not checked here but by {@link IsoCodec}.
  *
- * <p>
- * The card number is held only as a {@link Pan}, so no printed form of a
- * message shows it in
+ * <p>The card number is held only as a {@link Pan}, so no printed form of a message shows it in
  * full.
  */
 public final class IsoMessage {
@@ -63,8 +59,7 @@ public final class IsoMessage {
   /**
    * A field's value as on the wire.
    *
-   * @throws IllegalArgumentException for {@link Field#PAN}, which is read with
-   *                                  {@link #pan()}
+   * @throws IllegalArgumentException for {@link Field#PAN}, which is read with {@link #pan()}
    */
   public Optional<String> get(Field field) {
     if (field == Field.PAN) {
@@ -87,9 +82,7 @@ public final class IsoMessage {
     return get(Field.RESPONSE_CODE).flatMap(ResponseCode::fromCode);
   }
 
-  /**
-   * What the encoder writes for a field that is present, the card number in full.
-   */
+  /** What the encoder writes for a field that is present, the card number in full. */
   String wireValue(Field field) {
     return field == Field.PAN ? pan.orElseThrow().digits() : get(field).orElseThrow();
   }
@@ -108,8 +101,7 @@ public final class IsoMessage {
   }
 
   /**
-   * The fields as on the wire, except that the card number is masked, and so is a
-   * run of 12 or more
+   * The fields as on the wire, except that the card number is masked, and so is a run of 12 or more
    * digits in the merchant ID, where a sender could have put one.
    */
   @Override
@@ -142,9 +134,8 @@ public final class IsoMessage {
     /**
      * Sets a field. A short value of a fixed-width field is padded.
      *
-     * @throws IllegalArgumentException if the value is empty, too long or breaks
-     *                                  the field's format
-     * @throws IllegalStateException    if the field is already set
+     * @throws IllegalArgumentException if the value is empty, too long or breaks the field's format
+     * @throws IllegalStateException if the field is already set
      */
     public Builder set(Field field, String value) {
       String wireValue = field.pad(value);

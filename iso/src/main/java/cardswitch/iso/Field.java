@@ -3,10 +3,7 @@ package cardswitch.iso;
 import java.util.Arrays;
 import java.util.Optional;
 
-/**
- * The data fields of the subset, declared in ascending order, which is their
- * order on the wire.
- */
+/** The data fields of the subset, declared in ascending order, which is their order on the wire. */
 public enum Field {
   PAN(2, 12, 19, Layout.LLVAR, ContentRule.DIGITS),
   PROCESSING_CODE(3, 6, 6, Layout.ZERO_FILLED, ContentRule.DIGITS),
@@ -63,10 +60,7 @@ public enum Field {
         && content.accepts(wireValue);
   }
 
-  /**
-   * Fills a short value to the fixed width. A value that is too long comes back
-   * as it is.
-   */
+  /** Fills a short value to the fixed width. A value that is too long comes back as it is. */
   String pad(String value) {
     int missing = Math.max(0, maxLength - value.length());
     return switch (layout) {

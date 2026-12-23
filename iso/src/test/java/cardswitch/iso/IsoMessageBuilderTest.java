@@ -66,7 +66,8 @@ class IsoMessageBuilderTest {
 
   @Test
   void fields_areListedInAscendingOrder() {
-    IsoMessage message = builder.set(Field.CURRENCY, "840").set(Field.STAN, "1").pan(SampleMessages.card()).build();
+    IsoMessage message =
+        builder.set(Field.CURRENCY, "840").set(Field.STAN, "1").pan(SampleMessages.card()).build();
 
     assertThat(message.fields()).containsExactly(Field.PAN, Field.STAN, Field.CURRENCY);
   }

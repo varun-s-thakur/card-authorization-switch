@@ -4,23 +4,19 @@ import cardswitch.iso.Pan;
 import java.util.random.RandomGenerator;
 
 /**
- * The only source of card numbers. Every number it makes starts with
- * {@code 99}, a prefix no card
+ * The only source of card numbers. Every number it makes starts with {@code 99}, a prefix no card
  * scheme issues, and passes the Luhn check.
  */
 public final class TestCards {
 
-  private TestCards() {
-  }
+  private TestCards() {}
 
   /**
-   * A card number of {@code length} digits: the BIN, random digits, then the Luhn
-   * check digit.
+   * A card number of {@code length} digits: the BIN, random digits, then the Luhn check digit.
    *
-   * @param bin    6 to 8 digits starting with {@code 99}
+   * @param bin 6 to 8 digits starting with {@code 99}
    * @param length total number of digits, 12 to 19
-   * @throws IllegalArgumentException if the BIN or the length is outside those
-   *                                  rules
+   * @throws IllegalArgumentException if the BIN or the length is outside those rules
    */
   public static Pan generate(String bin, int length, RandomGenerator random) {
     if (bin.length() < 6

@@ -11,15 +11,15 @@ class BitmapTest {
 
   @ParameterizedTest
   @CsvSource({
-      "1, 0, 128",
-      "2, 0, 64",
-      "8, 0, 1",
-      "9, 1, 128",
-      "64, 7, 1",
-      "65, 8, 128",
-      "70, 8, 4",
-      "90, 11, 64",
-      "128, 15, 1"
+    "1, 0, 128",
+    "2, 0, 64",
+    "8, 0, 1",
+    "9, 1, 128",
+    "64, 7, 1",
+    "65, 8, 128",
+    "70, 8, 4",
+    "90, 11, 64",
+    "128, 15, 1"
   })
   void write_putsABitInItsByte_andReadGivesItBack(int bit, int byteIndex, int mask) {
     byte[] bitmaps = Bitmap.write(List.of(bit));

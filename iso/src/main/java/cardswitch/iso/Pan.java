@@ -1,8 +1,7 @@
 package cardswitch.iso;
 
 /**
- * A card number. It prints itself masked; only {@link #digits()} gives the full
- * value.
+ * A card number. It prints itself masked; only {@link #digits()} gives the full value.
  *
  * @param digits 12 to 19 digits. The Luhn check is not part of this rule.
  */

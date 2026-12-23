@@ -34,7 +34,7 @@ public enum Mti {
       case REVERSAL_REQUEST -> Optional.of(REVERSAL_RESPONSE);
       case REVERSAL_ADVICE, REVERSAL_ADVICE_REPEAT -> Optional.of(REVERSAL_ADVICE_RESPONSE);
       case NETWORK_RESPONSE, AUTHORIZATION_RESPONSE, REVERSAL_RESPONSE, REVERSAL_ADVICE_RESPONSE ->
-        Optional.empty();
+          Optional.empty();
     };
   }
 

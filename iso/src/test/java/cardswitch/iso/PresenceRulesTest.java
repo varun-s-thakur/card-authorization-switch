@@ -13,17 +13,14 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 /**
- * The table of docs/design.md section 13 and the error-reply rule, through both
- * the encoder and the
+ * The table of docs/design.md section 13 and the error-reply rule, through both the encoder and the
  * decoder.
  */
 class PresenceRulesTest {
 
   /**
-   * The table as the design has it, typed again here. One letter per field, in
-   * the order of the
-   * columns, which is the order of {@link Field}: M mandatory, E echo, 1 and 2
-   * the conditions C1
+   * The table as the design has it, typed again here. One letter per field, in the order of the
+   * columns, which is the order of {@link Field}: M mandatory, E echo, 1 and 2 the conditions C1
    * and C2, a dot for not allowed.
    */
   private static String row(Mti mti) {
@@ -63,9 +60,9 @@ class PresenceRulesTest {
     return switch (result) {
       case DecodeResult.Valid valid -> List.of();
       case DecodeResult.Invalid invalid ->
-        invalid.violations().stream()
-            .map(v -> v.kind() + " field " + v.field().number())
-            .toList();
+          invalid.violations().stream()
+              .map(v -> v.kind() + " field " + v.field().number())
+              .toList();
       case DecodeResult.Unreadable unreadable -> throw new AssertionError(unreadable);
     };
   }
@@ -121,16 +118,16 @@ class PresenceRulesTest {
           assertThat(violations(mti, with)).as("%s present", description).isEmpty();
         }
         case '.' ->
-          assertThat(violations(mti, with))
-              .as(description)
-              .containsExactly("NOT_ALLOWED field " + field.number());
+            assertThat(violations(mti, with))
+                .as(description)
+                .containsExactly("NOT_ALLOWED field " + field.number());
         default -> throw new AssertionError("unknown letter in " + row(mti));
       }
     }
   }
 
   @ParameterizedTest
-  @CsvSource({ "05", "12", "30", "91" })
+  @CsvSource({"05", "12", "30", "91"})
   void authorizationCode_isNotAllowedUnlessApproved(String code) {
     SortedMap<Integer, String> fields = sample(Mti.AUTHORIZATION_RESPONSE);
     fields.put(39, code);
@@ -144,14 +141,14 @@ class PresenceRulesTest {
 
   @ParameterizedTest
   @CsvSource({
-      "NETWORK_RESPONSE, 30",
-      "NETWORK_RESPONSE, 12",
-      "AUTHORIZATION_RESPONSE, 30",
-      "AUTHORIZATION_RESPONSE, 12",
-      "REVERSAL_RESPONSE, 30",
-      "REVERSAL_RESPONSE, 12",
-      "REVERSAL_ADVICE_RESPONSE, 30",
-      "REVERSAL_ADVICE_RESPONSE, 12"
+    "NETWORK_RESPONSE, 30",
+    "NETWORK_RESPONSE, 12",
+    "AUTHORIZATION_RESPONSE, 30",
+    "AUTHORIZATION_RESPONSE, 12",
+    "REVERSAL_RESPONSE, 30",
+    "REVERSAL_RESPONSE, 12",
+    "REVERSAL_ADVICE_RESPONSE, 30",
+    "REVERSAL_ADVICE_RESPONSE, 12"
   })
   void errorReply_mayLeaveOutAnyEchoField_butNothingElseIsRelaxed(Mti mti, String code) {
     SortedMap<Integer, String> reply = sample(mti);
@@ -181,7 +178,7 @@ class PresenceRulesTest {
   }
 
   @ParameterizedTest
-  @CsvSource({ "30", "12" })
+  @CsvSource({"30", "12"})
   void errorReply_stillRejectsAMalformedEchoField(String code) {
     for (Mti mti : Mti.values()) {
       for (Field field : echoFields(mti)) {
@@ -203,7 +200,7 @@ class PresenceRulesTest {
   }
 
   @ParameterizedTest
-  @CsvSource({ "00", "05", "14", "51", "61", "68", "91", "94", "96" })
+  @CsvSource({"00", "05", "14", "51", "61", "68", "91", "94", "96"})
   void anyOtherCode_needsEveryEchoField(String code) {
     for (Mti mti : Mti.values()) {
       for (Field field : echoFields(mti)) {
@@ -240,7 +237,7 @@ class PresenceRulesTest {
     assertThat(decoderViolations(Mti.NETWORK_RESPONSE, reply))
         .containsExactly("MISSING field 7", "BAD_FORMAT field 39");
     assertThatThrownBy(
-        () -> IsoMessage.builder(Mti.NETWORK_RESPONSE).set(Field.RESPONSE_CODE, "ZZ"))
+            () -> IsoMessage.builder(Mti.NETWORK_RESPONSE).set(Field.RESPONSE_CODE, "ZZ"))
         .isInstanceOf(IllegalArgumentException.class);
   }
 }

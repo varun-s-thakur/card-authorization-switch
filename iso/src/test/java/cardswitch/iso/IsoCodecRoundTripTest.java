@@ -11,57 +11,55 @@ import org.junit.jupiter.params.provider.EnumSource;
 class IsoCodecRoundTripTest {
 
   /**
-   * The echo request of docs/design.md section 12, without its length prefix,
-   * typed from there. A
-   * round trip alone can't see an error that both directions share; these bytes
-   * can.
+   * The echo request of docs/design.md section 12, without its length prefix, typed from there. A
+   * round trip alone can't see an error that both directions share; these bytes can.
    */
   private static final byte[] GOLDEN_ECHO = {
-      // MTI 0800
-      0x30,
-      0x38,
-      0x30,
-      0x30,
-      // primary bitmap: bits 1, 7, 11
-      (byte) 0x82,
-      0x20,
-      0x00,
-      0x00,
-      0x00,
-      0x00,
-      0x00,
-      0x00,
-      // secondary bitmap: bit 70
-      0x04,
-      0x00,
-      0x00,
-      0x00,
-      0x00,
-      0x00,
-      0x00,
-      0x00,
-      // field 7
-      0x31,
-      0x32,
-      0x32,
-      0x33,
-      0x30,
-      0x39,
-      0x33,
-      0x38,
-      0x31,
-      0x37,
-      // field 11
-      0x30,
-      0x30,
-      0x30,
-      0x30,
-      0x30,
-      0x31,
-      // field 70
-      0x33,
-      0x30,
-      0x31
+    // MTI 0800
+    0x30,
+    0x38,
+    0x30,
+    0x30,
+    // primary bitmap: bits 1, 7, 11
+    (byte) 0x82,
+    0x20,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    // secondary bitmap: bit 70
+    0x04,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    // field 7
+    0x31,
+    0x32,
+    0x32,
+    0x33,
+    0x30,
+    0x39,
+    0x33,
+    0x38,
+    0x31,
+    0x37,
+    // field 11
+    0x30,
+    0x30,
+    0x30,
+    0x30,
+    0x30,
+    0x31,
+    // field 70
+    0x33,
+    0x30,
+    0x31
   };
 
   private static IsoMessage goldenEcho() {

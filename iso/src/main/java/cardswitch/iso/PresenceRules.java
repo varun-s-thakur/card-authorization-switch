@@ -9,18 +9,14 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Which fields each message type carries, and the error-reply rule:
- * docs/design.md section 13. The
+ * Which fields each message type carries, and the error-reply rule: docs/design.md section 13. The
  * encoder and the decoder both ask here.
  */
 final class PresenceRules {
 
   private enum Presence {
     MANDATORY,
-    /**
-     * Mandatory, except in a reply that reports a format error or an invalid
-     * transaction.
-     */
+    /** Mandatory, except in a reply that reports a format error or an invalid transaction. */
     ECHO,
     /** Mandatory in an approval, not allowed otherwise. */
     IF_APPROVED,
@@ -29,23 +25,21 @@ final class PresenceRules {
 
   private static final Map<Mti, Map<Field, Presence>> TABLE = table();
 
-  private PresenceRules() {
-  }
+  private PresenceRules() {}
 
   /**
    * The fields that are missing or not allowed, in ascending field order.
    *
-   * @param wellFormed the message, holding only the fields that passed their
-   *                   format rule
-   * @param malformed  fields that were present but failed it. They are already
-   *                   reported, so they are
-   *                   not judged again here.
+   * @param wellFormed the message, holding only the fields that passed their format rule
+   * @param malformed fields that were present but failed it. They are already reported, so they are
+   *     not judged again here.
    */
   static List<Violation> check(IsoMessage wellFormed, Set<Field> malformed) {
     Map<Field, Presence> row = TABLE.get(wellFormed.mti());
     Optional<ResponseCode> code = wellFormed.responseCode();
-    boolean errorReply = code.equals(Optional.of(ResponseCode.FORMAT_ERROR))
-        || code.equals(Optional.of(ResponseCode.INVALID_TRANSACTION));
+    boolean errorReply =
+        code.equals(Optional.of(ResponseCode.FORMAT_ERROR))
+            || code.equals(Optional.of(ResponseCode.INVALID_TRANSACTION));
     boolean approved = code.equals(Optional.of(ResponseCode.APPROVED));
 
     List<Violation> violations = new ArrayList<>();
@@ -55,9 +49,10 @@ final class PresenceRules {
       }
       Presence presence = row.get(field);
       boolean present = wellFormed.has(field);
-      boolean required = presence == Presence.MANDATORY
-          || (presence == Presence.ECHO && !errorReply)
-          || (presence == Presence.IF_APPROVED && approved);
+      boolean required =
+          presence == Presence.MANDATORY
+              || (presence == Presence.ECHO && !errorReply)
+              || (presence == Presence.IF_APPROVED && approved);
       boolean forbidden = presence == null || (presence == Presence.IF_APPROVED && !approved);
       if (required && !present) {
         violations.add(violation(Violation.Kind.MISSING, field));
@@ -84,12 +79,12 @@ final class PresenceRules {
     Map<Field, Presence> row = new EnumMap<>(Field.class);
     switch (mti) {
       case NETWORK_REQUEST ->
-        add(
-            row,
-            Presence.MANDATORY,
-            Field.TRANSMISSION_DATE_TIME,
-            Field.STAN,
-            Field.NETWORK_MANAGEMENT_CODE);
+          add(
+              row,
+              Presence.MANDATORY,
+              Field.TRANSMISSION_DATE_TIME,
+              Field.STAN,
+              Field.NETWORK_MANAGEMENT_CODE);
       case NETWORK_RESPONSE -> {
         add(
             row,
@@ -100,21 +95,21 @@ final class PresenceRules {
         add(row, Presence.MANDATORY, Field.RESPONSE_CODE);
       }
       case AUTHORIZATION_REQUEST ->
-        add(
-            row,
-            Presence.MANDATORY,
-            Field.PAN,
-            Field.PROCESSING_CODE,
-            Field.AMOUNT,
-            Field.TRANSMISSION_DATE_TIME,
-            Field.STAN,
-            Field.LOCAL_TIME,
-            Field.LOCAL_DATE,
-            Field.ACQUIRER_ID,
-            Field.RETRIEVAL_REFERENCE,
-            Field.TERMINAL_ID,
-            Field.MERCHANT_ID,
-            Field.CURRENCY);
+          add(
+              row,
+              Presence.MANDATORY,
+              Field.PAN,
+              Field.PROCESSING_CODE,
+              Field.AMOUNT,
+              Field.TRANSMISSION_DATE_TIME,
+              Field.STAN,
+              Field.LOCAL_TIME,
+              Field.LOCAL_DATE,
+              Field.ACQUIRER_ID,
+              Field.RETRIEVAL_REFERENCE,
+              Field.TERMINAL_ID,
+              Field.MERCHANT_ID,
+              Field.CURRENCY);
       case AUTHORIZATION_RESPONSE -> {
         addEchoedByResponses(row);
         add(row, Presence.IF_APPROVED, Field.AUTHORIZATION_CODE);
@@ -147,8 +142,7 @@ final class PresenceRules {
   }
 
   /**
-   * What an answer to an authorization or a reversal has in common. The card
-   * number is not in it.
+   * What an answer to an authorization or a reversal has in common. The card number is not in it.
    */
   private static void addEchoedByResponses(Map<Field, Presence> row) {
     add(

@@ -3,14 +3,12 @@ package cardswitch.iso.card;
 /** The Luhn check digit of a card number. */
 public final class Luhn {
 
-  private Luhn() {
-  }
+  private Luhn() {}
 
   /**
    * The digit that makes {@code digits} pass the Luhn check when it is appended.
    *
-   * @throws IllegalArgumentException if {@code digits} is empty or holds anything
-   *                                  but 0 to 9
+   * @throws IllegalArgumentException if {@code digits} is empty or holds anything but 0 to 9
    */
   public static int checkDigit(CharSequence digits) {
     if (!isDigits(digits)) {
@@ -32,10 +30,7 @@ public final class Luhn {
     return (10 - sum % 10) % 10;
   }
 
-  /**
-   * Whether the last digit of {@code digits} is the check digit of the digits
-   * before it.
-   */
+  /** Whether the last digit of {@code digits} is the check digit of the digits before it. */
   public static boolean isValid(CharSequence digits) {
     int last = digits.length() - 1;
     return last > 0

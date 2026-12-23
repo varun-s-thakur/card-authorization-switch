@@ -16,12 +16,13 @@ class PanTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = { 12, 16, 19 })
+  @ValueSource(ints = {12, 16, 19})
   void masked_keepsTheFirstSixAndLastFour(int length) {
     Pan pan = card(length);
     String digits = pan.digits();
 
-    String expected = digits.substring(0, 6) + "*".repeat(length - 10) + digits.substring(length - 4);
+    String expected =
+        digits.substring(0, 6) + "*".repeat(length - 10) + digits.substring(length - 4);
 
     // Compared as booleans: if masking breaks, a failure must not print the number.
     assertThat(pan.masked().equals(expected)).as("masked()").isTrue();
@@ -29,29 +30,32 @@ class PanTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = { 12, 16, 19 })
+  @ValueSource(ints = {12, 16, 19})
   void printedForms_neverHoldTheFullNumber(int length) {
     Pan pan = card(length);
     IsoMessage message = IsoMessage.builder(Mti.AUTHORIZATION_REQUEST).pan(pan).build();
-    Violation violation = new Violation(Violation.Kind.MISSING, Field.STAN, Violation.NOT_ON_WIRE, 0);
+    Violation violation =
+        new Violation(Violation.Kind.MISSING, Field.STAN, Violation.NOT_ON_WIRE, 0);
     DecodeResult invalid = new DecodeResult.Invalid(message, java.util.List.of(violation));
 
-    for (String text : new String[] {
-        pan.toString(),
-        message.toString(),
-        new DecodeResult.Valid(message).toString(),
-        invalid.toString()
-    }) {
+    for (String text :
+        new String[] {
+          pan.toString(),
+          message.toString(),
+          new DecodeResult.Valid(message).toString(),
+          invalid.toString()
+        }) {
       assertThat(text.contains(pan.digits())).as("full number printed").isFalse();
       assertThat(text.contains(pan.masked())).as("masked number printed").isTrue();
     }
   }
 
   @ParameterizedTest
-  @ValueSource(ints = { 12, 15 })
+  @ValueSource(ints = {12, 15})
   void aCardNumberPutIntoTheMerchantId_isMaskedWhenPrinted(int length) {
     Pan pan = card(length);
-    IsoMessage message = IsoMessage.builder(Mti.AUTHORIZATION_REQUEST).set(Field.MERCHANT_ID, pan.digits()).build();
+    IsoMessage message =
+        IsoMessage.builder(Mti.AUTHORIZATION_REQUEST).set(Field.MERCHANT_ID, pan.digits()).build();
 
     assertThat(message.toString().contains(pan.digits())).as("full number printed").isFalse();
     assertThat(message.toString().contains(pan.masked())).as("masked number printed").isTrue();
@@ -59,9 +63,10 @@ class PanTest {
 
   @Test
   void tenDigitsInTheMerchantId_arePrintedAsTheyAre() {
-    IsoMessage message = IsoMessage.builder(Mti.AUTHORIZATION_REQUEST)
-        .set(Field.MERCHANT_ID, "SHOP " + "1".repeat(10))
-        .build();
+    IsoMessage message =
+        IsoMessage.builder(Mti.AUTHORIZATION_REQUEST)
+            .set(Field.MERCHANT_ID, "SHOP " + "1".repeat(10))
+            .build();
 
     assertThat(message.toString()).contains("42=SHOP " + "1".repeat(10));
   }

@@ -4,8 +4,7 @@ import cardswitch.iso.card.TestCards;
 import java.util.SplittableRandom;
 
 /**
- * One valid message per type, for the tests of every module. The values are the
- * same on every call.
+ * One valid message per type, for the tests of every module. The values are the same on every call.
  */
 public final class SampleMessages {
 
@@ -14,21 +13,14 @@ public final class SampleMessages {
   private static final String TRACE = "000001";
   private static final String ACQUIRER = "123456";
 
-  private SampleMessages() {
-  }
+  private SampleMessages() {}
 
-  /**
-   * The card of every sample that carries one: 16 digits from the test-card
-   * generator.
-   */
+  /** The card of every sample that carries one: 16 digits from the test-card generator. */
   public static Pan card() {
     return TestCards.generate("999999", 16, new SplittableRandom(CARD_SEED));
   }
 
-  /**
-   * The sample of a type. Responses approve, so the authorization response has a
-   * code.
-   */
+  /** The sample of a type. Responses approve, so the authorization response has a code. */
   public static IsoMessage of(Mti mti) {
     IsoMessage.Builder message = IsoMessage.builder(mti);
     switch (mti) {

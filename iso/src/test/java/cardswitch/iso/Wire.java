@@ -8,20 +8,16 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 
 /**
- * Builds the bytes of a message by hand, without the production encoder or
- * bitmap, so that a test
- * can send what the encoder refuses to. A character stands for one byte, so
- * bytes above 0x7F can be
+ * Builds the bytes of a message by hand, without the production encoder or bitmap, so that a test
+ * can send what the encoder refuses to. A character stands for one byte, so bytes above 0x7F can be
  * sent.
  */
 final class Wire {
 
-  private Wire() {
-  }
+  private Wire() {}
 
   /**
-   * The bytes of a message with these fields. Values are written as given,
-   * without padding or
+   * The bytes of a message with these fields. Values are written as given, without padding or
    * checks.
    */
   static byte[] message(String mti, Map<Integer, String> fields) {
@@ -48,10 +44,7 @@ final class Wire {
     return out.toByteArray();
   }
 
-  /**
-   * The fields of a message as field number and wire value, ready to be changed
-   * by a test.
-   */
+  /** The fields of a message as field number and wire value, ready to be changed by a test. */
   static SortedMap<Integer, String> fields(IsoMessage message) {
     SortedMap<Integer, String> fields = new TreeMap<>();
     for (Field field : message.fields()) {

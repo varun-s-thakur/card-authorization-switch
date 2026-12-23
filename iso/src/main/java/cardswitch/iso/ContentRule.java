@@ -3,8 +3,7 @@ package cardswitch.iso;
 import java.time.Month;
 
 /**
- * What the characters of a field may be. A rule is applied to a value as it is
- * on the wire, after
+ * What the characters of a field may be. A rule is applied to a value as it is on the wire, after
  * its length has been checked.
  */
 enum ContentRule {
@@ -22,10 +21,7 @@ enum ContentRule {
   /** Printable ASCII, {@code 0x20} to {@code 0x7E}. */
   PRINTABLE,
   RESPONSE_CODE,
-  /**
-   * Original MTI, STAN, field 7, acquirer ID and forwarding ID of the message
-   * being reversed.
-   */
+  /** Original MTI, STAN, field 7, acquirer ID and forwarding ID of the message being reversed. */
   ORIGINAL_DATA;
 
   boolean accepts(String value) {

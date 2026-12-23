@@ -8,10 +8,7 @@ import java.util.Map;
 import java.util.SortedMap;
 import org.junit.jupiter.api.Test;
 
-/**
- * One case per structural fault and per violation kind, with the exact kind,
- * field and place.
- */
+/** One case per structural fault and per violation kind, with the exact kind, field and place. */
 class MalformedInputTest {
 
   // In an echo request: MTI 0-4, bitmaps 4-12 and 12-20, field 7 at 20, field 11
@@ -153,7 +150,7 @@ class MalformedInputTest {
   // so the check on the bytes is tested on its own.
   @Test
   void aByteAbove0x7F_isNeverTurnedIntoText() {
-    byte[] slice = { 'A', (byte) 0xC9, 'B' };
+    byte[] slice = {'A', (byte) 0xC9, 'B'};
 
     assertThat(IsoCodec.ascii(slice, 0, 3)).isEmpty();
     assertThat(IsoCodec.ascii(slice, 2, 1)).contains("B");
@@ -161,7 +158,7 @@ class MalformedInputTest {
 
   @Test
   void badFormat_forALengthTooShortForTheField() {
-    for (String number : new String[] { "", "99999" }) {
+    for (String number : new String[] {"", "99999"}) {
       SortedMap<Integer, String> fields = Wire.fields(SampleMessages.of(Mti.AUTHORIZATION_REQUEST));
       fields.put(2, number);
 

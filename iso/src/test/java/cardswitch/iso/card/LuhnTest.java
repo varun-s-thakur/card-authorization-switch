@@ -26,13 +26,13 @@ class LuhnTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = { "", "0", "12a4", "1 34" })
+  @ValueSource(strings = {"", "0", "12a4", "1 34"})
   void isValid_isFalseForTextThatIsNotAtLeastTwoDigits(String text) {
     assertThat(Luhn.isValid(text)).isFalse();
   }
 
   @ParameterizedTest
-  @ValueSource(strings = { "", "12a4", "١٢" })
+  @ValueSource(strings = {"", "12a4", "١٢"})
   void checkDigit_refusesAnythingButDigits(String text) {
     assertThatThrownBy(() -> Luhn.checkDigit(text))
         .isInstanceOf(IllegalArgumentException.class)

@@ -15,8 +15,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Turns a message into its bytes and back: MTI, bitmaps, then the fields in
- * ascending order. The
+ * Turns a message into its bytes and back: MTI, bitmaps, then the fields in ascending order. The
  * 2-byte length prefix of a frame is not part of it.
  */
 public final class IsoCodec {
@@ -24,16 +23,13 @@ public final class IsoCodec {
   private static final int MTI_LENGTH = 4;
   private static final int PREFIX_LENGTH = 2;
 
-  private IsoCodec() {
-  }
+  private IsoCodec() {}
 
   /**
    * The bytes of a message.
    *
-   * @throws IllegalArgumentException if a field is missing or not allowed for the
-   *                                  message type.
-   *                                  Sending such a message would be a bug in
-   *                                  this program.
+   * @throws IllegalArgumentException if a field is missing or not allowed for the message type.
+   *     Sending such a message would be a bug in this program.
    */
   public static byte[] encode(IsoMessage message) {
     List<Violation> violations = PresenceRules.check(message, Set.of());
@@ -60,12 +56,9 @@ public final class IsoCodec {
   }
 
   /**
-   * Reads a message. It returns a result for any input and throws only if
-   * {@code body} is null. The
-   * checks are made in three steps: split into fields, check each field's format,
-   * check which
-   * fields are present. A failure of the first gives
-   * {@link DecodeResult.Unreadable}; the other two
+   * Reads a message. It returns a result for any input and throws only if {@code body} is null. The
+   * checks are made in three steps: split into fields, check each field's format, check which
+   * fields are present. A failure of the first gives {@link DecodeResult.Unreadable}; the other two
    * are reported together.
    */
   public static DecodeResult decode(byte[] body) {
@@ -118,8 +111,7 @@ public final class IsoCodec {
   }
 
   /** Where a field was found: its first byte, and the length of its value. */
-  private record Position(int offset, int length) {
-  }
+  private record Position(int offset, int length) {}
 
   private static DecodeResult readFields(Mti mti, List<Field> fields, byte[] body, int from) {
     IsoMessage.Builder wellFormed = IsoMessage.builder(mti);
@@ -179,10 +171,7 @@ public final class IsoCodec {
     return new DecodeResult.Invalid(message, violations);
   }
 
-  /**
-   * The text of a slice, or empty if a byte is above 0x7F, which Java would
-   * replace silently.
-   */
+  /** The text of a slice, or empty if a byte is above 0x7F, which Java would replace silently. */
   static Optional<String> ascii(byte[] body, int offset, int length) {
     for (int i = offset; i < offset + length; i++) {
       if (body[i] < 0) {

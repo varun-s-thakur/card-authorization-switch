@@ -4,14 +4,14 @@ A small card-payment switch that speaks ISO 8583 over TCP. A simulated acquirer 
 requests; the switch routes them by card range (BIN) to simulated issuers and handles timeouts,
 reversals, duplicates, issuer outages and load. Built from the public ISO 8583 spec only.
 
-**Status:** no message handling yet. Setup (S0), the milestone 1 design (T01) and the build skeleton and CI
-(T02) are done; T03 starts the `iso` module. Current task: `.claude/plans/current-task.json`.
+**Status:** no message handling yet: the switch accepts connections and reads and writes frames. S0 and
+T01 to T04a are done; T04b is next. Current task: `.claude/plans/current-task.json`.
 
 ## Stack and modules
 
 | Decision | Choice                                                                                                   |
 | -------- | -------------------------------------------------------------------------------------------------------- |
-| Language | Java 25 (LTS), no preview features. Virtual threads: one blocking virtual thread per connection          |
+| Language | Java 25 (LTS), no preview features. Virtual threads; each connection's writer is a platform thread       |
 | TCP      | Plain blocking sockets. Netty only if milestone 5 profiling shows a need                                 |
 | ISO 8583 | Own parser for a 16-field subset. Framing: 2-byte unsigned big-endian length prefix                      |
 | Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA)                                                     |

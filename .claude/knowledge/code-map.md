@@ -28,3 +28,13 @@ Format: `module/path/Class.java` - what it does, in one line.
 | `iso/src/main/java/cardswitch/iso/card/Luhn.java`                     | Luhn check digit                                                                          |
 | `iso/src/main/java/cardswitch/iso/card/TestCards.java`                | The only source of card numbers: BIN starting with `99`                                   |
 | `iso/src/testFixtures/java/cardswitch/iso/SampleMessages.java`        | Test fixtures: one valid message per type, for all modules                                |
+| `iso/src/main/java/cardswitch/iso/frame/FrameReader.java`             | Reads one frame at a time; idle wait and frame deadline become socket read timeouts       |
+| `iso/src/main/java/cardswitch/iso/frame/FrameWriter.java`             | Sends length and message in one write; refuses a length outside the limits                |
+| `iso/src/main/java/cardswitch/iso/frame/FrameLimits.java`             | Shortest and longest message and the time a whole frame may take                          |
+| `iso/src/main/java/cardswitch/iso/frame/FrameException.java`          | `BadLength`, `Truncated`, `Timeout` (idle or inside a frame)                              |
+| `switch/src/main/java/cardswitch/server/AcquirerListener.java`        | Accept loop, connection cap, registry, shutdown; `open(config, handler)`                  |
+| `switch/src/main/java/cardswitch/server/Connection.java`              | Reader and writer threads, outbound queue, fault count, orderly and immediate close       |
+| `switch/src/main/java/cardswitch/server/ConnectionThreads.java`       | Virtual threads for readers, platform threads for writers, and why                        |
+| `switch/src/main/java/cardswitch/server/MessageHandler.java`          | Takes a `DecodeResult`, returns an optional answer and its effect on the fault count      |
+| `switch/src/main/java/cardswitch/server/WriteWatchdog.java`           | One platform thread: write deadline and drain deadline                                    |
+| `switch/src/main/java/cardswitch/server/SwitchConfig.java`            | Address, port and the limits of design section 19, with a builder                         |

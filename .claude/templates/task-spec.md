@@ -5,12 +5,12 @@ Model to use: Haiku 5.5 | Effort to use: low | Mode: AUTO
 Copy to `.claude/plans/tasks/<id>.md`. Written by the design task of the milestone (or by S0 for T01).
 A spec must let a fresh session start without asking what the author meant.
 
-| | |
-|---|---|
-| Milestone | <number and name> |
+|                       |                                                   |
+| --------------------- | ------------------------------------------------- |
+| Milestone             | <number and name>                                 |
 | Model / effort / mode | <Sonnet 5.5 / medium / AUTO> and why, in one line |
-| Branch | <name> |
-| Depends on | <task ids, or none> |
+| Branch                | <name>                                            |
+| Depends on            | <task ids, or none>                               |
 
 ## Goal
 

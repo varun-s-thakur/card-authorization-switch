@@ -7,24 +7,24 @@ settings and p99 is not quotable.
 
 ## <date> - <label: baseline | after <change>>
 
-| Item | Value |
-|---|---|
-| Machine | <CPU, cores, RAM, OS; EC2 instance type> |
-| Commit | <short hash> and whether the working tree was clean |
-| JVM | <version, flags, heap> |
-| Database | <PostgreSQL version, pool size, key settings; host port> |
-| Load | <connections, target TPS, duration, warm-up length, message mix> |
-| Conditions | <other apps closed? power plan, run count> |
-| Target | p99 under <ms> |
+| Item       | Value                                                            |
+| ---------- | ---------------------------------------------------------------- |
+| Machine    | <CPU, cores, RAM, OS; EC2 instance type>                         |
+| Commit     | <short hash> and whether the working tree was clean              |
+| JVM        | <version, flags, heap>                                           |
+| Database   | <PostgreSQL version, pool size, key settings; host port>         |
+| Load       | <connections, target TPS, duration, warm-up length, message mix> |
+| Conditions | <other apps closed? power plan, run count>                       |
+| Target     | p99 under <ms>                                                   |
 
 ### Results
 
-| Run | Sustained TPS | p50 ms | p99 ms | p99.9 ms | Errors | Timeouts | Notes |
-|---|---|---|---|---|---|---|---|
-| 1 | | | | | | | |
-| 2 | | | | | | | |
-| 3 | | | | | | | |
-| **Median** | | | | | | | |
+| Run        | Sustained TPS | p50 ms | p99 ms | p99.9 ms | Errors | Timeouts | Notes |
+| ---------- | ------------- | ------ | ------ | -------- | ------ | -------- | ----- |
+| 1          |               |        |        |          |        |          |       |
+| 2          |               |        |        |          |        |          |       |
+| 3          |               |        |        |          |        |          |       |
+| **Median** |               |        |        |          |        |          |       |
 
 Latency is measured from the **planned** send time (avoids coordinated omission). Errors are counted, not
 dropped.

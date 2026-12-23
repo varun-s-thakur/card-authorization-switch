@@ -25,10 +25,11 @@ Layer 3 of the best-practices system. Layer 1 (compiler flags, Spotless, Error P
 5. Report as a table:
 
    | File:line | Rule | Severity | Fix |
-   |---|---|---|---|
+   | --------- | ---- | -------- | --- |
 
    Severity: **serious** (breaks a `CLAUDE.md` rule, loses money or data, races, leaks a PAN), **normal**,
    **nit**.
+
 6. Fix every serious finding before the gate. Fix the rest, or write each down with its reason in the
    gate's `best-practices` row.
 

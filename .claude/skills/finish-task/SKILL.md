@@ -39,6 +39,7 @@ every file.
 
    Exit codes below 8 are success. Put the highest code in the gate's `backup` row ("robocopy exit 1"),
    then copy once more so the finished gate file is in the backup.
+
 8. Check: `node .claude/hooks/finish-gate.mjs --check <id>` prints `Gate passes.` Hooks may not be active
    in a session that just created them, so run this yourself.
 9. Reply with: what changed, the test result, anything left open, the commit commands (do not commit or

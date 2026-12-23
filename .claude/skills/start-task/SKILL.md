@@ -19,11 +19,11 @@ Settings first, because switching model later re-reads the whole conversation at
 3. Show this table, filled in, and **stop until the user replies `go`**. Do not read the spec, the
    design or any code before that.
 
-   | | Use for this task | Now | Change it with |
-   |---|---|---|---|
-   | Model | `<task model>` | `<from the hook, or unknown>` | `/model <haiku\|sonnet\|opus\|fable>` |
-   | Effort | `<task effort>` | `<confirm with the user>` | `/effort <low\|medium\|high\|xhigh>` or the model menu |
-   | Mode | `<task mode>` | `<confirm with the user>` | Shift+Tab, or the mode button in VS Code |
+   |        | Use for this task | Now                           | Change it with                                         |
+   | ------ | ----------------- | ----------------------------- | ------------------------------------------------------ |
+   | Model  | `<task model>`    | `<from the hook, or unknown>` | `/model <haiku\|sonnet\|opus\|fable>`                  |
+   | Effort | `<task effort>`   | `<confirm with the user>`     | `/effort <low\|medium\|high\|xhigh>` or the model menu |
+   | Mode   | `<task mode>`     | `<confirm with the user>`     | Shift+Tab, or the mode button in VS Code               |
 
 4. One line of reasoning for the recommendation. If a cheaper setting would do (see
    `.claude/instructions/model-routing.md` and `.claude/logs/usage-log.md`), say so.

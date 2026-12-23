@@ -31,10 +31,10 @@ and only then write TASK COMPLETE: <id>. Don't commit or push unless I ask.
 ## Mode names for the terminal flag
 
 | Mode in the plan | `--permission-mode` |
-|---|---|
-| PLAN | `plan` |
-| AUTO | `auto` |
-| MANUAL | `default` |
+| ---------------- | ------------------- |
+| PLAN             | `plan`              |
+| AUTO             | `auto`              |
+| MANUAL           | `default`           |
 
 ## Model names for the terminal flag
 

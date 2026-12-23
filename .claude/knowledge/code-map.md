@@ -7,6 +7,6 @@ class it creates, and the gate's `knowledge` row checks the map is still correct
 
 Format: `module/path/Class.java` - what it does, in one line.
 
-| Class | What it does |
-|---|---|
-| (empty) | |
+| Class   | What it does |
+| ------- | ------------ |
+| (empty) |              |

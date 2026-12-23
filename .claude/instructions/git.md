@@ -37,13 +37,13 @@ Tracked files contain no employer or client names, no personal notes, and nothin
 
 ## What needs approval
 
-| Action | Approval |
-|---|---|
-| `git commit` | Only when asked |
-| `git push` (feature branch) | Asked every time (hook + settings) |
-| Push to `main` | Blocked after the first push |
-| Force push | Blocked |
-| Editing a migration git already tracks | Blocked; add a new `V` file |
+| Action                                              | Approval                                                |
+| --------------------------------------------------- | ------------------------------------------------------- |
+| `git commit`                                        | Only when asked                                         |
+| `git push` (feature branch)                         | Asked every time (hook + settings)                      |
+| Push to `main`                                      | Blocked after the first push                            |
+| Force push                                          | Blocked                                                 |
+| Editing a migration git already tracks              | Blocked; add a new `V` file                             |
 | `terraform apply` / `destroy`, AWS create or delete | Asked every time; show the plan and expected cost first |
 
 ## Migrations

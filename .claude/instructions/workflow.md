@@ -12,11 +12,11 @@ Before reading anything large:
 1. Read `.claude/plans/current-task.json` (id, title, model, effort, mode, spec, gate, next).
 2. Show this table and **stop until the user replies `go`**:
 
-   | | Use for this task | Now | Change it with |
-   |---|---|---|---|
-   | Model | from current-task.json | from `logs/session-state.json` (written by the hook) | `/model <alias>` |
-   | Effort | from current-task.json | ask the user, or the hook's warning | `/effort <level>` or the model menu |
-   | Mode | from current-task.json | ask the user | Shift+Tab, or the mode button in VS Code |
+   |        | Use for this task      | Now                                                  | Change it with                           |
+   | ------ | ---------------------- | ---------------------------------------------------- | ---------------------------------------- |
+   | Model  | from current-task.json | from `logs/session-state.json` (written by the hook) | `/model <alias>`                         |
+   | Effort | from current-task.json | ask the user, or the hook's warning                  | `/effort <level>` or the model menu      |
+   | Mode   | from current-task.json | ask the user                                         | Shift+Tab, or the mode button in VS Code |
 
 3. Give the reason in one line. Say so if a cheaper setting would do.
 

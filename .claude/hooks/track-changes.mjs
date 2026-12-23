@@ -2,9 +2,9 @@
 // Event: PostToolUse on Edit|Write.
 // Adds the edited file's path to .claude/logs/touched-files.txt (one path per line, no duplicates),
 // so the finish gate knows which rules apply. Prints nothing.
-import { appendFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { readInput, projectDir, paths, readText, relPath } from './lib.mjs';
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { readInput, projectDir, paths, readText, relPath } from "./lib.mjs";
 
 try {
   const input = readInput();
@@ -16,7 +16,7 @@ try {
     const known = new Set(readText(p.touched).split(/\r?\n/).filter(Boolean));
     if (!known.has(rel)) {
       mkdirSync(dirname(p.touched), { recursive: true });
-      appendFileSync(p.touched, rel + '\n');
+      appendFileSync(p.touched, rel + "\n");
     }
   }
 } catch {

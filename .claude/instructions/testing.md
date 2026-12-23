@@ -6,25 +6,25 @@ Read before running tests. The coding rules for test code are in `rules/testing.
 
 ## Commands
 
-| What | Command | When |
-|---|---|---|
-| Hook tests | `node --test .claude/hooks/test/` | After any change under `.claude/hooks/`, and in the gate's `hooks` row |
-| Fast loop (from T02) | `.\gradlew.bat :<module>:test` | While working on one module |
-| Full build (from T02) | `.\gradlew.bat build` | Before a task is called done; includes format check, `-Xlint:all -Werror`, Error Prone, all tests |
-| One test class | `.\gradlew.bat :<module>:test --tests <Class>` | Reproducing a failure |
+| What                  | Command                                        | When                                                                                              |
+| --------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Hook tests            | `node --test .claude/hooks/test/`              | After any change under `.claude/hooks/`, and in the gate's `hooks` row                            |
+| Fast loop (from T02)  | `.\gradlew.bat :<module>:test`                 | While working on one module                                                                       |
+| Full build (from T02) | `.\gradlew.bat build`                          | Before a task is called done; includes format check, `-Xlint:all -Werror`, Error Prone, all tests |
+| One test class        | `.\gradlew.bat :<module>:test --tests <Class>` | Reproducing a failure                                                                             |
 
 Use PowerShell or Claude's Bash tool. `bash` typed into PowerShell starts WSL, which has no JDK here.
 
 ## Which tests, for which change
 
-| Change | Run |
-|---|---|
-| Hook or `settings.json` | Hook tests, then a manual check that the hook still fires |
-| `iso` module | `:iso:test` (round-trips, malformed input, fuzz) |
+| Change                         | Run                                                                                     |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| Hook or `settings.json`        | Hook tests, then a manual check that the hook still fires                               |
+| `iso` module                   | `:iso:test` (round-trips, malformed input, fuzz)                                        |
 | Anything touching the database | Integration tests (Testcontainers `postgres:18-alpine`). Docker Desktop must be running |
-| Concurrency, state, SAF | Unit tests plus the chaos test from milestone 3 on, with the printed seed |
-| Performance work | The `benchmark` skill, not a unit test |
-| `console/` (milestone 7) | `npm test`, type check, lint; open the screen in a real browser for the `ui` gate row |
+| Concurrency, state, SAF        | Unit tests plus the chaos test from milestone 3 on, with the printed seed               |
+| Performance work               | The `benchmark` skill, not a unit test                                                  |
+| `console/` (milestone 7)       | `npm test`, type check, lint; open the screen in a real browser for the `ui` gate row   |
 
 ## Rules of thumb
 

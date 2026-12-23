@@ -9,15 +9,15 @@ reversals, duplicates, issuer outages and load. Built from the public ISO 8583 s
 
 ## Stack and modules
 
-| Decision | Choice |
-|---|---|
-| Language | Java 25 (LTS), no preview features. Virtual threads: one blocking virtual thread per connection |
-| TCP | Plain blocking sockets. Netty only if milestone 5 profiling shows a need |
-| ISO 8583 | Own parser for a ~15-field subset. Framing: 2-byte unsigned big-endian length prefix |
-| Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA) |
-| Tests | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service |
-| Build | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim` |
-| Later | `admin` (Spring Boot, read-only API) and `console/` (React + TypeScript) in milestone 7 |
+| Decision | Choice                                                                                                   |
+| -------- | -------------------------------------------------------------------------------------------------------- |
+| Language | Java 25 (LTS), no preview features. Virtual threads: one blocking virtual thread per connection          |
+| TCP      | Plain blocking sockets. Netty only if milestone 5 profiling shows a need                                 |
+| ISO 8583 | Own parser for a ~15-field subset. Framing: 2-byte unsigned big-endian length prefix                     |
+| Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA)                                                     |
+| Tests    | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service              |
+| Build    | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim` |
+| Later    | `admin` (Spring Boot, read-only API) and `console/` (React + TypeScript) in milestone 7                  |
 
 ## Rules
 
@@ -66,12 +66,12 @@ task allows it (`.claude/instructions/model-routing.md`).
 
 Read these on purpose, when the loop says so. Do not `@import` them: imports cost tokens every session.
 
-| Folder | Holds | Read when |
-|---|---|---|
-| `.claude/instructions/` | workflow, model routing, testing, git | Step 2 of the loop; `testing.md` before running tests; `git.md` before any git work |
-| `.claude/knowledge/` | environment, design index, code map, lessons | Environment: first build or tool trouble. Others: step 2 |
-| `.claude/templates/` | task spec, gate report, session prompt, benchmark entry, design section | When writing that kind of file |
-| `.claude/plans/`, `.claude/logs/` | the current task, specs, gate files, logs (git-ignored) | Step 1 and step 5 |
+| Folder                            | Holds                                                                   | Read when                                                                           |
+| --------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `.claude/instructions/`           | workflow, model routing, testing, git                                   | Step 2 of the loop; `testing.md` before running tests; `git.md` before any git work |
+| `.claude/knowledge/`              | environment, design index, code map, lessons                            | Environment: first build or tool trouble. Others: step 2                            |
+| `.claude/templates/`              | task spec, gate report, session prompt, benchmark entry, design section | When writing that kind of file                                                      |
+| `.claude/plans/`, `.claude/logs/` | the current task, specs, gate files, logs (git-ignored)                 | Step 1 and step 5                                                                   |
 
 `.claude/rules/*.md` load by themselves when a matching file is read. Skills and agents are listed in
 `.claude/README.md`. Use an agent only when it keeps a lot of output out of the main session.
@@ -87,9 +87,9 @@ section in the same change.
 Windows. Use PowerShell, or Claude's Bash tool (Git Bash). `bash` inside PowerShell starts WSL, which is
 not what you want.
 
-| Command | Does |
-|---|---|
-| `node --test .claude/hooks/test/` | Hook tests (about 10 s) |
+| Command                                           | Does                             |
+| ------------------------------------------------- | -------------------------------- |
+| `node --test .claude/hooks/test/`                 | Hook tests (about 10 s)          |
 | `node .claude/hooks/finish-gate.mjs --check <id>` | Check a task's gate file by hand |
 
 T02 adds `.\gradlew.bat build` and the test commands; later tasks add the run commands.

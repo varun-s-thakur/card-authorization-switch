@@ -3,8 +3,7 @@ package cardswitch.acquirer;
 /** Entry point of the acquirer simulator. */
 public final class AcquirerSimMain {
 
-  private AcquirerSimMain() {
-  }
+  private AcquirerSimMain() {}
 
   // A program's start-up message goes to the console before any logging is set
   // up.

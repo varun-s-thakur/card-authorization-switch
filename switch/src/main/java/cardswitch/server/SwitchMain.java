@@ -3,8 +3,7 @@ package cardswitch.server;
 /** Entry point of the switch. */
 public final class SwitchMain {
 
-  private SwitchMain() {
-  }
+  private SwitchMain() {}
 
   // A program's start-up message goes to the console before any logging is set
   // up.

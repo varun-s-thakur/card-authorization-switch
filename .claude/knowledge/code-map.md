@@ -6,9 +6,25 @@ Each building task adds one line per main class it creates, and the gate's `know
 
 Format: `module/path/Class.java` - what it does, in one line.
 
-| Class                                                                 | What it does                                                                    |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `build-logic/src/main/kotlin/cardswitch.java-conventions.gradle.kts`  | Build settings for all modules: JDK 25, lint, Error Prone, Spotless, test setup |
-| `switch/src/main/java/cardswitch/server/SwitchMain.java`              | Switch entry point; stub until T04b                                             |
-| `acquirer-sim/src/main/java/cardswitch/acquirer/AcquirerSimMain.java` | Acquirer simulator entry point; stub until T04b                                 |
-| `issuer-sim/src/main/java/cardswitch/issuer/IssuerSimMain.java`       | Issuer simulator entry point; stub until T08                                    |
+| Class                                                                 | What it does                                                                              |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `build-logic/src/main/kotlin/cardswitch.java-conventions.gradle.kts`  | Build settings for all modules: JDK 25, lint, Error Prone, Spotless, test setup           |
+| `switch/src/main/java/cardswitch/server/SwitchMain.java`              | Switch entry point; stub until T04b                                                       |
+| `acquirer-sim/src/main/java/cardswitch/acquirer/AcquirerSimMain.java` | Acquirer simulator entry point; stub until T04b                                           |
+| `issuer-sim/src/main/java/cardswitch/issuer/IssuerSimMain.java`       | Issuer simulator entry point; stub until T08                                              |
+| `iso/src/main/java/cardswitch/iso/IsoCodec.java`                      | `encode(IsoMessage)` and `decode(byte[])`; the frame's length prefix is not part of it    |
+| `iso/src/main/java/cardswitch/iso/DecodeResult.java`                  | What `decode` returns: `Valid`, `Invalid` (violations) or `Unreadable` (structural fault) |
+| `iso/src/main/java/cardswitch/iso/IsoMessage.java`                    | One immutable message and its builder; masked `toString()`                                |
+| `iso/src/main/java/cardswitch/iso/Field.java`                         | The 16 fields with their widths and formats                                               |
+| `iso/src/main/java/cardswitch/iso/Mti.java`                           | The 9 message types and which type answers which                                          |
+| `iso/src/main/java/cardswitch/iso/ResponseCode.java`                  | The 11 values of field 39                                                                 |
+| `iso/src/main/java/cardswitch/iso/Pan.java`                           | Card number that prints itself masked                                                     |
+| `iso/src/main/java/cardswitch/iso/Violation.java`                     | A field that is malformed, missing or not allowed                                         |
+| `iso/src/main/java/cardswitch/iso/StructuralFault.java`               | Why a message can't be split into fields                                                  |
+| `iso/src/main/java/cardswitch/iso/PresenceRules.java`                 | Package-private: the presence table and the error-reply rule, for both directions         |
+| `iso/src/main/java/cardswitch/iso/Bitmap.java`                        | Package-private: bit numbers to bitmap bytes and back                                     |
+| `iso/src/main/java/cardswitch/iso/ContentRule.java`                   | Package-private: what the characters of each field may be                                 |
+| `iso/src/main/java/cardswitch/iso/Layout.java`                        | Package-private: zero-filled, space-filled or LLVAR                                       |
+| `iso/src/main/java/cardswitch/iso/card/Luhn.java`                     | Luhn check digit                                                                          |
+| `iso/src/main/java/cardswitch/iso/card/TestCards.java`                | The only source of card numbers: BIN starting with `99`                                   |
+| `iso/src/testFixtures/java/cardswitch/iso/SampleMessages.java`        | Test fixtures: one valid message per type, for all modules                                |

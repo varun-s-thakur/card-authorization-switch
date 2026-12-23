@@ -122,7 +122,8 @@ interfaces and loopback sockets are enough.
 
 **Behaviour.**
 
-- A random test prints its seed when it fails and accepts it back (`-Dfuzz.seed=<n>`).
+- A random test prints its seed when it fails and accepts it back (`-Dfuzz.seed=<n>`). The build passes
+  the property on to the test JVM. In PowerShell, quote it: `"-Dfuzz.seed=<n>"`.
 - Tests assert on results, messages and states, never on elapsed time.
 - Card numbers in tests come from `TestCards` (section 17). None is typed into a file.
 
@@ -321,7 +322,7 @@ set), then the fields in ascending order.
 - **Fixed `n` fields** are right-justified and filled with zeros on the left.
 - **Fixed `an` and `ans` fields** are left-justified and filled with spaces on the right.
 - **LLVAR fields** have a length of 2 ASCII digits, then the value with no padding.
-- The builder pads short values, and refuses long or invalid ones. A message stores values as they are on
+- The builder pads short values, and refuses empty, long or invalid ones. A message stores values as they are on
   the wire, padding included, so decode then encode gives the same bytes.
 
 | Field | Name                      | Format       | Content rule                                                                                                                                                       |
@@ -424,10 +425,16 @@ have been read from the wrong place.
 `DecodeResult` is a sealed type:
 
 - `Valid(message)`
-- `Invalid(mti, validFields, violations)`: the message could be split into fields, but some are malformed,
-  missing or not allowed. `validFields` holds only the fields that passed their format rule. A malformed
-  field is reported once, as malformed, and not also as missing.
-- `Unreadable(fault, offset)`: the message can't be split into fields.
+- `Invalid(validFields, violations)`: the message could be split into fields, but some are malformed,
+  missing or not allowed. `validFields` is a message of the same type (`mti()`) that holds only the fields
+  that passed their format rule. A malformed field is reported once, as malformed, and not also as
+  missing or not allowed.
+- `Unreadable(fault, field, offset, length)`: the message can't be split into fields.
+
+A violation is a kind, a field, the offset where the field starts and the length of its value; a missing
+field has offset `-1`. Violations come in field order. In `Unreadable`, `field` is the field or bit at
+fault (0 if none) and `length` is a byte count that depends on the fault. Neither ever holds a value.
+All bits are looked up before any field is read, so an unknown field is reported before a later overrun.
 
 **Order of checks for a complete frame. The first failure decides the outcome.**
 
@@ -603,13 +610,17 @@ until someone forgets; a list of published test numbers, which look like real ca
   later, encryption only.
 - An exception from `Pan` reports the length, never the value.
 - `IsoMessage.toString()` masks field 2. A violation on field 2 reports its length only.
+- `IsoMessage` holds the number only as a `Pan`: `get(Field.PAN)` is refused, and `pan()` reads it.
 - `TestCards.generate(bin, length, random)` needs a BIN of 6 to 8 digits starting with `99` and a length of
   12 to 19. It fills the middle with random digits and adds the Luhn check digit. Anything else throws
-  `IllegalArgumentException`. The usual length is 16.
+  `IllegalArgumentException`. The usual length is 16. It returns a `Pan`.
 - `Luhn.checkDigit(digits)` and `Luhn.isValid(digits)`.
 
 **Failure modes.**
 
+- A sender can put a card number where it doesn't belong. `toString()` also masks a run of 12 or more
+  digits in field 42. It prints fields 4 and 37 as they are, because a real amount or retrieval reference
+  can be 12 digits. That is one reason events name single fields and never dump a message.
 - Masking a 12-digit number hides only 2 digits. That is acceptable for generated cards and would not be
   for real ones.
 - A record prints its components by default, so `Pan` must override `toString()`, and any type holding the
@@ -646,7 +657,8 @@ separate module for framing, which would hold a few small classes; Java module d
 - `IsoMessage` can't be changed once built. Its builder checks each field's format and refuses a field set
   twice. It does **not** check presence, because `Invalid` carries incomplete messages. `IsoCodec.encode`
   does, and throws if a message breaks section 13: sending one is a bug in our code, not bad input.
-- `iso` also has test fixtures: one valid sample message per MTI, used by the tests of all modules.
+- `iso` also has test fixtures: `SampleMessages`, one valid message per MTI, used by the tests of all
+  modules.
 
 **Failure modes.** A simulator that shares the switch's message code also shares its mistakes, so two of
 our programs agreeing proves little. The golden frame in section 12 is the independent check.

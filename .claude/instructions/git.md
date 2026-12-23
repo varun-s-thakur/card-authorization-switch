@@ -27,6 +27,8 @@ Tracked files contain no employer or client names, no personal notes, and nothin
   commit; a design change and the code for it can be one commit.
 - Add the attribution line the session's system reminder asks for.
 - Check before committing: `git status`, `git diff --stat`, and a look for card-like numbers or secrets.
+- Run `.\gradlew.bat build` right before the commit: an editor may have rewritten files since the gate.
+- After a push, check that the CI run for that commit is green before building on the branch.
 
 ## Pull requests
 

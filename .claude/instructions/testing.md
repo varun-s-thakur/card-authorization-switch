@@ -13,6 +13,9 @@ Read before running tests. The coding rules for test code are in `rules/testing.
 | Full build     | `.\gradlew.bat build`                          | Before a task is called done; includes format check, `-Xlint:all -Werror`, Error Prone, all tests |
 | One test class | `.\gradlew.bat :<module>:test --tests <Class>` | Reproducing a failure                                                                             |
 
+A failed random test names its seed. Repeat it with `.\gradlew.bat :iso:test "-Dfuzz.seed=<n>"`; the
+quotes matter, PowerShell splits the argument at the dot without them.
+
 Use PowerShell or Claude's Bash tool. `bash` typed into PowerShell starts WSL, which has no JDK here.
 
 ## Which tests, for which change

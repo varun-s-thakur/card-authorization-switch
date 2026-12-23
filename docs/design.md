@@ -150,16 +150,24 @@ reach into simulator code.
 - Versions live only in `gradle/libs.versions.toml`.
 - The wrapper carries the distribution's SHA-256.
 - `iso`, `switch`, `issuer-sim` and `acquirer-sim` have no Spring or web dependency.
-- Build-time tools: Spotless (one format, no arguments) and Error Prone (bug patterns the compiler
-  accepts). Each is added only once it is confirmed to work on JDK 25.
+- Build-time tools, both added in T02:
+  - **Spotless** (plugin 8.12.0) with google-java-format 2.0.0, default style. One format, nothing to
+    configure. `build` fails on a badly formatted Java file or an unused import, which `javac` does not warn
+    about; `spotlessApply` fixes it. Spotless's changelog requires google-java-format 1.30.0 or newer on
+    JDK 25.
+  - **Error Prone** 2.54.0, through the `net.ltgt.errorprone` plugin: bug patterns the compiler accepts.
+    Its own CI at that release runs on JDK 25.
+- Line endings are LF on every system (`.gitattributes`); only `.bat` files are CRLF.
+- The programs and the tests start with `-Duser.timezone=UTC`.
+- The build never downloads a JDK: JDK 25 must be installed.
+- CI runs `./gradlew build` and the hook tests on Linux, on every branch push and pull request.
 
 **Failure modes.** A build tool lags behind the JDK and breaks the build. The tool is then left out and
 the reason written here, instead of lowering the JDK.
 
 **Tests.** The build itself, locally and in CI.
 
-**Open questions.** Whether Spotless and Error Prone support JDK 25: T02 checks and records the answer
-here.
+**Open questions.** None.
 
 ## 8. Spring Boot only in `admin`
 

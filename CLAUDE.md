@@ -4,8 +4,8 @@ A small card-payment switch that speaks ISO 8583 over TCP. A simulated acquirer 
 requests; the switch routes them by card range (BIN) to simulated issuers and handles timeouts,
 reversals, duplicates, issuer outages and load. Built from the public ISO 8583 spec only.
 
-**Status:** no application code yet. Setup (S0) and the milestone 1 design (T01) are done; T02 builds the
-skeleton. Current task: `.claude/plans/current-task.json`.
+**Status:** no message handling yet. Setup (S0), the milestone 1 design (T01) and the build skeleton and CI
+(T02) are done; T03 starts the `iso` module. Current task: `.claude/plans/current-task.json`.
 
 ## Stack and modules
 
@@ -89,10 +89,13 @@ not what you want.
 
 | Command                                           | Does                             |
 | ------------------------------------------------- | -------------------------------- |
+| `.\gradlew.bat build`                             | Compile, format check, all tests |
+| `.\gradlew.bat test`                              | Tests only                       |
+| `.\gradlew.bat spotlessApply`                     | Fix formatting                   |
 | `node --test .claude/hooks/test/`                 | Hook tests (about 10 s)          |
 | `node .claude/hooks/finish-gate.mjs --check <id>` | Check a task's gate file by hand |
 
-T02 adds `.\gradlew.bat build` and the test commands; later tasks add the run commands.
+Later tasks add the run commands.
 
 ## Safety
 

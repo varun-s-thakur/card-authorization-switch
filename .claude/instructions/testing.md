@@ -6,12 +6,12 @@ Read before running tests. The coding rules for test code are in `rules/testing.
 
 ## Commands
 
-| What                  | Command                                        | When                                                                                              |
-| --------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Hook tests            | `node --test .claude/hooks/test/`              | After any change under `.claude/hooks/`, and in the gate's `hooks` row                            |
-| Fast loop (from T02)  | `.\gradlew.bat :<module>:test`                 | While working on one module                                                                       |
-| Full build (from T02) | `.\gradlew.bat build`                          | Before a task is called done; includes format check, `-Xlint:all -Werror`, Error Prone, all tests |
-| One test class        | `.\gradlew.bat :<module>:test --tests <Class>` | Reproducing a failure                                                                             |
+| What           | Command                                        | When                                                                                              |
+| -------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Hook tests     | `node --test .claude/hooks/test/`              | After any change under `.claude/hooks/`, and in the gate's `hooks` row                            |
+| Fast loop      | `.\gradlew.bat :<module>:test`                 | While working on one module                                                                       |
+| Full build     | `.\gradlew.bat build`                          | Before a task is called done; includes format check, `-Xlint:all -Werror`, Error Prone, all tests |
+| One test class | `.\gradlew.bat :<module>:test --tests <Class>` | Reproducing a failure                                                                             |
 
 Use PowerShell or Claude's Bash tool. `bash` typed into PowerShell starts WSL, which has no JDK here.
 

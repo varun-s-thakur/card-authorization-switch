@@ -1,0 +1,6 @@
+# Line endings that matter when the repository moves between Windows and Linux.
+*       text=auto eol=lf
+gradlew text eol=lf
+*.sh    text eol=lf
+*.bat   text eol=crlf
+*.jar   binary

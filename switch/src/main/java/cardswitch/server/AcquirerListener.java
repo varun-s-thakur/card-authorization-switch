@@ -1,0 +1,239 @@
+package cardswitch.server;
+
+import static java.lang.System.Logger.Level.ERROR;
+import static java.lang.System.Logger.Level.INFO;
+import static java.lang.System.Logger.Level.WARNING;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * The acquirer port: the accept loop, the cap on connections, the registry of open ones and
+ * shutdown. Open until {@link #close()}.
+ */
+public final class AcquirerListener implements AutoCloseable {
+
+  /** Options set on each accepted socket, for tests that need small buffers. */
+  @FunctionalInterface
+  interface SocketSetup {
+    void apply(Socket socket) throws IOException;
+  }
+
+  private static final System.Logger LOG = System.getLogger(AcquirerListener.class.getName());
+
+  /** How much longer than the drain deadline shutdown waits for the threads to end. */
+  private static final Duration SHUTDOWN_MARGIN = Duration.ofSeconds(1);
+
+  private final SwitchConfig config;
+  private final MessageHandler handler;
+  private final SocketSetup socketSetup;
+  private final ServerSocket server;
+  private final Semaphore permits;
+  // Capped by the permits: a connection is added with one and removed as it gives
+  // it back.
+  private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
+  private final ConnectionThreads threads = new ConnectionThreads();
+  private final WriteWatchdog watchdog;
+  private final AtomicLong lastId = new AtomicLong();
+  private final AtomicBoolean closing = new AtomicBoolean();
+  private final CountDownLatch stopping = new CountDownLatch(1);
+  private final CountDownLatch acceptEnded = new CountDownLatch(1);
+  private final CountDownLatch closed = new CountDownLatch(1);
+
+  private AcquirerListener(
+      SwitchConfig config, MessageHandler handler, SocketSetup socketSetup, ServerSocket server) {
+    this.config = config;
+    this.handler = handler;
+    this.socketSetup = socketSetup;
+    this.server = server;
+    this.permits = new Semaphore(config.maxConnections());
+    this.watchdog = new WriteWatchdog(config.writeTimeout());
+  }
+
+  /**
+   * Listens on the configured address and port and starts to accept.
+   *
+   * @throws IOException if the address can't be bound
+   */
+  public static AcquirerListener open(SwitchConfig config, MessageHandler handler)
+      throws IOException {
+    return open(config, handler, socket -> {});
+  }
+
+  static AcquirerListener open(SwitchConfig config, MessageHandler handler, SocketSetup setup)
+      throws IOException {
+    ServerSocket server = new ServerSocket();
+    try {
+      server.bind(new InetSocketAddress(config.address(), config.port()));
+    } catch (IOException e) {
+      server.close();
+      throw e;
+    }
+    AcquirerListener listener = new AcquirerListener(config, handler, setup, server);
+    listener.threads.start(listener::accept);
+    LOG.log(
+        INFO,
+        "event=start address=" + config.address().getHostAddress() + " port=" + listener.port());
+    return listener;
+  }
+
+  /** The port listened on, which the system chose if the configured one was 0. */
+  public int port() {
+    return server.getLocalPort();
+  }
+
+  /**
+   * Shutdown: stops accepting, closes every connection in order, all at the same time, then stops
+   * the watchdog. Blocks for the drain timeout and about two seconds more at most. A second caller
+   * waits for the first.
+   */
+  @Override
+  public void close() {
+    Duration wait = config.drainTimeout().plus(SHUTDOWN_MARGIN);
+    boolean first = closing.compareAndSet(false, true);
+    try {
+      if (!first) {
+        // Longer than the first caller can take, which also has the watchdog to stop.
+        if (!closed.await(wait.plus(SHUTDOWN_MARGIN.multipliedBy(2)).toNanos(), NANOSECONDS)) {
+          LOG.log(ERROR, "event=bug error=shutdown_did_not_end");
+        }
+        return;
+      }
+      shutDown(wait);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      if (first) {
+        // Also the way out if the wait above was cut short.
+        threads.shutdown();
+        connections.forEach(c -> c.closeNow(Connection.CloseReason.SHUTDOWN));
+        watchdog.close();
+        closed.countDown();
+        LOG.log(INFO, "event=stop");
+      }
+    }
+  }
+
+  List<Connection> connections() {
+    return List.copyOf(connections);
+  }
+
+  /** True once no thread of this listener is left. */
+  boolean isTerminated() {
+    return threads.isTerminated() && watchdog.isTerminated();
+  }
+
+  ServerSocket serverSocket() {
+    return server;
+  }
+
+  /** One deadline for both waits, so that together they take no longer than {@code wait}. */
+  private void shutDown(Duration wait) throws InterruptedException {
+    long deadline = System.nanoTime() + wait.toNanos();
+    stopping.countDown();
+    try {
+      server.close();
+    } catch (IOException e) {
+      LOG.log(WARNING, "event=close_failed error=" + e.getClass().getSimpleName());
+    }
+    // Once the accept loop has ended, no connection is added behind our back.
+    if (!acceptEnded.await(deadline - System.nanoTime(), NANOSECONDS)) {
+      LOG.log(ERROR, "event=bug error=accept_did_not_end");
+    }
+    connections.forEach(c -> c.closeOrderly(Connection.CloseReason.SHUTDOWN));
+    threads.shutdown();
+    if (!threads.awaitTermination(deadline - System.nanoTime())) {
+      LOG.log(ERROR, "event=bug error=threads_left_at_shutdown");
+    }
+  }
+
+  /** {@code accept} is the one call without a timeout: closing the server socket ends it. */
+  private void accept() {
+    Thread.currentThread().setName("acquirer-accept");
+    try {
+      while (stopping.getCount() > 0) {
+        try {
+          admit(server.accept());
+        } catch (IOException e) {
+          if (stopping.getCount() == 0) {
+            return;
+          }
+          LOG.log(ERROR, "event=accept_failed error=" + e.getClass().getSimpleName());
+          if (stopping.await(config.acceptRetryPause().toNanos(), NANOSECONDS)) {
+            return;
+          }
+        }
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      acceptEnded.countDown();
+    }
+  }
+
+  private void admit(Socket socket) {
+    if (!permits.tryAcquire()) {
+      LOG.log(WARNING, "event=connection_refused reason=cap");
+      discard(socket);
+      return;
+    }
+    long id = lastId.incrementAndGet();
+    Connection connection = null;
+    boolean started = false;
+    try {
+      // Frames are small and must not wait for each other.
+      socket.setTcpNoDelay(true);
+      socketSetup.apply(socket);
+      connection = new Connection(id, socket, config, handler, watchdog, this::connectionClosed);
+      connections.add(connection);
+      // Checked after the add: shutdown either finds the connection or is seen here.
+      if (stopping.getCount() > 0) {
+        LOG.log(INFO, "event=connect conn=" + id);
+        connection.start(threads);
+        started = true;
+      }
+    } catch (IOException e) {
+      LOG.log(WARNING, "event=connect_failed conn=" + id + " error=" + e.getClass().getName());
+    } catch (RuntimeException | OutOfMemoryError e) {
+      // The accept loop goes on: one socket must not end the port. An
+      // OutOfMemoryError is what a
+      // thread that can't be started looks like.
+      LOG.log(ERROR, "event=bug conn=" + id + " error=" + e.getClass().getName());
+    } finally {
+      if (!started) {
+        if (connection == null) {
+          permits.release();
+          discard(socket);
+        } else {
+          // It gives its own permit back.
+          connection.closeNow(Connection.CloseReason.SHUTDOWN);
+        }
+      }
+    }
+  }
+
+  private void connectionClosed(Connection connection) {
+    // The permit first, so that whoever sees the registry shrink can connect.
+    permits.release();
+    connections.remove(connection);
+  }
+
+  private static void discard(Socket socket) {
+    try {
+      socket.close();
+    } catch (IOException e) {
+      LOG.log(WARNING, "event=close_failed error=" + e.getClass().getSimpleName());
+    }
+  }
+}

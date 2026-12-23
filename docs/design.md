@@ -31,7 +31,8 @@ behaviour changed and whether the section changed with it.
 
 ## 2. Language: Java 25
 
-**Decision.** Java 25 (LTS), with no preview features. One blocking virtual thread per task.
+**Decision.** Java 25 (LTS), with no preview features. One blocking virtual thread per task. The one
+exception is a connection's writer, which is a platform thread (section 15).
 
 **Why.** Virtual threads make a blocked thread cheap, so the code can read top to bottom and still hold
 many connections. Since JDK 24 a virtual thread that blocks inside `synchronized` no longer pins its
@@ -56,8 +57,8 @@ message path.
 
 ## 3. TCP layer: plain blocking sockets
 
-**Decision.** `ServerSocket` and `Socket` with blocking streams, and virtual threads (section 15). No
-Netty.
+**Decision.** `ServerSocket` and `Socket` with blocking streams: a virtual thread reads each connection and
+a platform thread writes it (section 15). No Netty.
 
 **Why.** The code is short, a stack trace shows the whole story, and a profiler shows our code and not a
 framework's. Rejected for now: Netty, which handles far more connections per core but brings its own
@@ -495,8 +496,8 @@ answer and the order of checks in `AcquirerHandlerTest` (T04b).
 
 ## 15. Connections
 
-**Decision.** Each connection has two virtual threads, a reader and a writer, with a bounded queue between
-the handler and the writer. A shared watchdog closes a socket whose write takes too long.
+**Decision.** Each connection has two threads with a bounded queue between them: a virtual thread that
+reads and a platform thread that writes. A shared watchdog closes a socket whose write takes too long.
 
 **Why.** From milestone 2 several threads will answer on one connection. A single writer keeps their
 frames from mixing, without holding a lock during a socket call. The JDK has a timeout for reads
@@ -504,34 +505,50 @@ frames from mixing, without holding a lock during a socket call. The JDK has a t
 a lock around the socket, which every answering thread would wait on when a peer is slow; one thread for
 both directions, which can't read while it writes.
 
+The writer is a platform thread because the two threads of one socket must not both be virtual. On
+Windows the JDK can then lose the wake-up of a write that had to wait
+([JDK-8334574](https://bugs.openjdk.org/browse/JDK-8334574)): the writer stays blocked although the peer is
+reading. It was reproduced in T04a with plain sockets on JDK 25.0.5.1: with 4 KB buffers every time, and
+with the default buffers in some runs. Linux did not show it. The fix is in the JDK's main branch
+([openjdk/jdk#33297](https://github.com/openjdk/jdk/pull/33297)). At most one writer per connection, so at
+most 64 such threads. Rejected: a platform reader instead, which also avoids it but keeps a thread per
+connection either way; a platform writer on Windows only, a path that CI would never run; keeping both
+virtual and leaving the watchdog to drop connections that were only slow.
+
 **Behaviour.**
 
 - **Accepting.** One virtual thread accepts. A semaphore allows 64 connections. Above that, the socket is
   accepted and closed at once, with `event=connection_refused reason=cap`. If `accept` fails while the
-  listener is open, it logs, waits 100 ms and tries again.
+  listener is open, it logs, waits 100 ms and tries again. A socket that can't be set up gives its permit
+  back, and accepting goes on.
 - **Address.** The switch listens on `127.0.0.1` unless told otherwise (`--bind`), because there is no
   authentication. Default port 8583.
-- **Reading.** The reader reads a frame, decodes it and calls a `MessageHandler`, which returns an optional
-  answer and its effect on the fault count (add, reset, none). In milestone 1 the handler runs on the
-  reader thread, because it never blocks.
+- **Reading.** The reader reads a frame, decodes it and calls a `MessageHandler` with the connection's id,
+  which returns an optional answer and its effect on the fault count (add, reset, none). In milestone 1 the
+  handler runs on the reader thread, because it never blocks.
 - **Read timeouts.** The first byte of a frame may take 120 s (idle timeout); then the connection closes.
   The rest of the frame shares one 5 s deadline. Before **each** read the time left becomes the socket
   timeout:
   - round it **up** to whole milliseconds, so it is at least 1 ms;
   - if the time left is zero or negative, throw the timeout **without reading**.
 - **Writing.** The outbound queue holds 64 frames. Adding never waits: if the queue is full, the peer isn't
-  reading, and the connection closes with `event=outbound_full`. The writer waits on the queue for at most
-  1 s at a time, so it notices a close.
+  reading, and the connection closes with `event=outbound_full`. A wake-up entry (below) does not count
+  towards the 64. The writer waits on the queue for at most
+  1 s at a time. A close also puts an empty wake-up entry in the queue, so the writer notices at once.
 - **Write deadline.** Before each write the writer registers a task with the `write-watchdog`, one platform
   thread. If the write hasn't returned after 5 s, the task closes the socket and the write fails. The
-  writer cancels the task when the write returns. There is at most one task per connection.
-- **Orderly close** (after the 10th fault, and at shutdown). Stop handling messages; let the writer empty
-  the queue; signal the end of output (`shutdownOutput`); discard what the peer still sends until it
-  closes; then close. All of it within one 5 s drain deadline, after which the socket is closed anyway.
+  writer cancels the task when the write returns.
+- **Orderly close** (after the 10th fault, and at shutdown). Handle no new message, but finish the one in
+  hand and queue its answer; let the writer empty the queue; signal the end of output (`shutdownOutput`);
+  discard what the peer still sends until it closes; then close. The socket closes when both the writer is
+  done and the peer has closed, in either order. A bad frame during the drain is discarded like other
+  input. All of it within one 5 s drain deadline, which the watchdog thread also keeps, after which the
+  socket is closed anyway. So the watchdog holds at most two tasks for a connection.
 - **Any other close** closes the socket at once. That makes both threads fail out of their socket calls.
   Cleaning up happens once: remove the connection from the registry and release its permit.
 - **Shutdown.** Stop accepting, close every connection in the orderly way at the same time, then stop the
-  watchdog.
+  watchdog. One deadline, the drain timeout and 1 s, covers the wait for the accept loop and for the
+  connections' threads.
 - `TCP_NODELAY` is on: frames are small and should not wait for each other.
 
 **Failure modes.**
@@ -539,20 +556,26 @@ both directions, which can't read while it writes.
 - **`setSoTimeout(0)` means wait for ever.** Converting the last 0.9 ms of a deadline to milliseconds by
   truncation gives 0, and the deadline becomes an endless read. Hence the rounding up, and the check
   before reading.
-- **A lost last answer.** Closing a socket that still has unread input makes TCP send a reset, and the peer
-  may then lose an answer it hasn't read. The orderly close discards that input first.
+- **A lost last answer.** Closing a socket that still has unread input makes TCP send a reset, which drops
+  what is still in the send buffer. The orderly close discards that input first.
+- **A peer that stops sending but still reads** (half-close) is treated as a disconnect: answers not yet
+  written are dropped.
 - **A leaked permit.** A connection that ends without releasing its permit lowers the cap for good. The
-  release is in `finally` and runs exactly once, whichever thread ends first.
+  release runs exactly once, whichever thread ends first.
 - **A watchdog that fires late,** after its write returned, would close a healthy connection. The writer
   cancels the task as soon as the write returns, and the task closes the socket only if that same write is
   still running.
 - **A slow handler** would stop the reader. Milestone 2 has handlers that wait for an issuer, so T06 must
   move them off the reader thread.
+- **The same stall elsewhere.** Any code that reads and writes one socket at once, such as the issuer links
+  of milestone 2 or a simulator, needs one of the two on a platform thread.
 
 **Tests.** `FrameReaderTest` (T04a) for the read deadline, with a time source it controls. `ConnectionTest`,
-`AcquirerListenerTest`, `ShutdownTest` (T04a).
+`AcquirerListenerTest`, `ShutdownTest`, `WriteWatchdogTest` (T04a). `ConnectionTest` checks that the writer
+is not a virtual thread, because the stall itself shows only on Windows and only sometimes.
 
-**Open questions.** Which threads run the handlers, and how many at a time: T06.
+**Open questions.** Which threads run the handlers, and how many at a time: T06. Whether a peer that
+half-closes should still get its answers: T06. Whether the writer can be virtual again on a newer JDK.
 
 ## 16. Echo and the milestone 1 demo
 
@@ -684,15 +707,19 @@ which hides how they fit together.
 | One write                                | 5 s         | The watchdog closes the socket                           | 15      |
 | Outbound queue per connection            | 64 frames   | Close                                                    | 15      |
 | Writer's wait on the queue               | 1 s         | Check whether the connection is closing, then wait again | 15      |
+| Writer threads on the acquirer port      | 1 each      | Capped with the connections                              | 15      |
 | Connections on the acquirer port         | 64          | Accept, then close at once                               | 15      |
 | Pause after a failed `accept`            | 100 ms      | Try again                                                | 15      |
 | Faulty messages in a row                 | 10          | Send the last answer, then close                         | 14      |
 | Drain at an orderly close or at shutdown | 5 s         | Close the socket anyway                                  | 15      |
+| Shutdown's wait beyond the drain         | 1 s         | Log `event=bug`, close what is left                      | 15      |
+| Wait for the watchdog to stop            | 1 s         | Log `event=bug` and go on                                | 15      |
 | Echo client: connect                     | 3 s         | Exit code 2                                              | 16      |
 | Echo client: wait for an answer          | 5 s         | Exit code 1                                              | 16      |
 
 The values are fields of `FrameLimits` and `SwitchConfig`, with these defaults, so tests can use small
-ones. In milestone 1 only the address and port can be set on the switch's command line.
+ones; the last two are constants. `SwitchConfig` refuses a time below 1 ms, which would become a socket
+timeout of 0, or above 1 day. In milestone 1 only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
 listener.

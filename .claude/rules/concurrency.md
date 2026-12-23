@@ -14,8 +14,10 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
   or `Thread.ofVirtual()`. Never pool virtual threads, and never cache them.
 - **Limit concurrency with a `Semaphore`**, not with a pool size. A database connection pool already
   acts as one; size it on purpose and say why in `design.md`.
-- Platform threads only for the accept loop if needed, scheduled housekeeping and the `LISTEN`
-  connection; name every thread (`Thread.Builder.name`).
+- Platform threads only for the accept loop if needed, scheduled housekeeping, the `LISTEN`
+  connection and a socket's writer; name every thread (`Thread.Builder.name`).
+- **Never a virtual reader and a virtual writer on one socket.** On Windows the write can stall for ever
+  (JDK-8334574, lesson L14). Put the writer on a platform thread (`ConnectionThreads`).
 - No `ThreadLocal` caches of expensive or non-thread-safe objects: with one virtual thread per task they
   never get reused.
 - JDK 25 virtual threads no longer pin on `synchronized` (JEP 491, delivered in JDK 24). Native frames

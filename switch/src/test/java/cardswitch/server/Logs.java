@@ -1,0 +1,46 @@
+package cardswitch.server;
+
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+
+/** What one class logs while a test runs. {@code System.Logger} writes to java.util.logging. */
+final class Logs extends Handler {
+
+  private final Logger logger;
+  private final List<LogRecord> records = new CopyOnWriteArrayList<>();
+
+  private Logs(Logger logger) {
+    this.logger = logger;
+  }
+
+  static Logs of(Class<?> type) {
+    Logs logs = new Logs(Logger.getLogger(type.getName()));
+    logs.logger.addHandler(logs);
+    return logs;
+  }
+
+  /** The lines at a level whose text starts with {@code start}. */
+  List<String> lines(Level level, String start) {
+    return records.stream()
+        .filter(r -> r.getLevel().equals(level) && r.getMessage().startsWith(start))
+        .map(LogRecord::getMessage)
+        .toList();
+  }
+
+  @Override
+  public void publish(LogRecord record) {
+    records.add(record);
+  }
+
+  @Override
+  public void flush() {}
+
+  @Override
+  public void close() {
+    logger.removeHandler(this);
+  }
+}

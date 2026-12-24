@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * timeout, so this thread closes the socket of a write that has not returned in time, which makes
  * the write fail. It also keeps the drain deadline of an orderly close.
  */
-public final class WriteWatchdog implements AutoCloseable {
+final class WriteWatchdog implements AutoCloseable {
 
   /** How long {@link #close()} waits for the thread. Its tasks only close sockets. */
   private static final Duration STOP_WAIT = Duration.ofSeconds(1);

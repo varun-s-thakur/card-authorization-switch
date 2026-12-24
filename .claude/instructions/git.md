@@ -14,8 +14,8 @@ Tracked files contain no employer or client names, no personal notes, and nothin
 ## Branches
 
 - `main` is protected by habit: nothing is committed to it directly after the first push.
-- One branch per task: `t05-framing`, `t13-issuer-timeout`. Milestone review tasks (T05, T11, ...) open
-  the pull request for the milestone.
+- One branch per task: `t04a-framing`, `t13-issuer-timeout`. Each gets its own pull request. That of a
+  milestone review task (T05, T11, ...) holds what the review changed and describes the whole milestone.
 - The user makes the **first push** of `main` themselves, after checking `git status`. From then on the
   guard hook blocks any push to `main`.
 

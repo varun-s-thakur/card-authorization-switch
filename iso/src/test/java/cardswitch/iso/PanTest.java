@@ -75,14 +75,21 @@ class PanTest {
   void refusedNumbers_areReportedByLengthOnly() {
     String digits = card(19).digits();
 
-    assertThatThrownBy(() -> new Pan(digits + "7"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("a card number is 12 to 19 digits, got length 20");
-    assertThatThrownBy(() -> new Pan(digits.substring(0, 15) + "x"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("a card number is 12 to 19 digits, got length 16");
-    assertThatThrownBy(() -> new Pan(digits.substring(0, 11)))
-        .hasMessage("a card number is 12 to 19 digits, got length 11");
+    assertRefusedByLengthOnly(digits + "7");
+    assertRefusedByLengthOnly(digits.substring(0, 15) + "x");
+    assertRefusedByLengthOnly(digits.substring(0, 11));
+  }
+
+  /** Compares booleans, so that a failure can't print a message that holds the number. */
+  private static void assertRefusedByLengthOnly(String digits) {
+    String expected = "a card number is 12 to 19 digits, got length " + digits.length();
+    assertThatThrownBy(() -> new Pan(digits))
+        .isInstanceOfSatisfying(
+            IllegalArgumentException.class,
+            e ->
+                assertThat(expected.equals(e.getMessage()))
+                    .as("the message is the length only, for length " + digits.length())
+                    .isTrue());
   }
 
   @Test

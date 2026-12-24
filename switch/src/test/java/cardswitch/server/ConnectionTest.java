@@ -306,7 +306,10 @@ class ConnectionTest {
     open(
         config,
         (id, message) -> {
-          if (connection.queuedFrames() == capacity - 1 && holding.getCount() > 0) {
+          // Only when the writer is stuck, or it could still make the room this test must not have.
+          if (holding.getCount() > 0
+              && connection.queuedFrames() == capacity - 1
+              && writerStaysAt(capacity - 1)) {
             holding.countDown();
             await(release);
           }
@@ -316,7 +319,7 @@ class ConnectionTest {
         SMALL_BUFFER);
     peer.send(TestMessages.frames(TestMessages.requests(2 * capacity)));
     await(holding);
-    awaitStalledWriter();
+    assertThat(connection.queuedFrames()).as("one place left").isEqualTo(capacity - 1);
 
     connection.closeOrderly(CloseReason.SHUTDOWN);
     release.countDown();
@@ -386,19 +389,13 @@ class ConnectionTest {
     }
   }
 
-  /** Until the writer has taken nothing for a while: it is waiting for the peer to read. */
-  private void awaitStalledWriter() {
-    AtomicInteger last = new AtomicInteger(-1);
-    AtomicInteger unchanged = new AtomicInteger();
+  /** Whether the writer takes nothing for a while: it is waiting for the peer to read. */
+  private boolean writerStaysAt(int queued) {
+    AtomicInteger looks = new AtomicInteger();
     Await.until(
-        "the writer to stall",
-        () -> {
-          int queued = connection.queuedFrames();
-          if (queued != last.getAndSet(queued)) {
-            unchanged.set(0);
-          }
-          return unchanged.incrementAndGet() > 50;
-        });
+        "the writer to stall or to go on",
+        () -> connection.queuedFrames() != queued || looks.incrementAndGet() > 250);
+    return connection.queuedFrames() == queued;
   }
 
   private static void await(CountDownLatch latch) {
@@ -438,6 +435,7 @@ class ConnectionTest {
   private void open(SwitchConfig config, MessageHandler handler, int buffer) throws IOException {
     try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       peer = Peer.connect(server.getLocalPort(), buffer);
+      server.setSoTimeout(Math.toIntExact(SECONDS.toMillis(10)));
       Socket accepted = server.accept();
       if (buffer > 0) {
         accepted.setSendBufferSize(buffer);

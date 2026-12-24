@@ -17,7 +17,7 @@ public final class FrameReader {
 
   /** Where the bytes come from. */
   @FunctionalInterface
-  public interface Input {
+  interface Input {
 
     /**
      * Waits at most {@code timeoutMillis}, which is at least 1, for bytes and reads up to {@code
@@ -39,7 +39,7 @@ public final class FrameReader {
   /**
    * @param nanoTime a clock that only moves forward, as {@link System#nanoTime()} does
    */
-  public FrameReader(Input input, FrameLimits limits, LongSupplier nanoTime) {
+  FrameReader(Input input, FrameLimits limits, LongSupplier nanoTime) {
     this.input = Objects.requireNonNull(input, "input");
     this.limits = Objects.requireNonNull(limits, "limits");
     this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");

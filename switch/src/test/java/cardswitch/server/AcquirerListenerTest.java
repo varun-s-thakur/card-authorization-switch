@@ -111,6 +111,30 @@ class AcquirerListenerTest {
   }
 
   @Test
+  void connectionWhoseThreadsCannotStart_isLoggedAsABugAndNotAsAShutdown() throws IOException {
+    AcquirerListener listener = AcquirerListener.open(TWO_CONNECTIONS, ECHO);
+    Logs logs = Logs.of(Connection.class);
+    try {
+      // From here on no thread can be started; the accept loop already runs.
+      listener.threads().shutdown();
+
+      try (Peer failed = Peer.connect(listener.port())) {
+        failed.awaitEnd();
+      }
+
+      Await.until(
+          "the connection to end",
+          () -> !logs.lines(Level.INFO, "event=disconnect conn=1 ").isEmpty());
+      assertThat(logs.lines(Level.INFO, "event=disconnect "))
+          .containsExactly("event=disconnect conn=1 reason=bug");
+      Await.until("the registry to be empty", () -> listener.connections().isEmpty());
+    } finally {
+      logs.close();
+      listener.close();
+    }
+  }
+
+  @Test
   void shutdownThatIsInterrupted_leavesNoConnectionBehind() throws Exception {
     CountDownLatch admitting = new CountDownLatch(1);
     CountDownLatch goOn = new CountDownLatch(1);

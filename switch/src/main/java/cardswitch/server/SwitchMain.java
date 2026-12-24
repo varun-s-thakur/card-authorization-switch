@@ -40,13 +40,17 @@ public final class SwitchMain {
   // Start-up faults go to the console, whatever the logging is set to.
   @SuppressWarnings("SystemOut")
   public static void main(String[] args) {
-    // Before the first logger: java.util.logging reads both once. A -D on the command line wins.
-    setIfAbsent("java.util.logging.manager", SwitchLogManager.class.getName());
-    setIfAbsent("java.util.logging.SimpleFormatter.format", LOG_LINE);
+    configureLogging();
     int code = run(args, System.err);
     if (code != 0) {
       System.exit(code);
     }
+  }
+
+  /** Before the first logger: java.util.logging reads both once. A -D on the command line wins. */
+  static void configureLogging() {
+    setIfAbsent("java.util.logging.manager", SwitchLogManager.class.getName());
+    setIfAbsent("java.util.logging.SimpleFormatter.format", LOG_LINE);
   }
 
   private static void setIfAbsent(String property, String value) {
@@ -69,9 +73,7 @@ public final class SwitchMain {
     // closes in order. It gets the listener through the future.
     CompletableFuture<Optional<AcquirerListener>> opened = new CompletableFuture<>();
     CountDownLatch stopped = new CountDownLatch(1);
-    SwitchLogManager.hold();
-    Runtime.getRuntime()
-        .addShutdownHook(new Thread(() -> stop(opened, stopped), "switch-shutdown"));
+    closeAtShutdown(opened, stopped, START_WAIT);
     Optional<AcquirerListener> listener = Optional.empty();
     try {
       listener = Optional.of(AcquirerListener.open(config, new AcquirerHandler()));
@@ -91,10 +93,22 @@ public final class SwitchMain {
     return 0;
   }
 
-  /** The work of the shutdown hook: closes the listener, if the start gave one. */
-  static void stop(Future<Optional<AcquirerListener>> opened, CountDownLatch stopped) {
+  /** Registers the shutdown hook, and keeps the log handlers until it is done. */
+  static void closeAtShutdown(
+      Future<Optional<AcquirerListener>> opened, CountDownLatch stopped, Duration startWait) {
+    SwitchLogManager.hold();
+    Runtime.getRuntime()
+        .addShutdownHook(new Thread(() -> stop(opened, stopped, startWait), "switch-shutdown"));
+  }
+
+  /**
+   * The work of the shutdown hook: closes the listener, if the start gives one within {@code
+   * startWait}.
+   */
+  static void stop(
+      Future<Optional<AcquirerListener>> opened, CountDownLatch stopped, Duration startWait) {
     try {
-      opened.get(START_WAIT.toMillis(), MILLISECONDS).ifPresent(AcquirerListener::close);
+      opened.get(startWait.toMillis(), MILLISECONDS).ifPresent(AcquirerListener::close);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     } catch (ExecutionException | TimeoutException e) {

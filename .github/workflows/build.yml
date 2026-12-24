@@ -1,6 +1,6 @@
 name: build
 
-# Every branch, because task branches have no pull request of their own.
+# Every branch, so that a push is checked before its pull request exists.
 on:
   push:
     branches: ["**"]

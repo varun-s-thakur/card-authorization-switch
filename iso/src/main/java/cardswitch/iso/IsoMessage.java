@@ -16,8 +16,9 @@ import java.util.regex.Pattern;
  * are on the wire, padding included, and each follows its field's format. Whether the right fields
  * are present for the type is not checked here but by {@link IsoCodec}.
  *
- * <p>The card number is held only as a {@link Pan}, so no printed form of a message shows it in
- * full.
+ * <p>The card number is held only as a {@link Pan}, so no printed form of a message shows field 2
+ * in full. What a sender puts in another field is printed, except as {@link #toString()} says, so
+ * log single fields and never a whole message.
  */
 public final class IsoMessage {
 

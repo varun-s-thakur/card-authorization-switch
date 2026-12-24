@@ -33,7 +33,7 @@ import java.util.stream.Collectors;
  * call made by other threads is {@code close}. A connection only moves forward, from open to
  * draining to closed.
  */
-public final class Connection {
+final class Connection {
 
   /** Why a connection ended. */
   enum CloseReason {

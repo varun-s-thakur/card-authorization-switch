@@ -6,13 +6,14 @@ Read before running tests. The coding rules for test code are in `rules/testing.
 
 ## Commands
 
-| What           | Command                                        | When                                                                                              |
-| -------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Hook tests     | `node --test .claude/hooks/test/`              | After any change under `.claude/hooks/`, and in the gate's `hooks` row                            |
-| Fast loop      | `.\gradlew.bat :<module>:test`                 | While working on one module                                                                       |
-| Full build     | `.\gradlew.bat build`                          | Before a task is called done; includes format check, `-Xlint:all -Werror`, Error Prone, all tests |
-| Tests for real | `.\gradlew.bat :<module>:test --rerun`             | For the gate: a plain `build` may take the results from Gradle's cache and run no test (lesson L17) |
-| One test class | `.\gradlew.bat :<module>:test --tests <Class>` | Reproducing a failure                                                                             |
+| What           | Command                                        | When                                                                                                |
+| -------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Hook tests     | `node --test .claude/hooks/test/`              | After any change under `.claude/hooks/`, and in the gate's `hooks` row                              |
+| Fast loop      | `.\gradlew.bat :<module>:test`                 | While working on one module                                                                         |
+| Database tests | `.\gradlew.bat :switch:integrationTest`        | After a change to the journal, `Database` or a migration. Needs Docker                              |
+| Full build     | `.\gradlew.bat build`                          | Before a task is called done; includes format check, `-Xlint:all -Werror`, Error Prone, all tests   |
+| Tests for real | `.\gradlew.bat :<module>:test --rerun`         | For the gate: a plain `build` may take the results from Gradle's cache and run no test (lesson L17) |
+| One test class | `.\gradlew.bat :<module>:test --tests <Class>` | Reproducing a failure                                                                               |
 
 A failed random test names its seed. Repeat it with `.\gradlew.bat :iso:test "-Dfuzz.seed=<n>"`; the
 quotes matter, PowerShell splits the argument at the dot without them.

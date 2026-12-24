@@ -1,6 +1,7 @@
 ---
 paths:
   - "**/src/test/**"
+  - "**/src/integrationTest/**"
 ---
 
 Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO

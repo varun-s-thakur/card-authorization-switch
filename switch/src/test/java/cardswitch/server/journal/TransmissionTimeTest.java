@@ -33,6 +33,12 @@ class TransmissionTimeTest {
   }
 
   @Test
+  void format_isTheTimeInUtcWithoutTheYear() {
+    assertThat(TransmissionTime.format(Instant.parse("2026-01-02T03:04:05.999Z")))
+        .isEqualTo("0102030405");
+  }
+
+  @Test
   void leapDayWithNoLeapYearNear_hasNoResult() {
     Instant now = Instant.parse("2026-03-01T00:00:00Z");
 

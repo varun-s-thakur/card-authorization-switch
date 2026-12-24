@@ -16,14 +16,15 @@ class SwitchConfigTest {
     assertThat(config.address().isLoopbackAddress()).isTrue();
     assertThat(config.port()).isEqualTo(8583);
     assertThat(config.maxConnections()).isEqualTo(64);
-    assertThat(config.outboundQueueFrames()).isEqualTo(64);
-    assertThat(config.idleTimeout()).isEqualTo(Duration.ofMinutes(2));
-    assertThat(config.writeTimeout()).isEqualTo(Duration.ofSeconds(5));
-    assertThat(config.queuePoll()).isEqualTo(Duration.ofSeconds(1));
-    assertThat(config.drainTimeout()).isEqualTo(Duration.ofSeconds(5));
+    assertThat(config.connectionLimits().outboundQueueFrames()).isEqualTo(64);
+    assertThat(config.connectionLimits().idleTimeout()).isEqualTo(Duration.ofMinutes(2));
+    assertThat(config.connectionLimits().writeTimeout()).isEqualTo(Duration.ofSeconds(5));
+    assertThat(config.connectionLimits().queuePoll()).isEqualTo(Duration.ofSeconds(1));
+    assertThat(config.connectionLimits().drainTimeout()).isEqualTo(Duration.ofSeconds(5));
     assertThat(config.acceptRetryPause()).isEqualTo(Duration.ofMillis(100));
-    assertThat(config.maxFaultsInARow()).isEqualTo(10);
-    assertThat(config.frameLimits()).isEqualTo(new FrameLimits(12, 512, Duration.ofSeconds(5)));
+    assertThat(config.connectionLimits().maxFaultsInARow()).isEqualTo(10);
+    assertThat(config.connectionLimits().frameLimits())
+        .isEqualTo(new FrameLimits(12, 512, Duration.ofSeconds(5)));
   }
 
   @Test
@@ -38,7 +39,8 @@ class SwitchConfigTest {
   void durationAboveADay_isRefused() {
     Duration day = Duration.ofDays(1);
 
-    assertThat(SwitchConfig.builder().idleTimeout(day).build().idleTimeout()).isEqualTo(day);
+    assertThat(SwitchConfig.builder().idleTimeout(day).build().connectionLimits().idleTimeout())
+        .isEqualTo(day);
     assertThatThrownBy(() -> SwitchConfig.builder().idleTimeout(day.plusNanos(1)).build())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("idleTimeout");

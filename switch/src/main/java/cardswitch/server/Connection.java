@@ -22,12 +22,12 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
- * One accepted socket, with a reader thread, a writer thread and a bounded queue between them. See
- * docs/design.md section 15, and {@link ConnectionThreads} for what kind of thread each is.
+ * One connected socket, to an acquirer or to an issuer, with a reader thread, a writer thread and a
+ * bounded queue between them. See docs/design.md section 15, and {@link ConnectionThreads} for what
+ * kind of thread each is.
  *
  * <p>No lock is held over a socket call: only the reader reads, only the writer writes, and the one
  * call made by other threads is {@code close}. A connection only moves forward, from open to
@@ -48,6 +48,29 @@ final class Connection {
     FAULT_LIMIT,
     SHUTDOWN,
     BUG
+  }
+
+  /** What {@link #send} knows about a message. It never changes afterwards. */
+  enum SendResult {
+    /** Certain: the message is in no queue and will never leave. */
+    NOT_SENT,
+    /** It was queued. It may leave or not, also if the connection closes a moment later. */
+    MAYBE_SENT
+  }
+
+  /** Told when the connection ends. Both calls must return at once. */
+  @FunctionalInterface
+  interface CloseListener {
+
+    /** Exactly once, after the socket is closed, on whichever thread closes it. */
+    void closed(Connection connection);
+
+    /**
+     * An orderly close has begun: from here on nothing more is sent for a caller of {@link #send}
+     * and nothing that arrives is handled. At most once; not called if the connection closes at
+     * once, and {@link #closed} may overtake it.
+     */
+    default void draining(Connection connection) {}
   }
 
   private enum Phase {
@@ -73,24 +96,23 @@ final class Connection {
   private static final byte[] WAKE_WRITER = new byte[0];
 
   /**
-   * Room in the queue beyond the answers. A connection starts to drain once, has one message in
-   * hand then, and closes once, so it never holds more wake-ups than this.
+   * Room in the queue beyond the frames. A connection starts to drain once, has one message in hand
+   * then, and closes once, so it never holds more wake-ups than this.
    */
   private static final int WAKE_WRITER_SLOTS = 3;
 
   private final long id;
   private final Socket socket;
-  private final SwitchConfig config;
+  private final ConnectionLimits limits;
   private final MessageHandler handler;
   private final WriteWatchdog watchdog;
-  private final Consumer<Connection> onClosed;
+  private final CloseListener listener;
   private final FrameReader frameReader;
   private final FrameWriter frameWriter;
-  // Answers and wake-ups. The answers are counted apart, so that a wake-up never
-  // takes the place of
+  // Frames and wake-ups. The frames are counted apart, so that a wake-up never takes the place of
   // one: with more than the configured number waiting, the connection closes.
   private final BlockingQueue<byte[]> outbound;
-  private final AtomicInteger queuedAnswers = new AtomicInteger();
+  private final AtomicInteger queuedFrames = new AtomicInteger();
   private final AtomicReference<Status> status =
       new AtomicReference<>(new Status(Phase.OPEN, Optional.empty()));
   private final AtomicInteger sidesStillDraining = new AtomicInteger(2);
@@ -99,29 +121,52 @@ final class Connection {
   // queued. A draining
   // writer does not end the output before that.
   private volatile boolean handling;
+  // When a frame was last queued, by any thread. Two at once may store the earlier time last, which
+  // only makes an echo go out a moment sooner than needed.
+  private volatile long lastQueuedAt = System.nanoTime();
   // Touched by the reader thread only.
   private int faultsInARow;
 
+  Connection(
+      long id,
+      Socket socket,
+      ConnectionLimits limits,
+      MessageHandler handler,
+      WriteWatchdog watchdog,
+      CloseListener listener)
+      throws IOException {
+    this(
+        id,
+        socket,
+        limits,
+        handler,
+        watchdog,
+        listener,
+        new ArrayBlockingQueue<>(limits.outboundQueueFrames() + WAKE_WRITER_SLOTS));
+  }
+
   /**
-   * @param onClosed run exactly once, after the socket is closed, by whichever thread closes it
+   * @param outbound an empty queue with room for the frames and the wake-ups, which a test can stop
+   *     in the middle of a send
    */
   Connection(
       long id,
       Socket socket,
-      SwitchConfig config,
+      ConnectionLimits limits,
       MessageHandler handler,
       WriteWatchdog watchdog,
-      Consumer<Connection> onClosed)
+      CloseListener listener,
+      BlockingQueue<byte[]> outbound)
       throws IOException {
     this.id = id;
     this.socket = socket;
-    this.config = config;
+    this.limits = limits;
     this.handler = handler;
     this.watchdog = watchdog;
-    this.onClosed = onClosed;
-    this.frameReader = FrameReader.of(socket, config.frameLimits());
-    this.frameWriter = new FrameWriter(socket.getOutputStream(), config.frameLimits());
-    this.outbound = new ArrayBlockingQueue<>(config.outboundQueueFrames() + WAKE_WRITER_SLOTS);
+    this.listener = listener;
+    this.frameReader = FrameReader.of(socket, limits.frameLimits());
+    this.frameWriter = new FrameWriter(socket.getOutputStream(), limits.frameLimits());
+    this.outbound = outbound;
   }
 
   /** Starts the two threads. */
@@ -139,9 +184,26 @@ final class Connection {
     return handling;
   }
 
-  /** Answers waiting for the writer. */
+  /** How long nothing has been queued to send, since the start if nothing ever was. */
+  long nanosSinceLastSend() {
+    return System.nanoTime() - lastQueuedAt;
+  }
+
+  /** Frames waiting for the writer. */
   int queuedFrames() {
-    return queuedAnswers.get();
+    return queuedFrames.get();
+  }
+
+  /**
+   * Queues a message, from any thread. Never waits: a full queue means that the peer is not
+   * reading, and closes the connection.
+   *
+   * <p>{@code NOT_SENT} is a promise that the caller may answer {@code 91} on, so the phase is read
+   * before the message is queued and never after: once queued, the writer may have it.
+   */
+  SendResult send(IsoMessage message) {
+    byte[] frame = IsoCodec.encode(message);
+    return phase() == Phase.OPEN ? enqueue(frame) : SendResult.NOT_SENT;
   }
 
   /** Set from the moment the connection starts to close. */
@@ -161,7 +223,8 @@ final class Connection {
         || !status.compareAndSet(open, new Status(Phase.DRAINING, Optional.of(why)))) {
       return;
     }
-    ScheduledFuture<?> deadline = watchdog.schedule(() -> closeNow(why), config.drainTimeout());
+    listener.draining(this);
+    ScheduledFuture<?> deadline = watchdog.schedule(() -> closeNow(why), limits.drainTimeout());
     drainDeadline.set(deadline);
     if (phase() == Phase.CLOSED) {
       // Closed before the deadline was stored, so closeNow could not cancel it.
@@ -198,7 +261,7 @@ final class Connection {
               + id
               + " reason="
               + before.reason().orElse(why).name().toLowerCase(Locale.ROOT));
-      onClosed.accept(this);
+      listener.closed(this);
     }
   }
 
@@ -251,7 +314,7 @@ final class Connection {
     while (phase() == Phase.OPEN) {
       Optional<byte[]> frame;
       try {
-        frame = frameReader.next(config.idleTimeout());
+        frame = frameReader.next(limits.idleTimeout());
       } catch (FrameException e) {
         if (phase() == Phase.DRAINING) {
           // A bad frame no longer matters, and closing now could lose the queued answers.
@@ -286,11 +349,12 @@ final class Connection {
     if (phase() == Phase.CLOSED) {
       return;
     }
-    outcome.answer().ifPresent(this::send);
+    // Not send(): while draining, the answer of the message in hand still goes out.
+    outcome.answer().ifPresent(answer -> enqueue(IsoCodec.encode(answer)));
     switch (outcome.effect()) {
       case ADD -> {
         faultsInARow++;
-        if (faultsInARow >= config.maxFaultsInARow()) {
+        if (faultsInARow >= limits.maxFaultsInARow()) {
           // The last answer is queued by now, so the orderly close still sends it.
           LOG.log(WARNING, "event=fault_limit conn=" + id + " faults=" + faultsInARow);
           closeOrderly(CloseReason.FAULT_LIMIT);
@@ -301,13 +365,15 @@ final class Connection {
     }
   }
 
-  /** Queues an answer. Never waits: a full queue means the peer is not reading. */
-  private void send(IsoMessage answer) {
-    byte[] frame = IsoCodec.encode(answer);
-    if (queuedAnswers.incrementAndGet() > config.outboundQueueFrames() || !outbound.offer(frame)) {
+  private SendResult enqueue(byte[] frame) {
+    if (queuedFrames.incrementAndGet() > limits.outboundQueueFrames() || !outbound.offer(frame)) {
+      queuedFrames.decrementAndGet();
       LOG.log(WARNING, "event=outbound_full conn=" + id);
       closeNow(CloseReason.OUTBOUND_FULL);
+      return SendResult.NOT_SENT;
     }
+    lastQueuedAt = System.nanoTime();
+    return SendResult.MAYBE_SENT;
   }
 
   private void wakeWriter() {
@@ -321,7 +387,7 @@ final class Connection {
 
   /** Reading on until the peer closes keeps TCP from resetting over unread data. */
   private void discardInput() throws IOException {
-    socket.setSoTimeout(Math.toIntExact(config.drainTimeout().toMillis()));
+    socket.setSoTimeout(Math.toIntExact(limits.drainTimeout().toMillis()));
     InputStream in = socket.getInputStream();
     byte[] discarded = new byte[DISCARD_BYTES];
     int count;
@@ -337,10 +403,10 @@ final class Connection {
       // the queue.
       boolean done = draining && !handling;
       byte[] frame =
-          done ? outbound.poll() : outbound.poll(config.queuePoll().toNanos(), NANOSECONDS);
+          done ? outbound.poll() : outbound.poll(limits.queuePoll().toNanos(), NANOSECONDS);
       if (frame != null) {
         if (frame.length > 0) {
-          queuedAnswers.decrementAndGet();
+          queuedFrames.decrementAndGet();
           writeWatched(frame);
         }
       } else if (done) {

@@ -6,8 +6,8 @@ reversals, duplicates, issuer outages and load. Built from the public ISO 8583 s
 
 **Status:** the switch answers echo tests, and every valid authorization or reversal with `91`, as it does
 not connect to an issuer yet. Milestone 1 is done. Of milestone 2, the journal and card encryption exist (T07)
-but nothing calls them yet, and the issuer simulator runs (T08); T09a is next. Current task:
-`.claude/plans/current-task.json`.
+and the issuer links with their matching (T09a) exist but nothing calls them yet, and the issuer simulator runs
+(T08); T09b is next. Current task: `.claude/plans/current-task.json`.
 
 ## Stack and modules
 

@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import cardswitch.iso.IsoMessage;
 import cardswitch.iso.frame.FrameLimits;
 import cardswitch.server.Connection.CloseReason;
+import cardswitch.server.Connection.SendResult;
 import cardswitch.server.MessageHandler.FaultEffect;
 import cardswitch.server.MessageHandler.Outcome;
 import java.io.IOException;
@@ -19,7 +20,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import org.junit.jupiter.api.AfterEach;
@@ -389,6 +396,103 @@ class ConnectionTest {
     }
   }
 
+  @Test
+  void sendFromManyThreads_keepsTheFramesWhole() throws Exception {
+    open(SwitchConfig.builder().outboundQueueFrames(10_000).build(), answering(NONE));
+    int senders = 8;
+    int each = 200;
+    CountDownLatch start = new CountDownLatch(1);
+    Set<SendResult> results = ConcurrentHashMap.newKeySet();
+    try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      for (int sender = 0; sender < senders; sender++) {
+        int first = sender * each + 1;
+        pool.execute(() -> {
+          await(start);
+          for (int stan = first; stan < first + each; stan++) {
+            results.add(connection.send(TestMessages.request(stan)));
+          }
+        });
+      }
+      start.countDown();
+
+      assertThat(peer.receiveStans(senders * each))
+          .containsExactlyInAnyOrderElementsOf(stans(1, senders * each));
+    }
+    assertThat(results).containsExactly(SendResult.MAYBE_SENT);
+  }
+
+  @Test
+  void sendWhileDraining_isNotSentAndNothingArrives() throws Exception {
+    open(SwitchConfig.defaults(), answering(NONE));
+    connection.closeOrderly(CloseReason.SHUTDOWN);
+
+    assertThat(connection.send(TestMessages.request(1))).isEqualTo(SendResult.NOT_SENT);
+
+    assertThat(peer.receive()).as("the end of the stream").isEmpty();
+  }
+
+  @Test
+  void sendAfterTheClose_isNotSent() throws Exception {
+    open(SwitchConfig.defaults(), answering(NONE));
+    connection.closeNow(CloseReason.SHUTDOWN);
+
+    assertThat(connection.send(TestMessages.request(1))).isEqualTo(SendResult.NOT_SENT);
+  }
+
+  /**
+   * Forces the race that rule 2 is about: the message has reached the peer and the connection has
+   * closed before {@code send} returns. A send that looked at the phase once more would report "not
+   * sent", and the acquirer would get a 91 for a purchase that may be approved.
+   */
+  @Test
+  void closeWhileAMessageIsBeingSent_isNeverReportedAsNotSent() throws Exception {
+    List<String> received = new ArrayList<>();
+    ConnectionLimits limits = SwitchConfig.defaults().connectionLimits();
+    BlockingQueue<byte[]> closingBeforeTheOfferReturns =
+        new ArrayBlockingQueue<>(100) {
+          private static final long serialVersionUID = 1L;
+
+          @Override
+          public boolean offer(byte[] frame) {
+            boolean offered = super.offer(frame);
+            // Not for the wake-up that the close itself queues.
+            if (frame.length > 0) {
+              try {
+                received.addAll(peer.receiveStans(1));
+              } catch (IOException e) {
+                throw new AssertionError(e);
+              }
+              connection.closeNow(CloseReason.IO_ERROR);
+            }
+            return offered;
+          }
+        };
+    open(limits, answering(NONE), 0, closingBeforeTheOfferReturns);
+
+    SendResult result = connection.send(TestMessages.request(1));
+
+    assertThat(received).as("what the peer has received").isEqualTo(stans(1, 1));
+    assertThat(connection.isClosed()).as("closed before send returned").isTrue();
+    assertThat(result).isEqualTo(SendResult.MAYBE_SENT);
+  }
+
+  @Test
+  void sendIntoAFullQueue_isNotSentAndClosesTheConnection() throws Exception {
+    SwitchConfig config =
+        SwitchConfig.builder().outboundQueueFrames(2).writeTimeout(Duration.ofSeconds(30)).build();
+    open(config, answering(NONE), SMALL_BUFFER);
+
+    // The peer reads nothing, so the writer gets stuck and the queue fills up.
+    int stan = 1;
+    while (connection.send(TestMessages.request(stan)) == SendResult.MAYBE_SENT) {
+      stan++;
+      assertThat(stan).as("messages sent to a peer that does not read").isLessThan(100_000);
+    }
+
+    assertClosedBecause(CloseReason.OUTBOUND_FULL);
+    assertThat(connection.send(TestMessages.request(stan + 1))).isEqualTo(SendResult.NOT_SENT);
+  }
+
   /** Whether the writer takes nothing for a while: it is waiting for the peer to read. */
   private boolean writerStaysAt(int queued) {
     AtomicInteger looks = new AtomicInteger();
@@ -433,6 +537,13 @@ class ConnectionTest {
    * @param buffer the switch's send buffer and the peer's receive buffer, or 0 for the defaults
    */
   private void open(SwitchConfig config, MessageHandler handler, int buffer) throws IOException {
+    ConnectionLimits limits = config.connectionLimits();
+    open(limits, handler, buffer, new ArrayBlockingQueue<>(limits.outboundQueueFrames() + 3));
+  }
+
+  private void open(
+      ConnectionLimits limits, MessageHandler handler, int buffer, BlockingQueue<byte[]> outbound)
+      throws IOException {
     try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       peer = Peer.connect(server.getLocalPort(), buffer);
       server.setSoTimeout(Math.toIntExact(SECONDS.toMillis(10)));
@@ -440,18 +551,19 @@ class ConnectionTest {
       if (buffer > 0) {
         accepted.setSendBufferSize(buffer);
       }
-      watchdog = new WriteWatchdog(config.writeTimeout());
+      watchdog = new WriteWatchdog(limits.writeTimeout());
       connection =
           new Connection(
               7,
               accepted,
-              config,
+              limits,
               handler,
               watchdog,
               c -> {
                 cleanUps.incrementAndGet();
                 closed.countDown();
-              });
+              },
+              outbound);
       connection.start(threads);
     }
   }

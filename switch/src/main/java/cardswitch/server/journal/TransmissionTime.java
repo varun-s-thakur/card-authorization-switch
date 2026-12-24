@@ -10,7 +10,7 @@ import java.time.format.ResolverStyle;
 import java.util.Locale;
 import java.util.Optional;
 
-/** Gives field 7, which has no year, its year (docs/design.md section 28). */
+/** Writes field 7, and gives a received one, which has no year, its year (design section 28). */
 public final class TransmissionTime {
 
   /** Strict, so that 29 February exists in leap years only. */
@@ -18,7 +18,15 @@ public final class TransmissionTime {
       DateTimeFormatter.ofPattern("uuuu-MMddHHmmss", Locale.ROOT)
           .withResolverStyle(ResolverStyle.STRICT);
 
+  private static final DateTimeFormatter FIELD_7 =
+      DateTimeFormatter.ofPattern("MMddHHmmss", Locale.ROOT).withZone(ZoneOffset.UTC);
+
   private TransmissionTime() {}
+
+  /** Field 7 for a message sent at this time: {@code MMDDhhmmss} in UTC. */
+  public static String format(Instant time) {
+    return FIELD_7.format(time);
+  }
 
   /**
    * The instant closest to {@code now} that field 7 can mean; the earlier one if two are equally

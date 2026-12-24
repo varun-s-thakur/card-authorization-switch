@@ -58,7 +58,7 @@ public final class AcquirerListener implements AutoCloseable {
     this.socketSetup = socketSetup;
     this.server = server;
     this.permits = new Semaphore(config.maxConnections());
-    this.watchdog = new WriteWatchdog(config.writeTimeout());
+    this.watchdog = new WriteWatchdog(config.connectionLimits().writeTimeout());
   }
 
   /**
@@ -100,7 +100,7 @@ public final class AcquirerListener implements AutoCloseable {
    */
   @Override
   public void close() {
-    Duration wait = config.drainTimeout().plus(SHUTDOWN_MARGIN);
+    Duration wait = config.connectionLimits().drainTimeout().plus(SHUTDOWN_MARGIN);
     boolean first = closing.compareAndSet(false, true);
     try {
       if (!first) {
@@ -200,7 +200,9 @@ public final class AcquirerListener implements AutoCloseable {
       // Frames are small and must not wait for each other.
       socket.setTcpNoDelay(true);
       socketSetup.apply(socket);
-      connection = new Connection(id, socket, config, handler, watchdog, this::connectionClosed);
+      connection =
+          new Connection(
+              id, socket, config.connectionLimits(), handler, watchdog, this::connectionClosed);
       connections.add(connection);
       // Checked after the add: shutdown either finds the connection or is seen here.
       if (stopping.getCount() > 0) {

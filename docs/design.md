@@ -501,7 +501,11 @@ answer is queued first and the connection then closes in the orderly way describ
 **Events of the handler.** At `WARNING`: `unreadable_message` (fault, field, offset, length),
 `request_refused` (`rc`, with the reason or the violations), `invalid_response` (violations),
 `unmatched_response`, and `no_route` for each `91`. At `DEBUG`: `echo`. A violation is printed as field
-number and kind. The STAN is added when it passed its format rule.
+number and kind. The STAN is added when it passed its format rule. An issuer link adds
+`mismatched_response` (field numbers) at `WARNING` and `matched_response` at `DEBUG`.
+
+`MessageChecks` does the steps above, the echo and the refusals for both sides. `AcquirerHandler` and
+`IssuerHandler` say which requests they accept and what a valid response means.
 
 **Structural fault kinds:** `BODY_TOO_SHORT`, `MTI_NOT_NUMERIC`, `MTI_NOT_SUPPORTED`,
 `SECONDARY_BITMAP_MISSING`, `SECONDARY_BITMAP_EMPTY`, `TERTIARY_BITMAP`, `FIELD_NOT_SUPPORTED`,
@@ -519,7 +523,7 @@ number and kind. The STAN is added when it passed its format rule.
   field is read.
 
 **Tests.** `MalformedInputTest`, `DecoderFuzzTest` (T03); the fault count in `ConnectionTest` (T04a); each
-answer and the order of checks in `AcquirerHandlerTest` (T04b).
+answer and the order of checks in `AcquirerHandlerTest` (T04b); the issuer side in `IssuerHandlerTest` (T09a).
 
 The issuer side uses the same limit and the same counting; section 24 says why.
 
@@ -571,6 +575,11 @@ virtual and leaving the watchdog to drop connections that were only slow.
   reading, and the connection closes with `event=outbound_full`. A wake-up entry (below) does not count
   towards the 64. The writer waits on the queue for at most
   1 s at a time. A close also puts an empty wake-up entry in the queue, so the writer notices at once.
+- **Sending from any thread.** `send` queues a message from any thread and never waits. It reports
+  `NOT_SENT` if the connection was no longer open or the queue refused the frame, and `MAYBE_SENT` once the
+  frame is in the queue. It looks at the state before it queues and never after, because by then the writer
+  may have the frame. The answer of the message in hand does not go through `send`: it is still queued while
+  the connection drains.
 - **Write deadline.** Before each write the writer registers a task with the `write-watchdog`, one platform
   thread. If the write hasn't returned after 5 s, the task closes the socket and the write fails. The
   writer cancels the task when the write returns.
@@ -580,6 +589,8 @@ virtual and leaving the watchdog to drop connections that were only slow.
   done and the peer has closed, in either order. A bad frame during the drain is discarded like other
   input. All of it within one 5 s drain deadline, which the watchdog thread also keeps, after which the
   socket is closed anyway. So the watchdog holds at most two tasks for a connection.
+- **Who is told.** The owner of a connection is told once when it has closed, and also when an orderly close
+  begins. An issuer link needs the second: nothing that arrives is handled from then on.
 - **Any other close** closes the socket at once. That makes both threads fail out of their socket calls.
   Cleaning up happens once: remove the connection from the registry and release its permit.
 - **Shutdown.** Stop accepting, close every connection in the orderly way at the same time, then stop the
@@ -617,7 +628,9 @@ virtual and leaving the watchdog to drop connections that were only slow.
 
 **Tests.** `FrameReaderTest` (T04a) for the read deadline, with a time source it controls. `ConnectionTest`,
 `AcquirerListenerTest`, `ShutdownTest`, `WriteWatchdogTest` (T04a). `ConnectionTest` checks that the writer
-is not a virtual thread, because the stall itself shows only on Windows and only sometimes.
+is not a virtual thread, because the stall itself shows only on Windows and only sometimes. For `send`
+(T09a): whole frames from 8 threads; `NOT_SENT` when draining, closed or full; and a queue that closes the
+connection in the middle of a send forces the race in which `NOT_SENT` would be wrong.
 
 **Open questions.** Whether the writer can be virtual again on a newer JDK.
 
@@ -735,12 +748,13 @@ Added in milestone 2. A type is public only if another package needs it:
 | `switch`       | `cardswitch.server.card`    | `PanVault`, `PanKeys`, `ProtectedPan`, `UnreadablePanException`                                                                                                     | T07  |
 | `iso`          | `cardswitch.iso.card`       | `TestCards.deck`                                                                                                                                                    | T08  |
 | `issuer-sim`   | `cardswitch.issuer`         | `IssuerSimMain`, `IssuerSim`, `IssuerSimConfig`, `IssuerRules`, `Decision`                                                                                          | T08  |
-| `switch`       | `cardswitch.server`         | `ConnectionLimits`, `IssuerLink`, `IssuerLinks`, `IssuerHandler`, `InFlight`                                                                                        | T09a |
+| `switch`       | `cardswitch.server`         | `ConnectionLimits`, `IssuerLink`, `IssuerLinks`, `IssuerLinkConfig`, `IssuerAddress`, `IssuerHandler`, `MessageChecks`, `InFlight`, `IssuerReply`                   | T09a |
 | `switch`       | `cardswitch.server`         | `AuthorizationHandler`, `SwitchServer` (starts and stops all parts in order)                                                                                        | T09b |
 | `switch`       | `cardswitch.server.routing` | `RouteTable`, `RouteListener`                                                                                                                                       | T09b |
 | `acquirer-sim` | `cardswitch.acquirer`       | `AuthorizationClient`                                                                                                                                               | T10  |
 
-The link classes stay in `cardswitch.server` because they use `Connection`, which is package-private.
+The link classes stay in `cardswitch.server` because they use `Connection`, which is package-private. Of
+them only `ConnectionLimits` is public, as a part of `SwitchConfig`.
 
 - `Bitmap`, the field formats and `PresenceRules` are package-private in `cardswitch.iso`.
 - Types in the program modules are public only where a test or `main` in another package needs them.
@@ -809,6 +823,7 @@ Added in milestone 2:
 | Age of a database connection                   | 30 min              | Replaced                                                | 23      |
 | Age of the route table                         | 30 s                | Read again                                              | 26      |
 | Route listener's wait for a notification       | 1 s                 | Look whether to stop, then wait again                   | 26      |
+| Links: wait for their threads to end           | 1 s, within the 2 s | Log `event=bug` and go on                               | 24      |
 | Stopping links, route listener and pool        | 2 s in all          | Log `event=bug` and go on                               | 27      |
 | `issuer-sim`: connections; waiting answers     | 8; 1,024 each       | Close the connection                                    | 29      |
 | `authorize`: wait for an answer                | 20 s                | Exit code 1                                             | 29      |
@@ -816,13 +831,14 @@ Added in milestone 2:
 They fit together like this: an acquirer's client waits 20 s, longer than the 16 s a handler can normally take,
 which is longer than the 10 s an issuer gets.
 
-The values are fields of `FrameLimits`, `SwitchConfig` and `DatabaseConfig`, with these defaults, so tests can use small
-ones. The last three waits of the shutdown and the echo client's three are constants or option limits.
-`SwitchConfig` refuses a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
-count of 0. In milestone 1 only the address and port can be set on the switch's command line.
+The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `IssuerLinkConfig` and
+`DatabaseConfig`, with these defaults, so tests can use small ones. The last three waits of the shutdown and the echo client's three are constants or option limits.
+The configs refuse a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
+count of 0. `IssuerLinkConfig` also refuses a queue that is not longer than the requests in flight.
+In milestone 1 only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
-listener.
+listener. The lookup of an issuer's host name has only the system's limit (section 24).
 
 **Failure modes.** The idle timeout must be longer than the time between a peer's echoes, or a healthy
 quiet link closes. The switch sends echoes on its issuer links from T09a. On the acquirer port no peer does yet.
@@ -1137,7 +1153,11 @@ acquirers can use the same one at the same time.
 
 - **Connecting.** One virtual thread per issuer: connect (3 s at most), run the connection until it ends, wait
   1 s, start again. The start of the switch does not wait for the links. Host and port are read once, at the
-  start; a new issuer needs a restart.
+  start; a new issuer needs a restart. A host name is looked up again for each connect.
+- **Events.** `link_up` at `INFO`. `link_connect_failed` is a `WARNING` for the first failure and `DEBUG` for
+  those that follow it, as an issuer that is away is tried every second. The links take the numbers of
+  their connections from the caller, so that from T09b they share one counter with the acquirer port and a
+  `conn` names one connection.
 - **The message.** The `0100` to the issuer has the acquirer's fields, but field 11 from the sequence, field 7
   from the switch's clock and field 32 filled to 11 digits. The code that sends gets the exact message back
   later, to compare the answer with.
@@ -1145,28 +1165,37 @@ acquirers can use the same one at the same time.
   - `NOT_SENT`: the link was not open, or its queue was full. The message is in no queue. Certain.
   - `MAYBE_SENT`: it was put in the queue. Even if the link fails before the write, this does not change back.
 - **Keep-alive.** The link sends an echo when it has sent nothing for 30 s, so that neither side reaches the
-  120 s idle limit. An answer is logged at `DEBUG`. Echoes without answers mean nothing until T20.
+  120 s idle limit. An answer is logged at `DEBUG`. Echoes without answers mean nothing until T20. Echoes have
+  a STAN count of their own, take no place in flight, and only the last one sent can be answered.
 - **What an issuer may send:** an `0110` or `0810`, matched as section 25 says; an `0800`, answered like on the
   acquirer port; any other request gets `12`.
 - **Faults.** The same limit of 10 in a row as on the acquirer port, with the same counting (section 14). Ten
   unusable messages with no good answer between them mean that the link delivers nothing. Closing it ends the
-  waits at once instead of after 10 s each, and a new connection starts clean. Rejected: no limit on this side,
+  waits at once instead of after 10 s each, and a new connection starts clean. The waits end when the orderly
+  close begins and not when the socket closes, which can take 5 s more. Rejected: no limit on this side,
   which keeps a broken link for ever and fills the log.
 - **The queue** of a link holds 320 frames, more than the 256 requests that can be in flight, so a burst can't
   close a healthy link. A peer that stops reading is caught by the 5 s write limit.
-- `Connection` takes its limits from a new record, `ConnectionLimits`, so the two sides can differ.
+- `Connection` takes its limits from a record, `ConnectionLimits`, so the two sides can differ.
+- **Closing.** At shutdown the links close at once and not in order: nothing is left to say, and an issuer that
+  is slow to hang up would use up the time. A connect under way and the pause between two connects end too.
 
 **Failure modes.**
 
 - **A link drops with requests in flight.** Every one of them stops waiting at once and is treated as "no
   answer" (section 21), never as `91`.
+- **A host name that takes long to look up.** The JDK has no limit for a lookup, and closing the socket does not
+  end one. It holds up only that issuer's link thread; at shutdown the close goes on after 1 s with
+  `event=bug error=link_threads_left_at_shutdown`. An address instead of a name avoids it.
 - **An issuer that accepts and hangs up** gives one attempt a second. Longer pauses come in T18.
 - **An issuer that is up but does not answer** fills its 256 places in 10 s. After that its requests get `91`
   at once. The other issuer has places of its own and is not touched.
 
 **Tests.** `IssuerLinkTest` (T09a), against a scripted issuer: reconnects; `NOT_SENT` when down; `MAYBE_SENT`
 and an early end of the wait when the link breaks after the send; the 10th fault closes it; the echo goes out
-with a short interval. The writer is a platform thread.
+with a short interval and not on a busy link; a close ends the waits, the pause and a connect under way. The
+writer is a platform thread. An issuer that hangs up at random moments never has a request that was reported as
+`NOT_SENT`.
 
 **Open questions.** Back-off, and when an issuer counts as down: T18.
 
@@ -1190,13 +1219,17 @@ old request could meet a new one with the same STAN.
 4. The handler waits for the answer until its deadline, 10 s after the send. In a `finally` it removes its
    entry, if it is still there, and gives the place back.
 
-| Answer                                                     | Action                                                                              | Fault count |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------- |
-| Valid, its STAN is in the map, every echoed field equal    | Hand it over                                                                        | Reset       |
-| Valid, its STAN is not in the map                          | Drop, `event=unmatched_response`. Normal for a late answer                          | No change   |
-| Valid, its STAN is in the map, but an echoed field differs | Drop, `event=mismatched_response` with the field numbers. The request keeps waiting | Add 1       |
-| A `30` or `12` that lacks echoed fields                    | Compared on those it has; fields 7 and 11 must be there                             | As above    |
-| Invalid or unreadable                                      | Drop, as in section 14                                                              | Add 1       |
+In code: `link.tryAcquire()` gives a `Place`, and `place.exchange(request, timeout)` does steps 2 to 4. It returns
+`Answered`, `NotSent`, `StanInUse` or `NoAnswer` (`TIMEOUT` or `LINK_LOST`). A place belongs to the connection it
+was taken on: if that ends before the exchange, the result is `NotSent`, also if the link is up again.
+
+| Answer                                                         | Action                                                                              | Fault count |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------- |
+| Valid, its STAN is in the map, every echoed field equal        | Hand it over                                                                        | Reset       |
+| Valid, its STAN and type are not those of a request in the map | Drop, `event=unmatched_response`. Normal for a late answer                          | No change   |
+| Valid, its STAN is in the map, but an echoed field differs     | Drop, `event=mismatched_response` with the field numbers. The request keeps waiting | Add 1       |
+| A `30` or `12` that lacks echoed fields                        | Compared on those it has; fields 7 and 11 must be there                             | As above    |
+| Invalid or unreadable                                          | Drop, as in section 14                                                              | Add 1       |
 
 - **The cap needs no eviction rule.** Every entry belongs to a handler that is waiting with a deadline, and that
   handler removes it.
@@ -1209,10 +1242,15 @@ old request could meet a new one with the same STAN.
 
 **Failure modes.**
 
-- **Answer and deadline at the same moment.** Only the handler decides, and it decides once: either it has the
-  answer or it has given up. An answer that arrives after that is unmatched.
+- **Answer and deadline at the same moment.** The reply is a future that can be completed once. The reader
+  completes it with the answer, the handler with "timed out", and whoever is first decides for both: the reader
+  logs an answer that came second as unmatched. Taking the entry out of the map only keeps a second answer from
+  matching. Rejected: letting the removal alone decide, because a handler that lost it would have to wait once
+  more for the answer to be handed over.
 - **A place that is never given back** lowers the cap for good. The `finally` covers every way out, an
   interrupt included.
+- **An interrupt** ends the exchange with an exception, also after the send. The caller must assume that the
+  request was sent. A thread that is already interrupted sends nothing.
 
 **Tests.** `InFlightTest` (T09a): a table of answers, one per row above; each echoed field changed in turn is
 refused; the closing race is forced in both orders; after 1,000 mixed endings all 256 places are free.

@@ -109,6 +109,11 @@ final class Peer implements AutoCloseable {
     return stans;
   }
 
+  /** Bytes that can be read without waiting. */
+  int available() throws IOException {
+    return socket.getInputStream().available();
+  }
+
   /** Neither a byte nor the end of the stream. */
   void assertNothingArrivesFor(Duration wait) throws IOException {
     socket.setSoTimeout(Math.toIntExact(wait.toMillis()));
@@ -132,6 +137,11 @@ final class Peer implements AutoCloseable {
 
   void shutdownOutput() throws IOException {
     socket.shutdownOutput();
+  }
+
+  /** Closes the connection in the middle of a test. */
+  void hangUp() throws IOException {
+    socket.close();
   }
 
   @Override

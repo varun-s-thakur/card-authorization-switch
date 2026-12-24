@@ -2,6 +2,7 @@ package cardswitch.iso;
 
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.Set;
 
 /** The message types of the subset. */
 public enum Mti {
@@ -36,6 +37,14 @@ public enum Mti {
       case NETWORK_RESPONSE, AUTHORIZATION_RESPONSE, REVERSAL_RESPONSE, REVERSAL_ADVICE_RESPONSE ->
           Optional.empty();
     };
+  }
+
+  /**
+   * The fields a response of this type copies from its request (docs/design.md section 13), in
+   * ascending order. Empty for a request, and never the card number.
+   */
+  public Set<Field> echoedFields() {
+    return PresenceRules.echoedBy(this);
   }
 
   public static Optional<Mti> fromCode(String code) {

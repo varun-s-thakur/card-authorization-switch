@@ -3,6 +3,7 @@ package cardswitch.iso;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -61,6 +62,19 @@ final class PresenceRules {
       }
     }
     return violations;
+  }
+
+  /** See {@link Mti#echoedFields()}. */
+  static Set<Field> echoedBy(Mti mti) {
+    Set<Field> echoed = EnumSet.noneOf(Field.class);
+    TABLE
+        .get(mti)
+        .forEach((field, presence) -> {
+          if (presence == Presence.ECHO) {
+            echoed.add(field);
+          }
+        });
+    return Collections.unmodifiableSet(echoed);
   }
 
   private static Violation violation(Violation.Kind kind, Field field) {

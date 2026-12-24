@@ -204,12 +204,21 @@ which is better at asynchronous and structured output, but is two dependencies w
   resource failure; `DEBUG` for each message.
 - A line never holds raw frame bytes or a full card number (section 17). A message that could not be read
   is described by fault, offset, field number and length only.
+- `SwitchMain` sets a one-line format, `<time> <level> <message>` with the time's offset from UTC, and names
+  `SwitchLogManager` as the log manager. A `-D` on the command line wins over both.
 
 **Failure modes.** The backend writes synchronously, so a slow console slows the message path. A flood of
 faulty messages could also flood the log; the fault limit in section 14 bounds that per connection.
+A console that stops reading without closing would block every thread that logs, the switch's shutdown
+included; only a kill ends that.
+`java.util.logging` removes its handlers in a shutdown hook of its own, which runs at the same time as the
+switch's, so the lines of the close were lost (seen in T04b). `SwitchLogManager` holds that back until the
+switch has closed. Rejected: closing the switch from somewhere else than a shutdown hook, as Ctrl+C gives
+no other place; a log handler of our own, which the same hook would remove.
 
 **Tests.** `PanTest` (T03) checks masking; `AcquirerHandlerTest` (T04b) checks that fault events hold no
-card number.
+card number. `SwitchMainTest` (T04b) runs the switch in a JVM of its own and checks that the lines of the
+shutdown are printed.
 
 **Open questions.** If the milestone 5 profile shows logging as a cost, revisit an asynchronous backend.
 
@@ -389,6 +398,8 @@ the field is not allowed.
 
 - **C1:** mandatory when field 39 is `00`, not allowed otherwise.
 - **C2:** optional: the authorization code of the original, if it is known.
+- `Mti.echoedFields()` gives the E fields of a response type from the same table, so that whoever builds a
+  response keeps no copy of it.
 - **Field 2 is never in a response.** The other fields are enough to match it, so the card number stays
   off the wire where nobody needs it.
 - `PresenceRules` checks that a field is there or not. Whether an E field **equals** the request is checked
@@ -474,6 +485,11 @@ a format fault, because the message can still be split. The answer is `30`.
 Faults that close the connection at once never reach the count. If the 10th fault has an answer, that
 answer is queued first and the connection then closes in the orderly way described in section 15.
 
+**Events of the handler.** At `WARNING`: `unreadable_message` (fault, field, offset, length),
+`request_refused` (`rc`, with the reason or the violations), `invalid_response` (violations),
+`unmatched_response`, and `no_route` for each `91`. At `DEBUG`: `echo`. A violation is printed as field
+number and kind. The STAN is added when it passed its format rule.
+
 **Structural fault kinds:** `BODY_TOO_SHORT`, `MTI_NOT_NUMERIC`, `MTI_NOT_SUPPORTED`,
 `SECONDARY_BITMAP_MISSING`, `SECONDARY_BITMAP_EMPTY`, `TERTIARY_BITMAP`, `FIELD_NOT_SUPPORTED`,
 `BAD_LENGTH_PREFIX`, `FIELD_OVERRUNS_MESSAGE`, `TRAILING_BYTES`. **Violation kinds:** `BAD_FORMAT`,
@@ -523,6 +539,10 @@ virtual and leaving the watchdog to drop connections that were only slow.
   back, and accepting goes on.
 - **Address.** The switch listens on `127.0.0.1` unless told otherwise (`--bind`), because there is no
   authentication. Default port 8583.
+- **Program.** `switch [--bind 127.0.0.1] [--port 8583]`. Wrong arguments, or an address that can't be
+  listened on, end it with exit code 2. It runs until Ctrl+C or a kill signal, which run a shutdown hook
+  that closes the listener; the main thread only waits for that. The hook is registered before the port
+  opens, and waits up to 5 s for a start that is still under way.
 - **Reading.** The reader reads a frame, decodes it and calls a `MessageHandler` with the connection's id,
   which returns an optional answer and its effect on the fault count (add, reset, none). In milestone 1 the
   handler runs on the reader thread, because it never blocks.
@@ -590,7 +610,9 @@ From milestone 4 the switch uses the same message to notice that an issuer is do
 
 - The `0810` echoes fields 7, 11 and 70.
 - `acquirer-sim echo [--host 127.0.0.1] [--port 8583] [--count 1] [--timeout-ms 5000]`
-- Echoes go one at a time: send, wait for the match, send the next.
+- Echoes go one at a time: send, wait for the match, send the next. A timeout, a bad frame or a closed
+  connection ends the run. An answer with a code other than `00` does not.
+- `--count` is 1 to 1,000,000 and `--timeout-ms` 1 to 86,400,000 (one day).
 - STANs count from `000001`, and `999999` is followed by `000001`. Field 7 comes from a UTC `Clock`.
 - An answer matches when it is an `0810` with the same fields 7, 11 and 70. Anything else is reported as
   `unmatched`, and the client keeps waiting until the timeout.
@@ -603,17 +625,23 @@ recv 0810 stan=000001 rc=00 matched (3 ms)
 echo ok: 1/1 matched
 ```
 
+The other lines are `recv ... unmatched` (with the STAN and code, if there are any), `timeout stan=... after
+... ms`, `connection closed stan=...`, `bad frame stan=...`, and as the last line `echo failed: 0/1 matched`,
+with `, 0/1 approved` added when an echo was matched but not approved.
+
 | Exit code | Meaning                                                                        |
 | --------- | ------------------------------------------------------------------------------ |
 | 0         | Every echo was matched with code `00`                                          |
 | 1         | An echo timed out, was not matched, got another code, or the connection closed |
 | 2         | Could not connect, or the arguments are wrong                                  |
 
-**Failure modes.** The client has no write watchdog. It has at most one 41-byte frame outstanding, which
-always fits in the socket's send buffer, so its write can't block. A mode that sends without waiting
+**Failure modes.** The client has no write watchdog. It stops at the first echo without an answer, so it
+has at most one 41-byte frame outstanding, which always fits in the socket's send buffer, and its write
+can't block. A mode that sends without waiting
 (load, milestone 5) will need one.
 
-**Tests.** `EchoEndToEndTest`, `StanCounterTest`, and the echo cases in `AcquirerHandlerTest` (T04b).
+**Tests.** `EchoEndToEndTest`, `StanCounterTest`, and the echo cases in `AcquirerHandlerTest` (T04b). The
+end-to-end test runs the real switch, so `acquirer-sim` depends on `switch` in its tests only.
 
 **Open questions.** None.
 
@@ -666,22 +694,23 @@ separate module for framing, which would hold a few small classes; Java module d
 
 **Behaviour.**
 
-| Module         | Package                | Public types in milestone 1                                                                                                     |
-| -------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `iso`          | `cardswitch.iso`       | `Mti`, `Field`, `ResponseCode`, `IsoMessage` and its builder, `IsoCodec`, `DecodeResult`, `Violation`, `StructuralFault`, `Pan` |
-| `iso`          | `cardswitch.iso.frame` | `FrameReader`, `FrameWriter`, `FrameLimits`, `FrameException` and its subtypes                                                  |
-| `iso`          | `cardswitch.iso.card`  | `Luhn`, `TestCards`                                                                                                             |
-| `switch`       | `cardswitch.server`    | `SwitchMain`, `SwitchConfig`, `AcquirerListener`, `Connection`, `MessageHandler`, `WriteWatchdog`, `AcquirerHandler`            |
-| `acquirer-sim` | `cardswitch.acquirer`  | `AcquirerSimMain`, `EchoClient`, `StanCounter`                                                                                  |
-| `issuer-sim`   | `cardswitch.issuer`    | `IssuerSimMain`: a stub that prints "not implemented yet" and exits with 2, until T08                                           |
+| Module         | Package                | Public types in milestone 1                                                                                                              |
+| -------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `iso`          | `cardswitch.iso`       | `Mti`, `Field`, `ResponseCode`, `IsoMessage` and its builder, `IsoCodec`, `DecodeResult`, `Violation`, `StructuralFault`, `Pan`          |
+| `iso`          | `cardswitch.iso.frame` | `FrameReader`, `FrameWriter`, `FrameLimits`, `FrameException` and its subtypes                                                           |
+| `iso`          | `cardswitch.iso.card`  | `Luhn`, `TestCards`                                                                                                                      |
+| `switch`       | `cardswitch.server`    | `SwitchMain`, `SwitchConfig`, `AcquirerListener`, `Connection`, `MessageHandler`, `WriteWatchdog`, `AcquirerHandler`, `SwitchLogManager` |
+| `acquirer-sim` | `cardswitch.acquirer`  | `AcquirerSimMain`, `EchoClient`, `StanCounter`                                                                                           |
+| `issuer-sim`   | `cardswitch.issuer`    | `IssuerSimMain`: a stub that prints "not implemented yet" and exits with 2, until T08                                                    |
 
 - `Bitmap`, the field formats and `PresenceRules` are package-private in `cardswitch.iso`.
 - Types in the program modules are public only where a test or `main` in another package needs them.
 - `IsoMessage` can't be changed once built. Its builder checks each field's format and refuses a field set
   twice. It does **not** check presence, because `Invalid` carries incomplete messages. `IsoCodec.encode`
   does, and throws if a message breaks section 13: sending one is a bug in our code, not bad input.
-- `iso` also has test fixtures: `SampleMessages`, one valid message per MTI, used by the tests of all
-  modules.
+- `iso` also has test fixtures, used by the tests of other modules: `SampleMessages`, one valid message per
+  MTI, and `Wire`, which builds bytes that the encoder refuses to.
+- The one use of a program module by another is in tests: `acquirer-sim` uses `switch` (section 16).
 
 **Failure modes.** A simulator that shares the switch's message code also shares its mistakes, so two of
 our programs agreeing proves little. The golden frame in section 12 is the independent check.
@@ -716,9 +745,10 @@ which hides how they fit together.
 | Wait for the watchdog to stop            | 1 s         | Log `event=bug` and go on                                | 15      |
 | Echo client: connect                     | 3 s         | Exit code 2                                              | 16      |
 | Echo client: wait for an answer          | 5 s         | Exit code 1                                              | 16      |
+| Echo client: echoes in one run           | 1,000,000   | Exit code 2                                              | 16      |
 
 The values are fields of `FrameLimits` and `SwitchConfig`, with these defaults, so tests can use small
-ones; the last two are constants. `SwitchConfig` refuses a time below 1 ms, which would become a socket
+ones; the echo client's three are constants or option limits. `SwitchConfig` refuses a time below 1 ms, which would become a socket
 timeout of 0, or above 1 day. In milestone 1 only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the

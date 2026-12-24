@@ -9,8 +9,8 @@ Format: `module/path/Class.java` - what it does, in one line.
 | Class                                                                 | What it does                                                                              |
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `build-logic/src/main/kotlin/cardswitch.java-conventions.gradle.kts`  | Build settings for all modules: JDK 25, lint, Error Prone, Spotless, test setup           |
-| `switch/src/main/java/cardswitch/server/SwitchMain.java`              | Switch entry point; stub until T04b                                                       |
-| `acquirer-sim/src/main/java/cardswitch/acquirer/AcquirerSimMain.java` | Acquirer simulator entry point; stub until T04b                                           |
+| `switch/src/main/java/cardswitch/server/SwitchMain.java`              | Switch entry point: `--bind`, `--port`, log format, shutdown hook                         |
+| `acquirer-sim/src/main/java/cardswitch/acquirer/AcquirerSimMain.java` | Acquirer simulator: parses the `echo` command and returns the exit code                   |
 | `issuer-sim/src/main/java/cardswitch/issuer/IssuerSimMain.java`       | Issuer simulator entry point; stub until T08                                              |
 | `iso/src/main/java/cardswitch/iso/IsoCodec.java`                      | `encode(IsoMessage)` and `decode(byte[])`; the frame's length prefix is not part of it    |
 | `iso/src/main/java/cardswitch/iso/DecodeResult.java`                  | What `decode` returns: `Valid`, `Invalid` (violations) or `Unreadable` (structural fault) |
@@ -38,3 +38,8 @@ Format: `module/path/Class.java` - what it does, in one line.
 | `switch/src/main/java/cardswitch/server/MessageHandler.java`          | Takes a `DecodeResult`, returns an optional answer and its effect on the fault count      |
 | `switch/src/main/java/cardswitch/server/WriteWatchdog.java`           | One platform thread: write deadline and drain deadline                                    |
 | `switch/src/main/java/cardswitch/server/SwitchConfig.java`            | Address, port and the limits of design section 19, with a builder                         |
+| `switch/src/main/java/cardswitch/server/AcquirerHandler.java`         | The order of checks and the answer to each message on the acquirer port                   |
+| `switch/src/main/java/cardswitch/server/SwitchLogManager.java`        | Keeps the log handlers open until the switch has closed                                   |
+| `acquirer-sim/src/main/java/cardswitch/acquirer/EchoClient.java`      | Sends echoes one at a time and matches the answers                                        |
+| `acquirer-sim/src/main/java/cardswitch/acquirer/StanCounter.java`     | STANs 000001 to 999999, then again from 000001                                            |
+| `iso/src/testFixtures/java/cardswitch/iso/Wire.java`                  | Test fixtures: message bytes built by hand, for what the encoder refuses                  |

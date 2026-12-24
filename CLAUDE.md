@@ -4,8 +4,8 @@ A small card-payment switch that speaks ISO 8583 over TCP. A simulated acquirer 
 requests; the switch routes them by card range (BIN) to simulated issuers and handles timeouts,
 reversals, duplicates, issuer outages and load. Built from the public ISO 8583 spec only.
 
-**Status:** no message handling yet: the switch accepts connections and reads and writes frames. S0 and
-T01 to T04a are done; T04b is next. Current task: `.claude/plans/current-task.json`.
+**Status:** the switch answers echo tests, and every valid authorization or reversal with `91`, as there
+are no issuers yet. S0 and T01 to T04b are done; T05 is next. Current task: `.claude/plans/current-task.json`.
 
 ## Stack and modules
 
@@ -87,15 +87,19 @@ section in the same change.
 Windows. Use PowerShell, or Claude's Bash tool (Git Bash). `bash` inside PowerShell starts WSL, which is
 not what you want.
 
-| Command                                           | Does                             |
-| ------------------------------------------------- | -------------------------------- |
-| `.\gradlew.bat build`                             | Compile, format check, all tests |
-| `.\gradlew.bat test`                              | Tests only                       |
-| `.\gradlew.bat spotlessApply`                     | Fix formatting                   |
-| `node --test .claude/hooks/test/`                 | Hook tests (about 10 s)          |
-| `node .claude/hooks/finish-gate.mjs --check <id>` | Check a task's gate file by hand |
+| Command                                                               | Does                                          |
+| --------------------------------------------------------------------- | --------------------------------------------- |
+| `.\gradlew.bat build`                                                 | Compile, format check, all tests              |
+| `.\gradlew.bat test`                                                  | Tests only                                    |
+| `.\gradlew.bat spotlessApply`                                         | Fix formatting                                |
+| `.\gradlew.bat installDist`                                           | Build the runnable programs                   |
+| `.\switch\build\install\switch\bin\switch.bat`                        | Run the switch on 127.0.0.1:8583 until Ctrl+C |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo` | Send an echo to the running switch            |
+| `node --test .claude/hooks/test/`                                     | Hook tests (about 10 s)                       |
+| `node .claude/hooks/finish-gate.mjs --check <id>`                     | Check a task's gate file by hand              |
 
-Later tasks add the run commands.
+The switch takes `--bind` and `--port`; `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
+(design sections 15 and 16). Later tasks add more.
 
 ## Safety
 

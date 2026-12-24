@@ -39,4 +39,4 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 26  | Routing by card range                | 1222-1260 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                           |
 | 27  | Handling an authorization            | 1262-1324 | T09b; order of the steps, handler threads, half-close, shutdown order             |
 | 28  | The year of field 7                  | 1326-1353 | T07, T14; the idempotency key                                                     |
-| 29  | Issuer simulator and demo            | 1355-1393 | T08, T10; `issuer-sim`, `authorize`, `TestCards.deck`, `compose.yaml`             |
+| 29  | Issuer simulator and demo            | 1355-1402 | T08, T10; `issuer-sim`, `authorize`, `TestCards.deck`, `compose.yaml`             |

@@ -11,7 +11,7 @@ Format: `module/path/Class.java` - what it does, in one line.
 | `build-logic/src/main/kotlin/cardswitch.java-conventions.gradle.kts`          | Build settings for all modules: JDK 25, lint, Error Prone, Spotless, test setup              |
 | `switch/src/main/java/cardswitch/server/SwitchMain.java`                      | Switch entry point: `--bind`, `--port`, log format, shutdown hook                            |
 | `acquirer-sim/src/main/java/cardswitch/acquirer/AcquirerSimMain.java`         | Acquirer simulator: parses the `echo` command and returns the exit code                      |
-| `issuer-sim/src/main/java/cardswitch/issuer/IssuerSimMain.java`               | Issuer simulator entry point; stub until T08                                                 |
+| `issuer-sim/src/main/java/cardswitch/issuer/IssuerSimMain.java`               | Issuer simulator program: options, exit codes, shutdown                                      |
 | `iso/src/main/java/cardswitch/iso/IsoCodec.java`                              | `encode(IsoMessage)` and `decode(byte[])`; the frame's length prefix is not part of it       |
 | `iso/src/main/java/cardswitch/iso/DecodeResult.java`                          | What `decode` returns: `Valid`, `Invalid` (violations) or `Unreadable` (structural fault)    |
 | `iso/src/main/java/cardswitch/iso/IsoMessage.java`                            | One immutable message and its builder; masked `toString()`                                   |
@@ -26,7 +26,7 @@ Format: `module/path/Class.java` - what it does, in one line.
 | `iso/src/main/java/cardswitch/iso/ContentRule.java`                           | Package-private: what the characters of each field may be                                    |
 | `iso/src/main/java/cardswitch/iso/Layout.java`                                | Package-private: zero-filled, space-filled or LLVAR                                          |
 | `iso/src/main/java/cardswitch/iso/card/Luhn.java`                             | Luhn check digit                                                                             |
-| `iso/src/main/java/cardswitch/iso/card/TestCards.java`                        | The only source of card numbers: BIN starting with `99`                                      |
+| `iso/src/main/java/cardswitch/iso/card/TestCards.java`                        | The only source of card numbers: BIN starting `99`; `deck` gives a seeded set                |
 | `iso/src/testFixtures/java/cardswitch/iso/SampleMessages.java`                | Test fixtures: one valid message per type, for all modules                                   |
 | `iso/src/main/java/cardswitch/iso/frame/FrameReader.java`                     | Reads one frame at a time; idle wait and frame deadline become socket read timeouts          |
 | `iso/src/main/java/cardswitch/iso/frame/FrameWriter.java`                     | Sends length and message in one write; refuses a length outside the limits                   |
@@ -57,3 +57,10 @@ Format: `module/path/Class.java` - what it does, in one line.
 | `switch/src/main/resources/db/migration/`                                     | Flyway migrations; never edited once committed                                               |
 | `switch/src/integrationTest/java/cardswitch/server/journal/TestDatabase.java` | Test helper: one PostgreSQL 18 container, a new database for each class                      |
 | `switch/src/test/java/cardswitch/server/card/TestKeys.java`                   | Test helper: fresh random card keys                                                          |
+| `issuer-sim/src/main/java/cardswitch/issuer/IssuerRules.java`                 | Response code and balance for one authorization, under the card's lock                       |
+| `issuer-sim/src/main/java/cardswitch/issuer/Decision.java`                    | `Approved` with its code, or `Declined`                                                      |
+| `issuer-sim/src/main/java/cardswitch/issuer/Chance.java`                      | Random choices from the seed and the RRN                                                     |
+| `issuer-sim/src/main/java/cardswitch/issuer/IssuerSim.java`                   | One issuer on one port: accept loop, connection cap, close                                   |
+| `issuer-sim/src/main/java/cardswitch/issuer/IssuerConnection.java`            | Virtual reader and a platform thread that sends answers when due                             |
+| `issuer-sim/src/main/java/cardswitch/issuer/Responder.java`                   | From a decoded message to the answer and its delay                                           |
+| `issuer-sim/src/main/java/cardswitch/issuer/IssuerSimConfig.java`             | Settings and limits, with a builder                                                          |

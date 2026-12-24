@@ -725,7 +725,7 @@ separate module for framing, which would hold a few small classes; Java module d
 | `iso`          | `cardswitch.iso.card`  | `Luhn`, `TestCards`                                                                                                             |
 | `switch`       | `cardswitch.server`    | `SwitchMain`, `SwitchConfig`, `AcquirerListener`, `MessageHandler`, `AcquirerHandler`, `SwitchLogManager`                       |
 | `acquirer-sim` | `cardswitch.acquirer`  | `AcquirerSimMain`                                                                                                               |
-| `issuer-sim`   | `cardswitch.issuer`    | `IssuerSimMain`: a stub that prints "not implemented yet" and exits with 2, until T08                                           |
+| `issuer-sim`   | `cardswitch.issuer`    | `IssuerSimMain`: a stub until T08 (section 29)                                                                                  |
 
 Added in milestone 2. A type is public only if another package needs it:
 
@@ -734,7 +734,7 @@ Added in milestone 2. A type is public only if another package needs it:
 | `switch`       | `cardswitch.server.journal` | `Database`, `DatabaseConfig`, `DatabaseException`, `Journal`, `JournalState`, `Authorization`, `IdempotencyKey`, `InsertResult`, `ChangeResult`, `TransmissionTime` | T07  |
 | `switch`       | `cardswitch.server.card`    | `PanVault`, `PanKeys`, `ProtectedPan`, `UnreadablePanException`                                                                                                     | T07  |
 | `iso`          | `cardswitch.iso.card`       | `TestCards.deck`                                                                                                                                                    | T08  |
-| `issuer-sim`   | `cardswitch.issuer`         | `IssuerSimMain`, `IssuerSim`, `IssuerSimConfig`, `IssuerRules`                                                                                                      | T08  |
+| `issuer-sim`   | `cardswitch.issuer`         | `IssuerSimMain`, `IssuerSim`, `IssuerSimConfig`, `IssuerRules`, `Decision`                                                                                          | T08  |
 | `switch`       | `cardswitch.server`         | `ConnectionLimits`, `IssuerLink`, `IssuerLinks`, `IssuerHandler`, `InFlight`                                                                                        | T09a |
 | `switch`       | `cardswitch.server`         | `AuthorizationHandler`, `SwitchServer` (starts and stops all parts in order)                                                                                        | T09b |
 | `switch`       | `cardswitch.server.routing` | `RouteTable`, `RouteListener`                                                                                                                                       | T09b |
@@ -1373,10 +1373,19 @@ not know, which could not show the code `14`.
   balance goes down. Check and change of a balance happen under that card's lock.
 - **Random choices** (`05`, slow answers) depend on the seed and the RRN, not on the order of arrival, so a run
   can be repeated although requests arrive in any order.
-- An `0800` gets `00`. Other requests get `12`. Reversals come in T13, outages in T19.
-- **Threads.** One reader for each connection, and one platform thread that sends every answer when its time has
-  come. No thread sleeps for a slow answer. At most 8 connections and 1,024 waiting answers each; above that
-  the connection closes. A write can block that connection's sender only.
+- An `0800` with field 70 = `301` gets `00`. Other requests get `12`. Reversals come in T13, outages in T19.
+- Bad input is handled as in section 14: an unreadable message or a response is dropped, a bad `0800` or `0100`
+  gets `30`. There is no count of faults; a bad frame length closes the connection.
+- **Delays.** Every answer waits `--latency-ms`. An authorization picked by `--slow-percent` waits `--slow-ms`
+  instead. A latency or slow delay is at most 10 minutes, a deck at most 100,000 cards.
+- **Threads.** One virtual reader for each connection, and one platform thread that sends every answer when its
+  time has come. No thread sleeps for a slow answer. At most 8 connections, and 1,024 waiting answers on each;
+  one more closes the connection. A write can block that connection's sender only. Idle limit 120 s and frame
+  limit 5 s, as on the switch. A connection that closes drops its waiting answers.
+- **No write timeout.** Unlike the switch, the simulator has no watchdog. A peer that sends but never reads keeps
+  that connection's sender blocked until 1,024 answers wait or the idle limit passes; either closes the socket.
+- The simulator keeps the RRN and code of the last 10,000 decisions for tests. Its log names the STAN and the
+  masked card, not the RRN, which is free text from the sender.
 - `acquirer-sim authorize --bin 99000101 [--host 127.0.0.1] [--port 8583] [--cards 100] [--seed 1] [--count 1]
 [--amount 1000] [--timeout-ms 20000]` sends one at a time and prints a line for each, with the card masked.
   20 s, because the switch can take 16 s. Exit code 0 if every request got a matching answer, whatever its
@@ -1387,7 +1396,7 @@ not know, which could not show the code `14`.
 **Failure modes.** The simulator does not notice a request it has already seen, so a double send would lower a
 balance twice. That is wanted: T16 finds double sends that way.
 
-**Tests.** `IssuerRulesTest`, `IssuerSimTest`, `TestCardsTest` (T08). `AuthorizeEndToEndTest` and
+**Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizeEndToEndTest` and
 `CardDataLeakTest` (T10): 100 mixed transactions over two issuers through the real programs.
 
 **Open questions.** None.

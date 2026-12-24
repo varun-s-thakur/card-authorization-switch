@@ -3,6 +3,7 @@ package cardswitch.iso.card;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import cardswitch.iso.Pan;
 import java.util.SplittableRandom;
 import java.util.random.RandomGenerator;
 import org.junit.jupiter.api.Test;
@@ -55,5 +56,47 @@ class TestCardsTest {
     assertThatThrownBy(() -> TestCards.generate("999999", length, new SplittableRandom(SEED)))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("a card number is 12 to 19 digits, got " + length);
+  }
+
+  // As above, no assertion prints a card: they compare booleans and counts.
+  @Test
+  void deck_isTheSameForTheSameArguments() {
+    assertThat(TestCards.deck("99000101", 50, 7).equals(TestCards.deck("99000101", 50, 7)))
+        .isTrue();
+  }
+
+  @Test
+  void deck_isDifferentForAnotherSeedOrBin() {
+    var deck = TestCards.deck("99000101", 50, 7);
+
+    assertThat(deck.equals(TestCards.deck("99000101", 50, 8))).as("other seed").isFalse();
+    assertThat(deck.equals(TestCards.deck("99000201", 50, 7))).as("other BIN").isFalse();
+  }
+
+  @Test
+  void deck_holdsNoCardTwice_andEveryCardIsA16DigitTestCard() {
+    var deck = TestCards.deck("99000101", 10_000, 7);
+
+    assertThat(deck.stream().distinct().count()).isEqualTo(10_000);
+    assertThat(
+            deck.stream()
+                .map(Pan::digits)
+                .allMatch(n -> n.length() == 16 && n.startsWith("99000101") && Luhn.isValid(n)))
+        .isTrue();
+  }
+
+  @Test
+  void deck_refusesABinOutside99() {
+    assertThatThrownBy(() -> TestCards.deck("40000001", 1, 7))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("a test card BIN");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {-1, 0, 10_000_001, Integer.MAX_VALUE})
+  void deck_refusesACountTheBinCannotHold(int count) {
+    assertThatThrownBy(() -> TestCards.deck("99000101", count, 7))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("a deck of this BIN holds 1 to 10000000 cards, got " + count);
   }
 }

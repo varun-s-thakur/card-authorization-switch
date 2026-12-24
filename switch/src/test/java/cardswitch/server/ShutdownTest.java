@@ -1,6 +1,7 @@
 package cardswitch.server;
 
 import static cardswitch.server.MessageHandler.FaultEffect.NONE;
+import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -8,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -100,6 +102,85 @@ class ShutdownTest {
       assertThatThrownBy(() -> Peer.connect(listener.port())).isInstanceOf(IOException.class);
     } finally {
       logs.close();
+      listener.close();
+    }
+  }
+
+  /** What waits for an issuer is not waited for: it ends by an interrupt after the drain. */
+  @Test
+  void shutdown_interruptsTheWorkThatIsLeftAfterTheDrain() throws Exception {
+    CountDownLatch started = new CountDownLatch(2);
+    AtomicInteger interrupted = new AtomicInteger();
+    MessageHandler waiting =
+        (id, message) ->
+            MessageHandler.Outcome.later(
+                () -> {
+                  started.countDown();
+                  try {
+                    var _ = new CountDownLatch(1).await(5, MINUTES);
+                  } catch (InterruptedException e) {
+                    interrupted.incrementAndGet();
+                    throw e;
+                  }
+                  return Optional.of(TestMessages.answerTo(message));
+                },
+                NONE);
+    SwitchConfig config =
+        SwitchConfig.builder().port(0).drainTimeout(Duration.ofMillis(300)).build();
+    AcquirerListener listener = AcquirerListener.open(config, waiting);
+    try (Logs logs = Logs.of(AcquirerListener.class);
+        Peer here = Peer.connect(listener.port());
+        Peer gone = Peer.connect(listener.port())) {
+      here.send(TestMessages.request(1));
+      gone.send(TestMessages.request(2));
+      assertThat(started.await(20, SECONDS)).isTrue();
+      // Its work goes on without a connection, and must not be forgotten.
+      listener.connections().forEach(c -> c.closeNow(Connection.CloseReason.IO_ERROR));
+      here.awaitEnd();
+
+      CompletableFuture.runAsync(listener::close).get(30, SECONDS);
+
+      assertThat(interrupted).hasValue(2);
+      assertThat(listener.isTerminated()).as("no thread left").isTrue();
+      assertThat(logs.lines(Level.SEVERE, "event=bug")).isEmpty();
+    } finally {
+      listener.close();
+    }
+  }
+
+  /** Work that ends within the drain is stored and answered as usual. */
+  @Test
+  void shutdown_letsWorkFinishWithinTheDrain() throws Exception {
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    MessageHandler waiting =
+        (id, message) ->
+            MessageHandler.Outcome.later(
+                () -> {
+                  started.countDown();
+                  assertThat(release.await(20, SECONDS)).isTrue();
+                  return Optional.of(TestMessages.answerTo(message));
+                },
+                NONE);
+    SwitchConfig config =
+        SwitchConfig.builder().port(0).drainTimeout(Duration.ofSeconds(30)).build();
+    AcquirerListener listener = AcquirerListener.open(config, waiting);
+    try (Peer peer = Peer.connect(listener.port())) {
+      peer.send(TestMessages.request(1));
+      assertThat(started.await(20, SECONDS)).isTrue();
+      Connection connection = listener.connections().getFirst();
+
+      CompletableFuture<Void> shutdown = CompletableFuture.runAsync(listener::close);
+      Await.until("the orderly close to start", () -> connection.closeReason().isPresent());
+      release.countDown();
+
+      assertThat(peer.receiveStans(1)).containsExactly("000001");
+      assertThat(peer.receive()).isEmpty();
+      peer.hangUp();
+      shutdown.get(30, SECONDS);
+      assertThat(listener.isTerminated()).isTrue();
+    } finally {
+      release.countDown();
       listener.close();
     }
   }

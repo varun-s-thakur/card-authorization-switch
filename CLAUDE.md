@@ -4,10 +4,11 @@ A small card-payment switch that speaks ISO 8583 over TCP. A simulated acquirer 
 requests; the switch routes them by card range (BIN) to simulated issuers and handles timeouts,
 reversals, duplicates, issuer outages and load. Built from the public ISO 8583 spec only.
 
-**Status:** the switch answers echo tests, and every valid authorization or reversal with `91`, as it does
-not connect to an issuer yet. Milestone 1 is done. Of milestone 2, the journal and card encryption exist (T07)
-and the issuer links with their matching (T09a) exist but nothing calls them yet, and the issuer simulator runs
-(T08); T09b is next. Current task: `.claude/plans/current-task.json`.
+**Status:** the switch answers echo tests. It journals a valid authorization, routes it by card range, forwards it to
+the issuer and passes the answer on. No answer from the issuer means none to the acquirer (`68` and `0420` come in
+T13), and every valid reversal still gets `91` (until T15). Milestone 1 is done. Of milestone 2, the acquirer's
+`authorize` command and the demo are left (T10), then the milestone review (T11). Current task:
+`.claude/plans/current-task.json`.
 
 ## Stack and modules
 
@@ -103,7 +104,9 @@ not what you want.
 | `node --test .claude/hooks/test/`                                                     | Hook tests (about 10 s)                       |
 | `node .claude/hooks/finish-gate.mjs --check <id>`                                     | Check a task's gate file by hand              |
 
-Compose takes `DB_USER` and `DB_PASSWORD` from the environment. The switch takes `--bind` and `--port`; `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
+Compose takes `DB_USER` and `DB_PASSWORD` from the environment. The switch needs those two and `DB_URL`,
+`PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`), and rows in the tables `issuer`
+(read at the start) and `route` (a change counts at once). It takes `--bind` and `--port`; `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
 (design sections 15 and 16); `issuer-sim` also takes settings for cards, declines and delays (section 29). Later
 tasks add more.
 

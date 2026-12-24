@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -77,6 +78,22 @@ class IssuerLinkTest {
     if (link != null) {
       assertThat(link.freePlaces()).as("free places at the end").isEqualTo(256);
     }
+  }
+
+  /** Whether the writer is in a write for a while, because the issuer does not read. */
+  private static boolean writerIsStuck(String writer) {
+    for (int look = 0; look < 50; look++) {
+      boolean writing =
+          Thread.getAllStackTraces().entrySet().stream()
+              .filter(thread -> thread.getKey().getName().equals(writer))
+              .flatMap(thread -> Arrays.stream(thread.getValue()))
+              .anyMatch(frame -> frame.getClassName().endsWith(".FrameWriter"));
+      if (!writing) {
+        return false;
+      }
+      LockSupport.parkNanos(2_000_000);
+    }
+    return true;
   }
 
   /** Quick to reconnect, and with no echo that a test does not expect. */
@@ -432,6 +449,61 @@ class IssuerLinkTest {
       }
       assertThat(proven).as("an attempt without a long pause").isTrue();
     }
+  }
+
+  /**
+   * An issuer that has ended its output can't answer, but it may still approve what it reads. So
+   * what waits for the writer must not go out any more.
+   */
+  @Test
+  void requestsQueuedWhenTheIssuerEndsItsOutput_areNeverSent() throws Exception {
+    connectionIds.set(700);
+    links =
+        IssuerLinks.open(
+            List.of(issuer.address("A")),
+            quick()
+                .connectionLimits(IssuerLinkConfig.connectionDefaults().writeTimeout(LONG).build())
+                .build(),
+            CLOCK,
+            connectionIds::incrementAndGet,
+            socket -> socket.setSendBufferSize(4096));
+    link = links.get("A").orElseThrow();
+    try (Peer peer = issuer.accept()) {
+      int number = 0;
+      while (!writerIsStuck("conn-701-writer")) {
+        assertThat(number).as("requests to an issuer that does not read").isLessThan(100_000);
+        List<Future<IssuerReply>> batch = new ArrayList<>();
+        for (int i = 0; i < 50; i++) {
+          number++;
+          batch.add(exchange(request(number), Duration.ofMillis(1)));
+        }
+        for (Future<IssuerReply> reply : batch) {
+          assertThat(result(reply)).isEqualTo(new NoAnswer(Reason.TIMEOUT));
+        }
+      }
+      int last = 999_999;
+      Future<IssuerReply> waiting = exchange(request(last), LONG);
+      Await.until("the last request to wait", () -> link.freePlaces() == 255);
+
+      peer.shutdownOutput();
+
+      assertThat(result(waiting)).isEqualTo(new NoAnswer(Reason.LINK_LOST));
+      assertThat(stansUntilTheEnd(peer)).isNotEmpty().doesNotContain(stan(last));
+    }
+  }
+
+  private static List<String> stansUntilTheEnd(Peer peer) {
+    List<String> stans = new ArrayList<>();
+    try {
+      Optional<IsoMessage> next = peer.receive();
+      while (next.isPresent()) {
+        stans.add(TestMessages.stanOf(next.get()));
+        next = peer.receive();
+      }
+    } catch (IOException cutShort) {
+      // The connection may end in the middle of a frame, or with a reset.
+    }
+    return stans;
   }
 
   @Test

@@ -259,7 +259,7 @@ An `0421` has the same content as its `0420`; only the MTI differs.
 The switch's **acquirer port accepts these requests: `0800`, `0100`, `0400`.** Section 14 says what
 happens to anything else.
 
-| Code | Meaning                | Milestone 1 use                                                 | From milestone 2 (T09b)                                    |
+| Code | Meaning                | In milestone 1                                                  | Since T09b                                                 |
 | ---- | ---------------------- | --------------------------------------------------------------- | ---------------------------------------------------------- |
 | `00` | Approved, or echo OK   | Echo                                                            | Also from an issuer                                        |
 | `05` | Do not honour          | Not sent                                                        | From an issuer                                             |
@@ -273,15 +273,16 @@ happens to anything else.
 | `94` | Duplicate              | Not sent                                                        | Not sent                                                   |
 | `96` | System error           | Not sent                                                        | The switch's STAN is still in use (section 25)             |
 
-In milestone 1, `91` is the honest placeholder: the request never left the switch, so there is nothing to
-reverse. No state changes, so nothing has to be stored before the reply goes out.
+The `91` to an `0400` is an honest placeholder: the reversal never left the switch and changed nothing, so
+nothing has to be stored before the reply goes out.
 
-**Failure modes.** Someone reads the `91` as a real outage. The switch logs `event=no_route` with it.
+**Failure modes.** Someone reads that `91` as a real outage. The switch logs `event=reversal_not_forwarded`
+with it.
 
 **Tests.** `IsoCodecRoundTripTest` (T03) covers every MTI; `AcquirerHandlerTest` (T04b) covers the codes
-sent in milestone 1.
+sent in milestone 1, `AuthorizationHandlerTest` (T09b) those of an `0100`.
 
-**Open questions.** None. Routing replaces the fixed `91` for an `0100` in T09b (sections 26 and 27).
+**Open questions.** None.
 
 ## 11. Framing
 
@@ -489,20 +490,21 @@ a format fault, because the message can still be split. The answer is `30`.
 
 **What counts towards the 10 in a row.**
 
-| Effect      | Outcomes                                                                                                                                                                             |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Adds 1      | An unreadable message dropped; a `30` sent; a `12` sent, for either reason; an invalid response dropped                                                                              |
-| Resets to 0 | Any other answer to a request (`00` and `91` in milestone 1); a valid response that matches its request. From T09b a valid `0100` resets it when it is accepted, whatever its answer |
-| No change   | A valid response that matches nothing. A late answer is normal from milestone 3 and says nothing about the peer's quality                                                            |
+| Effect      | Outcomes                                                                                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Adds 1      | An unreadable message dropped; a `30` sent; a `12` sent, for either reason; an invalid response dropped                                     |
+| Resets to 0 | Any other answer to a request; a valid response that matches its request. A valid `0100` resets it when it is accepted, whatever its answer |
+| No change   | A valid response that matches nothing. A late answer is normal from milestone 3 and says nothing about the peer's quality                   |
 
 Faults that close the connection at once never reach the count. If the 10th fault has an answer, that
 answer is queued first and the connection then closes in the orderly way described in section 15.
 
 **Events of the handler.** At `WARNING`: `unreadable_message` (fault, field, offset, length),
 `request_refused` (`rc`, with the reason or the violations), `invalid_response` (violations),
-`unmatched_response`, and `no_route` for each `91`. At `DEBUG`: `echo`. A violation is printed as field
-number and kind. The STAN is added when it passed its format rule. An issuer link adds
-`mismatched_response` (field numbers) at `WARNING` and `matched_response` at `DEBUG`.
+`unmatched_response`, and `reversal_not_forwarded` for the `91` to an `0400`. At `DEBUG`: `echo`. A violation is
+printed as field number and kind. The STAN is added when it passed its format rule. An issuer link adds
+`mismatched_response` (field numbers) at `WARNING` and `matched_response` at `DEBUG`. Section 27 lists the
+events of an authorization.
 
 `MessageChecks` does the steps above, the echo and the refusals for both sides. `AcquirerHandler` and
 `IssuerHandler` say which requests they accept and what a valid response means.
@@ -560,21 +562,26 @@ virtual and leaving the watchdog to drop connections that were only slow.
   authentication. Default port 8583.
 - **Program.** `switch [--bind 127.0.0.1] [--port 8583]`. Wrong arguments, or an address that can't be
   listened on, end it with exit code 2. It runs until Ctrl+C or a kill signal, which run a shutdown hook
-  that closes the listener; the main thread only waits for that. The hook is registered before the port
-  opens, and waits up to 5 s for a start that is still under way.
-- **Reading.** The reader reads a frame, decodes it and calls a `MessageHandler` with the connection's id,
-  which returns an optional answer and its effect on the fault count (add, reset, none). In milestone 1 the
-  handler runs on the reader thread, because it never blocks. From T09b a valid `0100` runs on a thread of its
-  own (section 27).
+  that closes the switch; the main thread only waits for that. The hook is registered before anything
+  opens, and waits up to 5 s for a start that is still under way. The settings of the database and the card
+  keys come from the environment (sections 22 and 23), so that no secret is on a command line. A start that
+  fails for any reason ends with exit code 2 and one line that holds no secret.
+- **Reading.** The reader reads a frame, decodes it and calls a `MessageHandler` with the connection's id. The
+  handler runs on the reader thread and never blocks. It returns at once, either `Done` with an optional answer
+  or `Later` with work for a thread of its own (section 27), and in both cases the effect on the fault count
+  (add, reset, none).
 - **Read timeouts.** The first byte of a frame may take 120 s (idle timeout); then the connection closes.
   The rest of the frame shares one 5 s deadline. Before **each** read the time left becomes the socket
   timeout:
   - round it **up** to whole milliseconds, so it is at least 1 ms;
   - if the time left is zero or negative, throw the timeout **without reading**.
 - **Writing.** The outbound queue holds 64 frames. Adding never waits: if the queue is full, the peer isn't
-  reading, and the connection closes with `event=outbound_full`. A wake-up entry (below) does not count
-  towards the 64. The writer waits on the queue for at most
-  1 s at a time. A close also puts an empty wake-up entry in the queue, so the writer notices at once.
+  reading, and the connection closes with `event=outbound_full`. Two kinds of entries have room of their own and
+  don't count towards the 64: wake-ups (below), and the answers of later work, which the permits of section 27
+  limit. Those answers are committed in the journal, and one echo too many must not lose them. The writer
+  waits on the queue for at most 1 s at a time. An empty wake-up entry makes it look at once: when a close
+  begins, when the last message in hand is done during a close, and when the socket closes. At most one
+  waits in the queue, besides that of the socket's end.
 - **Sending from any thread.** `send` queues a message from any thread and never waits. It reports
   `NOT_SENT` if the connection was no longer open or the queue refused the frame, and `MAYBE_SENT` once the
   frame is in the queue. It looks at the state before it queues and never after, because by then the writer
@@ -583,19 +590,26 @@ virtual and leaving the watchdog to drop connections that were only slow.
 - **Write deadline.** Before each write the writer registers a task with the `write-watchdog`, one platform
   thread. If the write hasn't returned after 5 s, the task closes the socket and the write fails. The
   writer cancels the task when the write returns.
-- **Orderly close** (after the 10th fault, and at shutdown). Handle no new message, but finish the one in
-  hand and queue its answer; let the writer empty the queue; signal the end of output (`shutdownOutput`);
+- **Orderly close** (after the 10th fault, when the peer ends its output, and at shutdown). Handle no new
+  message, but finish those in hand and queue their answers. A count of the messages in hand tells the writer when
+  the last answer is in the queue: the reader counts a message first and looks at the state second, the writer
+  does the opposite. Then let the writer empty the queue; signal the end of output (`shutdownOutput`);
   discard what the peer still sends until it closes; then close. The socket closes when both the writer is
   done and the peer has closed, in either order. A bad frame during the drain is discarded like other
   input. All of it within one 5 s drain deadline, which the watchdog thread also keeps, after which the
   socket is closed anyway. So the watchdog holds at most two tasks for a connection.
 - **Who is told.** The owner of a connection is told once when it has closed, and also when an orderly close
-  begins. An issuer link needs the second: nothing that arrives is handled from then on.
+  begins. An issuer link needs the second: nothing that arrives is handled from then on. A third call says that
+  the connection has closed **and** the last message in hand is done. The acquirer port gives the connection's
+  permit back only then. Otherwise a peer that sends 64 requests and hangs up, again and again, could have any
+  number of them worked on at the same time (found in the review of T09b).
 - **Any other close** closes the socket at once. That makes both threads fail out of their socket calls.
-  Cleaning up happens once: remove the connection from the registry and release its permit.
-- **Shutdown.** Stop accepting, close every connection in the orderly way at the same time, then stop the
-  watchdog. One deadline, the drain timeout and 1 s, covers the wait for the accept loop and for the
-  connections' threads.
+  Cleaning up happens once: remove the connection from the registry. An answer of later work that was still
+  in the queue, or in the middle of its write, gets a line `event=answer_dropped`, because the journal
+  says that it was given.
+- **Shutdown.** Stop accepting, close every connection in the orderly way at the same time, interrupt the work
+  that is left at the drain deadline, then stop the watchdog. One deadline, the drain timeout and 1 s, covers
+  the wait for the accept loop, for the connections' threads and for the work.
 - `TCP_NODELAY` is on: frames are small and should not wait for each other.
 
 **Failure modes.**
@@ -605,10 +619,10 @@ virtual and leaving the watchdog to drop connections that were only slow.
   before reading.
 - **A lost last answer.** Closing a socket that still has unread input makes TCP send a reset, which drops
   what is still in the send buffer. The orderly close discards that input first.
-- **A peer that stops sending but still reads** (half-close) is treated as a disconnect in milestone 1: answers
-  not yet written are dropped. From T09b it gets the answers in hand, by an orderly close (section 27).
+- **A peer that stops sending but still reads** (half-close) gets the answers in hand, by an orderly close
+  (section 27). An issuer that does so can't answer any more, so its link closes at once (section 24).
 - **A leaked permit.** A connection that ends without releasing its permit lowers the cap for good. The
-  release runs exactly once, whichever thread ends first.
+  release runs exactly once, whichever ends last, the socket or the work.
 - **A watchdog that fires late,** after its write returned, would close a healthy connection. The writer
   cancels the task as soon as the write returns, and the task closes the socket only if that same write is
   still running.
@@ -616,13 +630,13 @@ virtual and leaving the watchdog to drop connections that were only slow.
   A start still under way adds up to 5 s. It takes that long only if a peer doesn't close its end. Windows
   ends a program about 5 s after its console window is closed, so the last lines can then be missing;
   Ctrl+C has no such limit. No state depends on the close. A container needs a stop timeout above 12 s,
-  and Docker's default is 10 s: T31 sets it. From T09b the links, the route listener and the pool add 2 s
+  and Docker's default is 10 s: T31 sets it. The links, the route listener and the pool add 2 s
   (section 27), so the timeout must be above 14 s.
 - **No memory left in `accept`.** Only an `IOException` from `accept` is tried again. An
   `OutOfMemoryError` there ends the accept loop while the process goes on; the JVM prints its stack trace.
   T31 decides whether the JVM should exit instead.
-- **A slow handler** would stop the reader. So the handlers of milestone 2, which wait for an issuer, run on
-  threads of their own (section 27).
+- **A slow handler** would stop the reader. So an authorization, which waits for an issuer, runs on a
+  thread of its own (section 27).
 - **The same stall elsewhere.** Any code that reads and writes one socket at once, such as the issuer links
   of milestone 2 or a simulator, needs one of the two on a platform thread.
 
@@ -630,7 +644,9 @@ virtual and leaving the watchdog to drop connections that were only slow.
 `AcquirerListenerTest`, `ShutdownTest`, `WriteWatchdogTest` (T04a). `ConnectionTest` checks that the writer
 is not a virtual thread, because the stall itself shows only on Windows and only sometimes. For `send`
 (T09a): whole frames from 8 threads; `NOT_SENT` when draining, closed or full; and a queue that closes the
-connection in the middle of a send forces the race in which `NOT_SENT` would be wrong.
+connection in the middle of a send forces the race in which `NOT_SENT` would be wrong. `AcquirerListenerTest`
+(T09b): a connection that ends with work in hand keeps its place until the work ends. `SwitchMainTest` runs
+the program for what needs no database, `SwitchProgramTest` (T09b) with a real one.
 
 **Open questions.** Whether the writer can be virtual again on a newer JDK.
 
@@ -749,9 +765,11 @@ Added in milestone 2. A type is public only if another package needs it:
 | `iso`          | `cardswitch.iso.card`       | `TestCards.deck`                                                                                                                                                    | T08  |
 | `issuer-sim`   | `cardswitch.issuer`         | `IssuerSimMain`, `IssuerSim`, `IssuerSimConfig`, `IssuerRules`, `Decision`                                                                                          | T08  |
 | `switch`       | `cardswitch.server`         | `ConnectionLimits`, `IssuerLink`, `IssuerLinks`, `IssuerLinkConfig`, `IssuerAddress`, `IssuerHandler`, `MessageChecks`, `InFlight`, `IssuerReply`                   | T09a |
-| `switch`       | `cardswitch.server`         | `AuthorizationHandler`, `SwitchServer` (starts and stops all parts in order)                                                                                        | T09b |
+| `switch`       | `cardswitch.server`         | `AuthorizationHandler`, `SwitchServer` (starts and stops all parts in order), `SwitchStartException`                                                                | T09b |
 | `switch`       | `cardswitch.server.routing` | `RouteTable`, `RouteListener`                                                                                                                                       | T09b |
 | `acquirer-sim` | `cardswitch.acquirer`       | `AuthorizationClient`                                                                                                                                               | T10  |
+
+`SwitchServer` and `AuthorizationHandler` are package-private: only `SwitchMain` and tests beside them use them.
 
 The link classes stay in `cardswitch.server` because they use `Connection`, which is package-private. Of
 them only `ConnectionLimits` is public, as a part of `SwitchConfig`.
@@ -806,10 +824,11 @@ Added in milestone 2:
 
 | Limit                                          | Value               | When it is hit                                          | Section |
 | ---------------------------------------------- | ------------------- | ------------------------------------------------------- | ------- |
-| Messages in hand per acquirer connection       | 64                  | The reader stops reading until one is done              | 27      |
-| Wait for one of those 64                       | 1 s, 30 s in all    | Look whether the connection closes; after 30 s close it | 27      |
+| Messages in hand per connection (`maxInHand`)  | 64                  | The reader stops reading until one is done              | 27      |
+| Their answers in the outbound queue            | The same 64         | Can't be hit: each holds its permit until it is written | 15, 27  |
+| Wait for one of those 64 (`inHandWait`)        | 1 s, 30 s in all    | Look whether the connection closes; after 30 s close it | 27      |
 | Requests in flight per issuer                  | 256                 | `91` at once                                            | 25      |
-| Wait for an issuer's answer                    | 10 s                | No answer to the acquirer until T13                     | 21, 25  |
+| Wait for an issuer's answer (`answerTimeout`)  | 10 s                | No answer to the acquirer until T13                     | 21, 25  |
 | Connect to an issuer                           | 3 s                 | Try again after the pause                               | 24      |
 | Pause between connects                         | 1 s                 | Try again                                               | 24      |
 | Issuer link: silence before an echo            | 30 s                | Send an echo                                            | 24      |
@@ -824,18 +843,20 @@ Added in milestone 2:
 | Age of the route table                         | 30 s                | Read again                                              | 26      |
 | Route listener's wait for a notification       | 1 s                 | Look whether to stop, then wait again                   | 26      |
 | Links: wait for their threads to end           | 1 s, within the 2 s | Log `event=bug` and go on                               | 24      |
-| Stopping links, route listener and pool        | 2 s in all          | Log `event=bug` and go on                               | 27      |
+| Stopping links, route listener and pool        | 2 s in all          | Log it and go on; the same after a failed start         | 27      |
+| Route listener: wait for its thread to end     | 1 s, within the 2 s | Log `event=bug` and go on                               | 26      |
 | `issuer-sim`: connections; waiting answers     | 8; 1,024 each       | Close the connection                                    | 29      |
 | `authorize`: wait for an answer                | 20 s                | Exit code 1                                             | 29      |
 
 They fit together like this: an acquirer's client waits 20 s, longer than the 16 s a handler can normally take,
-which is longer than the 10 s an issuer gets.
+which is longer than the 10 s an issuer gets. All acquirer connections together have at most 64 × 64 messages in
+hand, because a connection keeps its place until its work has ended.
 
 The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `IssuerLinkConfig` and
 `DatabaseConfig`, with these defaults, so tests can use small ones. The last three waits of the shutdown and the echo client's three are constants or option limits.
 The configs refuse a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
 count of 0. `IssuerLinkConfig` also refuses a queue that is not longer than the requests in flight.
-In milestone 1 only the address and port can be set on the switch's command line.
+Only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
 listener. The lookup of an issuer's host name has only the system's limit (section 24).
@@ -895,7 +916,7 @@ exclusion constraint on the range makes two overlapping routes impossible, so a 
 `journal_event`: `id`, `journal_id` (foreign key), `at`, `event`, `from_state`, `to_state`, `detail`. The two
 states are null for an event that changed nothing. They have no `CHECK` of their own: they are copied from
 `journal.state`, which has one, and a new state then means replacing one constraint and not three. The journal writes `received` for a new row, `state_changed` and
-`lost_race`; callers add others, such as `issuer_timeout`. `detail` has at most 200 characters.
+`lost_race`; the handler adds `issuer_timeout` and `issuer_link_lost`. `detail` has at most 200 characters.
 
 - **Idempotency key:** the unique index `journal_idempotency_key` on `(acquirer_id, stan, transmitted_at)`.
   `transmitted_at` holds both the transmission date and time and the inferred year of `CLAUDE.md` rule 3.
@@ -1109,6 +1130,8 @@ New libraries, all in `switch` only, and why plain Java is not enough:
   JVM, and that wins. The connection of the migrations has the JVM's zone, which the start scripts set to UTC.
 - HikariCP also limits the whole login of a new connection to the wait for a connection, in whole seconds and at
   least one. So 1 s, not 3 s, is what a slow login gets once the pool is up.
+- `ownConnection()` gives a connection outside the pool, with the same limits, to the one caller that keeps it: the
+  route listener (section 26).
 - The check of an idle connection may take half of the wait for a connection.
 - `Statement.setQueryTimeout` is not used. It cancels from the client over a second connection, which is
   what fails when the network is the problem.
@@ -1125,7 +1148,7 @@ New libraries, all in `switch` only, and why plain Java is not enough:
 - **The database goes away while the switch runs.** Echoes are still answered. No `0100` gets an answer, and
   the log says why. The pool recovers by itself.
 - **A connection hangs while the pool closes.** HikariCP's own limits then add up to about 30 s, more than the 2 s
-  of section 27. T09b must put its own limit on the close.
+  of section 27. So `SwitchServer` closes it on a thread of its own and goes on after those 2 s.
 - **The pool is the bottleneck.** Handlers then fail after 1 s instead of queueing without end. Milestone 5
   measures it.
 - **An interrupted virtual thread closes its socket** (the `Socket` documentation says so). A handler
@@ -1134,7 +1157,7 @@ New libraries, all in `switch` only, and why plain Java is not enough:
 **Tests.** `DatabaseTest` (T07): the session has the two server limits, UTC and `synchronous_commit` on; a slow
 statement is cancelled; an empty pool fails after its wait; limits in the URL and another zone of the JVM change
 nothing, nor does `synchronous_commit` off in the database; a blocked migration is given up by the server too. `SwitchMainTest` (T09b): exit code 2 for each bad
-setting.
+setting. `RouteListenerTest` (T09b) checks the connection outside the pool.
 
 **Open questions.** Pool size after measuring: T28.
 
@@ -1155,9 +1178,8 @@ acquirers can use the same one at the same time.
   1 s, start again. The start of the switch does not wait for the links. Host and port are read once, at the
   start; a new issuer needs a restart. A host name is looked up again for each connect.
 - **Events.** `link_up` at `INFO`. `link_connect_failed` is a `WARNING` for the first failure and `DEBUG` for
-  those that follow it, as an issuer that is away is tried every second. The links take the numbers of
-  their connections from the caller, so that from T09b they share one counter with the acquirer port and a
-  `conn` names one connection.
+  those that follow it, as an issuer that is away is tried every second. The links share one counter for the
+  numbers of their connections with the acquirer port, so a `conn` names one connection.
 - **The message.** The `0100` to the issuer has the acquirer's fields, but field 11 from the sequence, field 7
   from the switch's clock and field 32 filled to 11 digits. The code that sends gets the exact message back
   later, to compare the answer with.
@@ -1177,6 +1199,10 @@ acquirers can use the same one at the same time.
 - **The queue** of a link holds 320 frames, more than the 256 requests that can be in flight, so a burst can't
   close a healthy link. A peer that stops reading is caught by the 5 s write limit.
 - `Connection` takes its limits from a record, `ConnectionLimits`, so the two sides can differ.
+- **An issuer that ends its output** can't answer any more, but may still read and approve. So the link closes at
+  once and not in order, and the requests that still wait for the writer are not sent.
+  After the 10th fault it is different: requests that are queued then still go out before the last `12` or `30`,
+  and nobody waits for their answers. Their rows stay `FORWARDED`, as after a lost link.
 - **Closing.** At shutdown the links close at once and not in order: nothing is left to say, and an issuer that
   is slow to hang up would use up the time. A connect under way and the pause between two connects end too.
 
@@ -1195,7 +1221,7 @@ acquirers can use the same one at the same time.
 and an early end of the wait when the link breaks after the send; the 10th fault closes it; the echo goes out
 with a short interval and not on a busy link; a close ends the waits, the pause and a connect under way. The
 writer is a platform thread. An issuer that hangs up at random moments never has a request that was reported as
-`NOT_SENT`.
+`NOT_SENT`. One that ends its output while the writer is stuck never gets the requests behind it (T09b).
 
 **Open questions.** Back-off, and when an issuer counts as down: T18.
 
@@ -1280,12 +1306,17 @@ is down is lost without a trace.
   last read. It waits for notifications 1 s at a time, so it stops quickly.
 - The trigger runs once per statement that changes `route` and sends `NOTIFY route_changed` with no payload.
   Notifications arrive after the commit, so the read sees the change.
+- **Events.** `routes_read count=` after the first read and after each that found a change.
 - The first read happens before the port opens. If it fails, the switch does not start. No routes at all is
   allowed, with a `WARNING`.
 
 **Failure modes.**
 
-- **The database is away:** the last table stays in use, `event=route_refresh_failed`, and a new try each second.
+- **The database is away:** the last table stays in use, and a new try follows each second. The first failure is a
+  `WARNING`, `event=route_refresh_failed` with the SQLState, and those that follow it are `DEBUG`.
+- **A shutdown while the listener connects** to a database that does not respond. Nothing can end that connect
+  from outside, so the close may go on after 1 s with `event=bug error=route_listener_left_at_shutdown`. The
+  thread ends within a few seconds by its own limits, or with the program.
 - **A change half done.** Moving a range from one issuer to the other takes two statements. In one transaction
   the switch sees both or none; in two it can see a gap, which gives `91`.
 - **A request routed just before the change** goes to the old issuer. It is journaled with that issuer, so its
@@ -1293,7 +1324,7 @@ is down is lost without a trace.
 
 **Tests.** `RouteTableTest` (T09b): both ends of a range, one below, one above, gaps, no routes, card lengths 12
 to 19. `RouteListenerTest` (T09b): a change arrives by notification with the 30 s read switched off, and by the
-read alone after its connection was cut.
+read alone after its connection was cut. `SwitchServerTest` (T09b): a changed route counts in the running switch.
 
 **Open questions.** None.
 
@@ -1322,22 +1353,31 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
 | 8    | Handler       | Change to `APPROVED` or `DECLINED`                                       | Send nothing                                              |
 | 9    | Handler       | Queue the answer                                                         | Connection gone: `event=answer_dropped`. The row is right |
 
-- **`MessageHandler`** still returns an `Outcome` at once. A new form of it, `Outcome.later(work, effect)`,
+- **`MessageHandler`** returns an `Outcome` at once. One form of it, `Outcome.later(work, effect)`,
   carries the work of steps 4 to 9. `Connection` runs the work and queues its answer. The fault count changes on
-  the reader thread as before: a valid `0100` resets it, whatever its answer.
+  the reader thread: a valid `0100` resets it, whatever its answer.
 - **The permit** is given back when the writer takes the answer from the queue, or when the work ends without
-  one. So the queue of 64 can't be filled by handlers.
+  one. The queue has 64 slots for these answers beside the 64 for other frames (section 15), so neither kind
+  can close the connection because of the other.
+- **The connection's own place** among the 64 of the port is given back when its last work has ended, not when its
+  socket closes (section 15).
+- **The place in flight** is held until the change of step 8 has ended, so a slow database also slows down what is
+  sent to an issuer.
 - **The wait for a permit** is 1 s at a time, looking each time whether the connection is closing. Handlers end
   within about 16 s (1 + 2 s database, 10 s issuer, 1 + 2 s database). After 30 s without a permit something is
   broken: `event=bug error=handlers_stuck` and the connection closes.
+- **A close during that wait** drops the message, also if a permit comes free: `event=request_dropped`. Nothing was
+  stored or sent, so the acquirer may send it again.
+- **Events.** `invalid_card_number`, `no_route`, `issuer_unavailable` (with the issuer), `duplicate_request`, and
+  with the row's `id`: `issuer_timeout`, `issuer_link_lost` and `authorization_interrupted`. All are a `WARNING`.
 - **Answers can overtake each other** on a connection. The acquirer matches them by STAN.
 - **An acquirer's `0400`** still gets `91`, on the reader thread and without a row, with
   `event=reversal_not_forwarded`. It never left the switch and changed nothing. T15 replaces it.
 - **Half-close.** A peer that ends its output while messages are in hand still gets those answers: the end of
   the input now starts the orderly close of section 15, with its 5 s limit. Rejected: dropping them as in
   milestone 1. That was harmless while every answer was ready at once; now a client that sends and then shuts
-  its output would lose nearly all of them. The price is that a peer that is fully gone keeps its connection
-  permit for up to 5 s, if it had messages in hand.
+  its output would lose nearly all of them. The price is that a peer that is fully gone keeps its socket for up to
+  5 s, if it had messages in hand.
 - **Shutdown.** In this order:
   1. The listener closes; every connection stops reading and has 5 s to finish what is in hand.
   2. Handlers still waiting are interrupted and send nothing. Their rows stay `FORWARDED`, or have the
@@ -1356,8 +1396,10 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
   connection stays open.
 
 **Tests.** `ConnectionTest` (T09b): a slow handler doesn't hold up an echo; with all permits taken the reader
-stops and nothing is lost; half-close with answers outstanding; permits are back after every kind of ending;
-handlers are interrupted after the drain. `AuthorizationHandlerTest` (T09b): every step and its failure.
+stops and nothing is lost; half-close with answers outstanding; permits are back after every kind of ending; an
+echo behind a full set of answers doesn't close the connection; each answer that a close leaves behind is in the
+log. `ShutdownTest` (T09b): handlers are interrupted after the drain. `AuthorizationHandlerTest` (T09b): every step
+and its failure. `SwitchServerTest` (T09b): all parts together, two issuers, one of them slow; start and stop.
 
 **Open questions.** None.
 

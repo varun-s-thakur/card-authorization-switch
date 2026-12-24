@@ -13,6 +13,7 @@ import cardswitch.server.MessageHandler.FaultEffect;
 import cardswitch.server.MessageHandler.Outcome;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -66,8 +67,16 @@ final class MessageChecks {
 
   /** The response to a request: the code, and those fields to echo that the request has. */
   static IsoMessage reply(IsoMessage request, ResponseCode code) {
+    return reply(request, code, Optional.empty());
+  }
+
+  /**
+   * @param authCode field 38, which an approval of an authorization needs and nothing else may have
+   */
+  static IsoMessage reply(IsoMessage request, ResponseCode code, Optional<String> authCode) {
     Mti type = request.mti().response().orElseThrow();
     IsoMessage.Builder reply = IsoMessage.builder(type).responseCode(code);
+    authCode.ifPresent(value -> reply.set(Field.AUTHORIZATION_CODE, value));
     for (Field field : type.echoedFields()) {
       request.get(field).ifPresent(value -> reply.set(field, value));
     }
@@ -140,7 +149,12 @@ final class MessageChecks {
     return Outcome.noAnswer(FaultEffect.ADD);
   }
 
-  private Outcome refuse(long connectionId, IsoMessage request, ResponseCode code, String why) {
+  /**
+   * Answers a request that is at fault, and counts it.
+   *
+   * @param why goes to the log, so never a value of the message
+   */
+  Outcome refuse(long connectionId, IsoMessage request, ResponseCode code, String why) {
     log.log(
         WARNING, line("request_refused", connectionId, request) + " rc=" + code.code() + " " + why);
     return Outcome.answer(reply(request, code), FaultEffect.ADD);

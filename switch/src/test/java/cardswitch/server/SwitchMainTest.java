@@ -4,27 +4,19 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import cardswitch.iso.IsoCodec;
-import java.io.BufferedReader;
+import cardswitch.server.card.TestKeys;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.net.URISyntaxException;
-import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.util.stream.Stream;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -33,13 +25,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 @Timeout(60)
 class SwitchMainTest {
 
-  private static final Pattern STARTED =
-      Pattern.compile("event=start address=127\\.0\\.0\\.1 port=(\\d+)");
+  private static final String[] NO_ARGUMENTS = {};
 
   private final ByteArrayOutputStream errors = new ByteArrayOutputStream();
 
-  private int run(String... args) {
-    return SwitchMain.run(args, new PrintStream(errors, true, UTF_8));
+  private PrintStream stream() {
+    return new PrintStream(errors, true, UTF_8);
   }
 
   @Test
@@ -71,73 +62,69 @@ class SwitchMainTest {
         "--speed 3"
       })
   void wrongArguments_exitWith2AndShowTheUsage(String arguments) {
-    assertThat(run(arguments.split(" "))).isEqualTo(2);
+    assertThat(SwitchMain.run(arguments.split(" "), environment(), stream())).isEqualTo(2);
     assertThat(errors.toString(UTF_8)).contains("usage: switch ");
   }
 
   @Test
-  void aPortInUse_exitsWith2() throws IOException {
-    try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-      assertThat(run("--port", Integer.toString(taken.getLocalPort()))).isEqualTo(2);
+  void everythingFromTheEnvironment_isNeeded() {
+    for (String name : environment().keySet()) {
+      Map<String, String> incomplete = environment();
+      incomplete.remove(name);
+      errors.reset();
+
+      assertThat(SwitchMain.run(NO_ARGUMENTS, incomplete, stream())).as(name).isEqualTo(2);
+
+      assertThat(errors.toString(UTF_8)).startsWith("switch: " + name + " ");
     }
-    assertThat(errors.toString(UTF_8)).startsWith("switch: can't listen on 127.0.0.1:");
   }
 
-  /** java.util.logging has a shutdown hook of its own, which must not take the handlers first. */
   @Test
-  void atShutdown_theLinesOfTheCloseAreStillLogged() throws Exception {
-    Process process = start(SwitchProcess.class, "--port", "0");
-    List<String> lines = new CopyOnWriteArrayList<>();
-    Thread output = collectErrorOutput(process, lines);
-    try {
-      Await.until(
-          "the switch to start",
-          () -> lines.stream().anyMatch(line -> STARTED.matcher(line).find()));
-      int port = portIn(lines);
-      try (Peer peer = Peer.connect(port)) {
-        peer.send(TestMessages.request(1));
-        assertThat(peer.receive()).map(TestMessages::stanOf).contains("000001");
+  void aBadKey_exitsWith2_withoutPrintingIt() {
+    Map<String, String> environment = environment();
+    environment.put("PAN_HMAC_KEY", "not a key");
 
-        process.getOutputStream().close();
+    assertThat(SwitchMain.run(NO_ARGUMENTS, environment, stream())).isEqualTo(2);
 
-        assertThat(peer.receive()).isEmpty();
-      }
-      assertThat(process.waitFor(30, SECONDS)).as("the switch has exited").isTrue();
-      output.join(SECONDS.toMillis(10));
-    } finally {
-      process.destroyForcibly();
+    assertThat(errors.toString(UTF_8))
+        .startsWith("switch: PAN_HMAC_KEY must be 32 bytes")
+        .doesNotContain("not a key");
+  }
+
+  /** Nothing listens on the port of the database, as in a start before the database. */
+  @Test
+  void noDatabase_exitsWith2_withTheSqlState() throws IOException {
+    Map<String, String> environment = environment();
+    try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      environment.put("DB_URL", "jdbc:postgresql://127.0.0.1:" + free.getLocalPort() + "/none");
     }
 
-    assertThat(lines)
-        .anyMatch(line -> line.endsWith("INFO event=disconnect conn=1 reason=shutdown"))
-        .anyMatch(line -> line.endsWith("INFO event=stop"));
+    assertThat(SwitchMain.run(NO_ARGUMENTS, environment, stream())).isEqualTo(2);
+
+    assertThat(errors.toString(UTF_8).strip())
+        .isEqualTo("switch: the migration of the database failed (sqlstate=08001)");
   }
 
   /** java.util.logging creates its handlers at the first line, but not once it is shutting down. */
   @Test
   void atShutdown_theVeryFirstLineOfTheProgramIsStillLogged() throws Exception {
-    Process process = start(StuckStartProcess.class);
-    List<String> lines = new CopyOnWriteArrayList<>();
-    Thread output = collectErrorOutput(process, lines);
-    try {
-      assertThat(process.waitFor(30, SECONDS)).as("the program has exited").isTrue();
-      output.join(SECONDS.toMillis(10));
-    } finally {
-      process.destroyForcibly();
-    }
+    try (TestProgram program = TestProgram.start(StuckStartProcess.class, Map.of())) {
+      program.awaitExit();
 
-    // The JVM itself may print a line, for example about JAVA_TOOL_OPTIONS.
-    assertThat(lines.stream().filter(line -> line.contains("event=")))
-        .singleElement()
-        .asString()
-        .endsWith(" event=bug error=start_did_not_end");
+      // The JVM itself may print a line, for example about JAVA_TOOL_OPTIONS.
+      assertThat(program.lines().stream().filter(line -> line.contains("event=")))
+          .singleElement()
+          .asString()
+          .endsWith(" event=bug error=start_did_not_end");
+    }
   }
 
-  /** A signal can arrive while the port is still being opened. */
+  /** A signal can arrive while the switch is still being opened. */
   @Test
-  void aShutdownDuringTheStart_stillClosesTheListener() throws Exception {
-    CompletableFuture<Optional<AcquirerListener>> opened = new CompletableFuture<>();
+  void aShutdownDuringTheStart_stillClosesTheSwitch() throws Exception {
+    CompletableFuture<Optional<Runnable>> opened = new CompletableFuture<>();
     CountDownLatch stopped = new CountDownLatch(1);
+    AtomicInteger closes = new AtomicInteger();
     Thread hook =
         Thread.ofPlatform()
             .name("test-shutdown-hook")
@@ -146,54 +133,18 @@ class SwitchMainTest {
         "the hook to wait for the start", () -> hook.getState() == Thread.State.TIMED_WAITING);
     assertThat(stopped.getCount()).as("not stopped while the start goes on").isEqualTo(1);
 
-    try (AcquirerListener listener =
-        AcquirerListener.open(SwitchConfig.builder().port(0).build(), new AcquirerHandler())) {
-      opened.complete(Optional.of(listener));
+    opened.complete(Optional.of(closes::incrementAndGet));
 
-      assertThat(stopped.await(30, SECONDS)).isTrue();
-      assertThat(listener.isTerminated()).isTrue();
-    }
+    assertThat(stopped.await(30, SECONDS)).isTrue();
+    assertThat(closes).hasValue(1);
   }
 
-  private static int portIn(List<String> lines) {
-    Matcher matcher =
-        lines.stream().map(STARTED::matcher).filter(Matcher::find).findFirst().orElseThrow();
-    return Integer.parseInt(matcher.group(1));
-  }
-
-  private static Thread collectErrorOutput(Process process, List<String> lines) {
-    return Thread.ofPlatform()
-        .daemon()
-        .name("test-switch-output")
-        .start(() -> {
-          try (BufferedReader reader =
-              new BufferedReader(new InputStreamReader(process.getErrorStream(), UTF_8))) {
-            reader.lines().forEach(lines::add);
-          } catch (IOException e) {
-            lines.add("test: " + e);
-          }
-        });
-  }
-
-  private static Process start(Class<?> program, String... args)
-      throws IOException, URISyntaxException {
-    List<String> command = new ArrayList<>();
-    command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
-    command.add("-Duser.timezone=UTC");
-    command.add("-cp");
-    command.add(classPath());
-    command.add(program.getName());
-    command.addAll(List.of(args));
-    return new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
-  }
-
-  private static String classPath() throws URISyntaxException {
-    List<String> entries = new ArrayList<>();
-    for (Class<?> type :
-        Stream.of(SwitchProcess.class, SwitchMain.class, IsoCodec.class).toList()) {
-      entries.add(
-          Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
-    }
-    return String.join(File.pathSeparator, entries);
+  /** All that the switch reads, with a database that no test here reaches. */
+  private static Map<String, String> environment() {
+    Map<String, String> environment = new TreeMap<>(TestKeys.environment(1));
+    environment.put("DB_URL", "jdbc:postgresql://127.0.0.1:1/none");
+    environment.put("DB_USER", "nobody");
+    environment.put("DB_PASSWORD", "none");
+    return environment;
   }
 }

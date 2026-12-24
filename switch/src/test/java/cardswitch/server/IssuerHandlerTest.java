@@ -117,7 +117,7 @@ class IssuerHandlerTest {
     Outcome outcome = handle(TestMessages.request(5));
 
     assertThat(outcome.effect()).isEqualTo(FaultEffect.RESET);
-    assertThat(outcome.answer()).contains(answerTo(TestMessages.request(5)));
+    assertThat(TestMessages.answerOf(outcome)).contains(answerTo(TestMessages.request(5)));
   }
 
   @ParameterizedTest
@@ -133,7 +133,7 @@ class IssuerHandlerTest {
     Outcome outcome = handle(SampleMessages.of(type));
 
     assertThat(outcome.effect()).isEqualTo(FaultEffect.ADD);
-    assertThat(outcome.answer().flatMap(IsoMessage::responseCode))
+    assertThat(TestMessages.answerOf(outcome).flatMap(IsoMessage::responseCode))
         .contains(ResponseCode.INVALID_TRANSACTION);
   }
 }

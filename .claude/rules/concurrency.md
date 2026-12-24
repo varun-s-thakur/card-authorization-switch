@@ -14,6 +14,8 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
   or `Thread.ofVirtual()`. Never pool virtual threads, and never cache them.
 - **Limit concurrency with a `Semaphore`**, not with a pool size. A database connection pool already
   acts as one; size it on purpose and say why in `design.md`.
+- **A permit lasts as long as what it limits.** Give it back when the last work under it has ended, not when the
+  connection or object that owns it is closed (lesson L21).
 - Platform threads only for the accept loop if needed, scheduled housekeeping, the `LISTEN`
   connection and a socket's writer; name every thread (`Thread.Builder.name`).
 - **Never a virtual reader and a virtual writer on one socket.** On Windows the write can stall for ever

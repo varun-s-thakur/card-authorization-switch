@@ -4,12 +4,15 @@ import static java.lang.System.Logger.Level.ERROR;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.MINUTES;
 
-import java.io.IOException;
+import cardswitch.server.card.PanKeys;
+import cardswitch.server.journal.DatabaseConfig;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -19,20 +22,21 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Entry point of the switch: {@code switch [--bind 127.0.0.1] [--port 8583]}. It runs until Ctrl+C
+ * Entry point of the switch: {@code switch [--bind 127.0.0.1] [--port 8583]}. The database and the
+ * card keys come from the environment, so that no secret is on a command line. It runs until Ctrl+C
  * or a kill signal, then closes in order.
  */
 public final class SwitchMain {
 
   private static final String USAGE = "usage: switch [--bind 127.0.0.1] [--port 8583]";
 
-  /** The exit code for wrong arguments and for an address that can't be listened on. */
+  /** The exit code for anything that prevents the start. */
   static final int CANNOT_START = 2;
 
   /** One line per event (design section 9), with the offset from UTC. */
   private static final String LOG_LINE = "%1$tFT%1$tT.%1$tL%1$tz %4$s %5$s%6$s%n";
 
-  /** How long a shutdown waits for a start that is still opening the port. */
+  /** How long a shutdown waits for a start that is still under way. */
   private static final Duration START_WAIT = Duration.ofSeconds(5);
 
   private SwitchMain() {}
@@ -41,7 +45,7 @@ public final class SwitchMain {
   @SuppressWarnings("SystemOut")
   public static void main(String[] args) {
     configureLogging();
-    int code = run(args, System.err);
+    int code = run(args, System.getenv(), System.err);
     if (code != 0) {
       System.exit(code);
     }
@@ -60,7 +64,7 @@ public final class SwitchMain {
   }
 
   /** Blocks until the switch has stopped. Returns at once if it can't start. */
-  static int run(String[] args, PrintStream err) {
+  static int run(String[] args, Map<String, String> environment, PrintStream err) {
     SwitchConfig config;
     try {
       config = parse(args);
@@ -69,46 +73,54 @@ public final class SwitchMain {
       err.println(USAGE);
       return CANNOT_START;
     }
-    // The shutdown hook comes before the port opens, so that a signal right after the start still
-    // closes in order. It gets the listener through the future.
-    CompletableFuture<Optional<AcquirerListener>> opened = new CompletableFuture<>();
+    DatabaseConfig database;
+    PanKeys keys;
+    try {
+      database = DatabaseConfig.fromEnvironment(environment);
+      keys = PanKeys.fromEnvironment(environment);
+    } catch (IllegalArgumentException e) {
+      // Both name the variable and never hold its value.
+      err.println("switch: " + e.getMessage());
+      return CANNOT_START;
+    }
+    // The shutdown hook comes before anything is opened, so that a signal right after the start
+    // still closes in order. It gets what it has to close through the future.
+    CompletableFuture<Optional<Runnable>> opened = new CompletableFuture<>();
     CountDownLatch stopped = new CountDownLatch(1);
     closeAtShutdown(opened, stopped, START_WAIT);
-    Optional<AcquirerListener> listener = Optional.empty();
+    Optional<Runnable> close = Optional.empty();
     try {
-      listener = Optional.of(AcquirerListener.open(config, new AcquirerHandler()));
-    } catch (IOException e) {
-      err.println(
-          "switch: can't listen on "
-              + config.address().getHostAddress()
-              + ":"
-              + config.port()
-              + ": "
-              + e.getMessage());
+      SwitchServer server =
+          SwitchServer.open(config, database, keys, IssuerLinkConfig.defaults(), Clock.systemUTC());
+      close = Optional.of(server::close);
+    } catch (SwitchStartException e) {
+      err.println("switch: " + e.getMessage());
       return CANNOT_START;
     } finally {
-      opened.complete(listener);
+      opened.complete(close);
     }
-    awaitShutdown(listener.orElseThrow(), stopped);
+    awaitShutdown(close.orElseThrow(), stopped);
     return 0;
   }
 
-  /** Registers the shutdown hook, and keeps the log handlers until it is done. */
+  /**
+   * Registers the shutdown hook, and keeps the log handlers until it is done.
+   *
+   * @param opened gives what closes the switch once it has started, or nothing if it can't start
+   */
   static void closeAtShutdown(
-      Future<Optional<AcquirerListener>> opened, CountDownLatch stopped, Duration startWait) {
+      Future<Optional<Runnable>> opened, CountDownLatch stopped, Duration startWait) {
     SwitchLogManager.hold();
     Runtime.getRuntime()
         .addShutdownHook(new Thread(() -> stop(opened, stopped, startWait), "switch-shutdown"));
   }
 
   /**
-   * The work of the shutdown hook: closes the listener, if the start gives one within {@code
-   * startWait}.
+   * The work of the shutdown hook: closes the switch, if the start ends within {@code startWait}.
    */
-  static void stop(
-      Future<Optional<AcquirerListener>> opened, CountDownLatch stopped, Duration startWait) {
+  static void stop(Future<Optional<Runnable>> opened, CountDownLatch stopped, Duration startWait) {
     try {
-      opened.get(startWait.toMillis(), MILLISECONDS).ifPresent(AcquirerListener::close);
+      opened.get(startWait.toMillis(), MILLISECONDS).ifPresent(Runnable::run);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     } catch (ExecutionException | TimeoutException e) {
@@ -120,16 +132,17 @@ public final class SwitchMain {
     }
   }
 
-  private static void awaitShutdown(AcquirerListener listener, CountDownLatch stopped) {
+  private static void awaitShutdown(Runnable close, CountDownLatch stopped) {
     try {
-      // The listener's threads are daemons, so this one keeps the program alive. There is no time
+      // The threads of the switch are daemons, so this one keeps the program alive. There is no
+      // time
       // after which it should give up, so the timed wait is repeated.
       while (!stopped.await(1, MINUTES)) {
         // Still running.
       }
     } catch (InterruptedException e) {
       // Close first: with the flag set, the close would not wait for the drain.
-      listener.close();
+      close.run();
       Thread.currentThread().interrupt();
     }
   }

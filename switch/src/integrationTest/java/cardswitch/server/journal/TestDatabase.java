@@ -17,9 +17,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * A new, empty database for one test class. All of them are in one PostgreSQL 18 container, which
  * starts with the first and which Testcontainers removes when the JVM ends.
  */
-final class TestDatabase {
+public final class TestDatabase {
 
-  static final String IMAGE = "postgres:18-alpine";
+  public static final String IMAGE = "postgres:18-alpine";
 
   private static final AtomicInteger COUNT = new AtomicInteger();
 
@@ -31,7 +31,7 @@ final class TestDatabase {
     this.url = url;
   }
 
-  static TestDatabase create() throws SQLException {
+  public static TestDatabase create() throws SQLException {
     PostgreSQLContainer server = Shared.SERVER;
     String name = "test_" + COUNT.incrementAndGet();
     of(server).run("CREATE DATABASE " + name);
@@ -41,43 +41,43 @@ final class TestDatabase {
   }
 
   /** The database a container starts with. */
-  static TestDatabase of(PostgreSQLContainer server) {
+  public static TestDatabase of(PostgreSQLContainer server) {
     return new TestDatabase(server, server.getJdbcUrl());
   }
 
-  String url() {
+  public String url() {
     return url;
   }
 
   /** The default limits and a small pool. */
-  DatabaseConfig.Builder config() {
+  public DatabaseConfig.Builder config() {
     return config(url);
   }
 
-  DatabaseConfig.Builder config(String anotherUrl) {
+  public DatabaseConfig.Builder config(String anotherUrl) {
     return DatabaseConfig.builder(anotherUrl, server.getUsername(), server.getPassword())
         .poolSize(4);
   }
 
   /** A connection of the test's own, outside the pool and without its limits. */
-  Connection connect() throws SQLException {
+  public Connection connect() throws SQLException {
     return DriverManager.getConnection(url, server.getUsername(), server.getPassword());
   }
 
-  void run(String sql) throws SQLException {
+  public void run(String sql) throws SQLException {
     try (Connection connection = connect()) {
       run(connection, sql);
     }
   }
 
-  static void run(Connection connection, String sql) throws SQLException {
+  public static void run(Connection connection, String sql) throws SQLException {
     try (Statement statement = connection.createStatement()) {
       statement.execute(sql);
     }
   }
 
   /** Every row as column name to text, the way the server writes it, with times in UTC. */
-  List<Map<String, String>> rows(String sql) {
+  public List<Map<String, String>> rows(String sql) {
     try (Connection connection = connect()) {
       run(connection, "SET TIME ZONE 'UTC'");
       try (Statement statement = connection.createStatement();
@@ -98,8 +98,15 @@ final class TestDatabase {
     }
   }
 
+  /** Whether new sessions can be opened. Those that are open go on. */
+  public void allowConnections(boolean allowed) throws SQLException {
+    String name = url.substring(url.lastIndexOf('/') + 1);
+    // A session can't lock out the database it is in.
+    of(server).run("ALTER DATABASE " + name + " ALLOW_CONNECTIONS " + allowed);
+  }
+
   /** How many sessions of this database wait for a lock. */
-  int waitingForALock() {
+  public int waitingForALock() {
     return rows("SELECT pid FROM pg_stat_activity"
             + " WHERE datname = current_database() AND wait_event_type = 'Lock'")
         .size();

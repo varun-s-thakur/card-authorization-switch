@@ -9,6 +9,7 @@ import cardswitch.iso.ResponseCode;
 import java.io.ByteArrayOutputStream;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.stream.IntStream;
 
 /** Echo messages for the connection tests, told apart by their STAN. */
@@ -31,6 +32,14 @@ final class TestMessages {
     return fields(Mti.NETWORK_RESPONSE, stanOf(request))
         .responseCode(ResponseCode.APPROVED)
         .build();
+  }
+
+  /** The answer that a handler gives at once, if any. */
+  static Optional<IsoMessage> answerOf(MessageHandler.Outcome outcome) {
+    if (outcome instanceof MessageHandler.Outcome.Done(Optional<IsoMessage> answer, var _)) {
+      return answer;
+    }
+    throw new AssertionError("the handler wants to go on later");
   }
 
   static String stanOf(IsoMessage message) {

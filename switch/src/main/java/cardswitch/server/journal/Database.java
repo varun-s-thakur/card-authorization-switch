@@ -5,6 +5,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.pool.HikariPool.PoolInitializationException;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
@@ -26,9 +27,12 @@ public final class Database implements AutoCloseable {
   private static final String DURABLE_COMMITS = " -c synchronous_commit=on";
 
   private final HikariDataSource pool;
+  // What the pool makes its connections with.
+  private final PGSimpleDataSource source;
 
-  private Database(HikariDataSource pool) {
+  private Database(HikariDataSource pool, PGSimpleDataSource source) {
     this.pool = pool;
+    this.source = source;
   }
 
   /**
@@ -40,8 +44,9 @@ public final class Database implements AutoCloseable {
    */
   public static Database open(DatabaseConfig config) throws DatabaseException {
     migrate(config);
+    PGSimpleDataSource source = limitedSource(config);
     try {
-      return new Database(new HikariDataSource(poolConfig(config)));
+      return new Database(new HikariDataSource(poolConfig(config, source)), source);
     } catch (PoolInitializationException e) {
       throw new DatabaseException("no connection to the database" + sqlState(e), e);
     }
@@ -55,6 +60,25 @@ public final class Database implements AutoCloseable {
    */
   public Connection connection() throws SQLException {
     return pool.getConnection();
+  }
+
+  /**
+   * A new connection that is not one of the pool's, for a caller that keeps it. It has the same
+   * limits, and {@link #close()} does not close it. Blocks for at most the connect and the socket
+   * timeout.
+   */
+  public Connection ownConnection() throws SQLException {
+    Connection connection = source.getConnection();
+    boolean ready = false;
+    try (Statement statement = connection.createStatement()) {
+      statement.execute(USE_UTC);
+      ready = true;
+      return connection;
+    } finally {
+      if (!ready) {
+        connection.close();
+      }
+    }
   }
 
   /**
@@ -78,7 +102,8 @@ public final class Database implements AutoCloseable {
     }
   }
 
-  private static HikariConfig poolConfig(DatabaseConfig config) {
+  /** Its sessions have the limits of {@code config} and durable commits. */
+  private static PGSimpleDataSource limitedSource(DatabaseConfig config) {
     PGSimpleDataSource source = source(config, config.socketTimeout());
     source.setOptions(
         "-c statement_timeout="
@@ -86,6 +111,10 @@ public final class Database implements AutoCloseable {
             + " -c lock_timeout="
             + config.lockTimeout().toMillis()
             + DURABLE_COMMITS);
+    return source;
+  }
+
+  private static HikariConfig poolConfig(DatabaseConfig config, PGSimpleDataSource source) {
     HikariConfig pool = new HikariConfig();
     pool.setPoolName("journal");
     pool.setDataSource(source);

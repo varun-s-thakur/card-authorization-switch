@@ -11,10 +11,17 @@ import cardswitch.iso.Mti;
 import cardswitch.iso.ResponseCode;
 import cardswitch.iso.SampleMessages;
 import cardswitch.iso.Wire;
+import cardswitch.iso.card.TestCards;
 import cardswitch.server.MessageHandler.FaultEffect;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.SortedMap;
+import java.util.SplittableRandom;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
@@ -25,8 +32,25 @@ import org.junit.jupiter.params.provider.EnumSource;
 class AcquirerHandlerTest {
 
   private static final long CONNECTION = 7;
+  private static final long CARD_SEED = 7;
 
-  private final AcquirerHandler handler = new AcquirerHandler();
+  /** The day after the samples were sent. */
+  private static final Clock CLOCK =
+      Clock.fixed(Instant.parse("2026-12-24T10:00:00Z"), ZoneOffset.UTC);
+
+  private final List<Instant> authorized = new ArrayList<>();
+  private final IsoMessage decision =
+      MessageChecks.reply(
+          SampleMessages.of(Mti.AUTHORIZATION_REQUEST), ResponseCode.INSUFFICIENT_FUNDS);
+  private final AcquirerHandler handler =
+      new AcquirerHandler(
+          CLOCK,
+          (connection, request, transmittedAt) -> {
+            assertThat(connection).isEqualTo(CONNECTION);
+            assertThat(request.mti()).isEqualTo(Mti.AUTHORIZATION_REQUEST);
+            authorized.add(transmittedAt);
+            return Optional.of(decision);
+          });
 
   private static SortedMap<Integer, String> sample(Mti mti) {
     return Wire.fields(SampleMessages.of(mti));
@@ -42,7 +66,7 @@ class AcquirerHandlerTest {
 
   /** The answer, after checking that the switch can send it and a peer can read it. */
   private static IsoMessage answer(MessageHandler.Outcome outcome) {
-    IsoMessage answer = outcome.answer().orElseThrow();
+    IsoMessage answer = TestMessages.answerOf(outcome).orElseThrow();
     assertThat(IsoCodec.decode(IsoCodec.encode(answer))).isEqualTo(new DecodeResult.Valid(answer));
     return answer;
   }
@@ -56,7 +80,7 @@ class AcquirerHandlerTest {
   }
 
   private static void assertDropped(MessageHandler.Outcome outcome, FaultEffect effect) {
-    assertThat(outcome.answer()).isEmpty();
+    assertThat(TestMessages.answerOf(outcome)).isEmpty();
     assertThat(outcome.effect()).isEqualTo(effect);
   }
 
@@ -118,30 +142,68 @@ class AcquirerHandlerTest {
         FaultEffect.ADD);
   }
 
+  @Test
+  void validAuthorization_isDecidedLater_withTheYearOfItsField7() throws Exception {
+    MessageHandler.Outcome outcome = handle(SampleMessages.of(Mti.AUTHORIZATION_REQUEST));
+
+    assertThat(authorized).as("decided on the reader thread").isEmpty();
+    assertThat(outcome.effect()).isEqualTo(FaultEffect.RESET);
+    assertThat(((MessageHandler.Outcome.Later) outcome).work().run()).contains(decision);
+    assertThat(authorized).containsExactly(Instant.parse("2026-12-23T09:38:17Z"));
+  }
+
+  @Test
+  void authorizationWhoseField7FitsNoYear_isAFormatError() {
+    SortedMap<Integer, String> fields = sample(Mti.AUTHORIZATION_REQUEST);
+    // None of 2025, 2026 and 2027 is a leap year.
+    fields.put(7, "0229093817");
+
+    assertRefused(fields, "reason=no_year_for_field_7");
+  }
+
   @ParameterizedTest
-  @CsvSource({
-    "AUTHORIZATION_REQUEST, AUTHORIZATION_RESPONSE",
-    "REVERSAL_REQUEST, REVERSAL_RESPONSE"
-  })
-  void validRequest_isAnsweredIssuerUnavailable(Mti request, Mti response) {
-    Logs logs = Logs.of(AcquirerHandler.class);
-    try (logs) {
-      MessageHandler.Outcome outcome = handle(SampleMessages.of(request));
+  @CsvSource({"37, 12", "42, 12", "42, 15"})
+  void authorizationThatRepeatsItsCardNumberInAFreeField_isAFormatError(int field, int length) {
+    SortedMap<Integer, String> fields = sample(Mti.AUTHORIZATION_REQUEST);
+    String card = TestCards.generate("999999", length, new SplittableRandom(CARD_SEED)).digits();
+    fields.put(2, card);
+    fields.put(field, " ".repeat(field == 42 ? 15 - length : 0) + card);
+
+    assertRefused(fields, "reason=card_number_in_field");
+  }
+
+  private void assertRefused(SortedMap<Integer, String> fields, String reason) {
+    try (Logs logs = Logs.of(AcquirerHandler.class)) {
+      MessageHandler.Outcome outcome = handle(Mti.AUTHORIZATION_REQUEST, fields);
+
+      assertAnswer(outcome, Mti.AUTHORIZATION_RESPONSE, ResponseCode.FORMAT_ERROR, FaultEffect.ADD);
+      assertThat(logs.all())
+          .containsExactly("event=request_refused conn=7 mti=0100 stan=000001 rc=30 " + reason);
+    }
+    assertThat(authorized).isEmpty();
+  }
+
+  @Test
+  void validReversal_isAnsweredIssuerUnavailable() {
+    Mti response = Mti.REVERSAL_RESPONSE;
+    try (Logs logs = Logs.of(AcquirerHandler.class)) {
+      MessageHandler.Outcome outcome = handle(SampleMessages.of(Mti.REVERSAL_REQUEST));
 
       assertAnswer(outcome, response, ResponseCode.ISSUER_UNAVAILABLE, FaultEffect.RESET);
       assertThat(answer(outcome).fields())
           .containsExactlyInAnyOrderElementsOf(union(response.echoedFields(), Field.RESPONSE_CODE))
           .doesNotContain(Field.PAN, Field.AUTHORIZATION_CODE);
-      IsoMessage sent = SampleMessages.of(request);
+      IsoMessage sent = SampleMessages.of(Mti.REVERSAL_REQUEST);
       for (Field field : response.echoedFields()) {
         assertThat(answer(outcome).get(field)).isEqualTo(sent.get(field));
       }
-      assertThat(logs.lines(Level.WARNING, "event=no_route conn=7 ")).hasSize(1);
+      assertThat(logs.all())
+          .containsExactly("event=reversal_not_forwarded conn=7 mti=0400 stan=000001");
     }
   }
 
   private static List<Field> union(Iterable<Field> fields, Field extra) {
-    List<Field> all = new java.util.ArrayList<>();
+    List<Field> all = new ArrayList<>();
     fields.forEach(all::add);
     all.add(extra);
     return all;
@@ -253,7 +315,7 @@ class AcquirerHandlerTest {
     Logs logs = Logs.of(AcquirerHandler.class);
     try (logs) {
       handle(SampleMessages.of(Mti.NETWORK_REQUEST));
-      handle(SampleMessages.of(Mti.AUTHORIZATION_REQUEST));
+      handle(SampleMessages.of(Mti.REVERSAL_REQUEST));
       handle(SampleMessages.of(Mti.REVERSAL_ADVICE));
       SortedMap<Integer, String> shortened = sample(Mti.AUTHORIZATION_REQUEST);
       shortened.remove(32);

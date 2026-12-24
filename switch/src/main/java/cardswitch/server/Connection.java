@@ -14,20 +14,26 @@ import cardswitch.iso.frame.FrameWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Socket;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 /**
  * One connected socket, to an acquirer or to an issuer, with a reader thread, a writer thread and a
- * bounded queue between them. See docs/design.md section 15, and {@link ConnectionThreads} for what
- * kind of thread each is.
+ * bounded queue between them. Work that has to wait runs on threads of its own, a limited number at
+ * once. See docs/design.md sections 15 and 27, and {@link ConnectionThreads} for what kind of
+ * thread each is.
  *
  * <p>No lock is held over a socket call: only the reader reads, only the writer writes, and the one
  * call made by other threads is {@code close}. A connection only moves forward, from open to
@@ -58,7 +64,7 @@ final class Connection {
     MAYBE_SENT
   }
 
-  /** Told when the connection ends. Both calls must return at once. */
+  /** Told when the connection ends. Every call must return at once. */
   @FunctionalInterface
   interface CloseListener {
 
@@ -71,6 +77,12 @@ final class Connection {
      * once, and {@link #closed} may overtake it.
      */
     default void draining(Connection connection) {}
+
+    /**
+     * Exactly once, after the connection has closed and the last message in hand is done. Until
+     * then its work still uses threads, although the socket is gone.
+     */
+    default void workEnded(Connection connection) {}
   }
 
   private enum Phase {
@@ -82,6 +94,16 @@ final class Connection {
 
   private record Status(Phase phase, Optional<CloseReason> reason) {}
 
+  /**
+   * An entry of the outbound queue.
+   *
+   * @param frame a message to send. Without one, the entry makes the writer look at the phase at
+   *     once
+   * @param late the message of the frame, if it is the answer of later work. The writer then gives
+   *     the permit of that work back
+   */
+  record Outbound(Optional<byte[]> frame, Optional<IsoMessage> late) {}
+
   /** The loop of one of the two threads. */
   @FunctionalInterface
   private interface Loop {
@@ -92,14 +114,10 @@ final class Connection {
   private static final int DISCARD_BYTES = 1024;
   private static final int LOGGED_STACK_FRAMES = 8;
 
-  /** An empty entry in the queue: it makes the writer look at the phase at once. */
-  private static final byte[] WAKE_WRITER = new byte[0];
+  private static final Outbound WAKE_WRITER = new Outbound(Optional.empty(), Optional.empty());
 
-  /**
-   * Room in the queue beyond the frames. A connection starts to drain once, has one message in hand
-   * then, and closes once, so it never holds more wake-ups than this.
-   */
-  private static final int WAKE_WRITER_SLOTS = 3;
+  /** Room in the queue for the wake-ups: a pending one, and the one of the close. */
+  private static final int WAKE_WRITER_SLOTS = 2;
 
   private final long id;
   private final Socket socket;
@@ -109,18 +127,25 @@ final class Connection {
   private final CloseListener listener;
   private final FrameReader frameReader;
   private final FrameWriter frameWriter;
-  // Frames and wake-ups. The frames are counted apart, so that a wake-up never takes the place of
-  // one: with more than the configured number waiting, the connection closes.
-  private final BlockingQueue<byte[]> outbound;
+  // Three kinds of entries, each with room of its own, so that none takes the place of another:
+  // - the answers of later work, which the permits limit
+  // - all other frames, which are counted. One too many closes the connection
+  // - wake-ups
+  private final BlockingQueue<Outbound> outbound;
   private final AtomicInteger queuedFrames = new AtomicInteger();
+  // Cleared by the writer when it takes the wake-up, before it looks at the phase and the count.
+  private final AtomicBoolean wakePending = new AtomicBoolean();
   private final AtomicReference<Status> status =
       new AtomicReference<>(new Status(Phase.OPEN, Optional.empty()));
   private final AtomicInteger sidesStillDraining = new AtomicInteger(2);
   private final AtomicReference<ScheduledFuture<?>> drainDeadline = new AtomicReference<>();
-  // Set while the reader has a message with the handler and until its answer is
-  // queued. A draining
-  // writer does not end the output before that.
-  private volatile boolean handling;
+  // Messages with the handler or with work that runs later, each until its answer is queued. A
+  // draining writer does not end the output before there are none.
+  private final AtomicInteger inHand = new AtomicInteger();
+  private final AtomicBoolean workEnded = new AtomicBoolean();
+  // One for each message that is worked on later, until the writer takes its answer or until it
+  // ends without one. So the answers of such work can't fill the queue.
+  private final Semaphore permits;
   // When a frame was last queued, by any thread. Two at once may store the earlier time last, which
   // only makes an echo go out a moment sooner than needed.
   private volatile long lastQueuedAt = System.nanoTime();
@@ -142,7 +167,7 @@ final class Connection {
         handler,
         watchdog,
         listener,
-        new ArrayBlockingQueue<>(limits.outboundQueueFrames() + WAKE_WRITER_SLOTS));
+        new ArrayBlockingQueue<>(queueSlots(limits)));
   }
 
   /**
@@ -156,7 +181,7 @@ final class Connection {
       MessageHandler handler,
       WriteWatchdog watchdog,
       CloseListener listener,
-      BlockingQueue<byte[]> outbound)
+      BlockingQueue<Outbound> outbound)
       throws IOException {
     this.id = id;
     this.socket = socket;
@@ -167,11 +192,17 @@ final class Connection {
     this.frameReader = FrameReader.of(socket, limits.frameLimits());
     this.frameWriter = new FrameWriter(socket.getOutputStream(), limits.frameLimits());
     this.outbound = outbound;
+    this.permits = new Semaphore(limits.maxInHand());
+  }
+
+  /** The length of the outbound queue: the frames, the answers of later work and the wake-ups. */
+  static int queueSlots(ConnectionLimits limits) {
+    return limits.outboundQueueFrames() + limits.maxInHand() + WAKE_WRITER_SLOTS;
   }
 
   /** Starts the two threads. */
   void start(ConnectionThreads threads) {
-    threads.start(() -> run("reader", this::read));
+    threads.start(() -> run("reader", () -> read(threads)));
     threads.startWriter(() -> run("writer", this::write));
   }
 
@@ -179,9 +210,19 @@ final class Connection {
     return phase() == Phase.CLOSED;
   }
 
-  /** True while a message is with the handler or its answer is not yet queued. */
-  boolean isHandling() {
-    return handling;
+  /** Messages with the handler, or worked on later, whose answers are not yet queued. */
+  int messagesInHand() {
+    return inHand.get();
+  }
+
+  /** How many more messages can be worked on later before the reader stops. */
+  int freePermits() {
+    return permits.availablePermits();
+  }
+
+  /** Whether the reader has stopped because every permit is taken. */
+  boolean hasWaitingReader() {
+    return permits.hasQueuedThreads();
   }
 
   /** How long nothing has been queued to send, since the start if nothing ever was. */
@@ -189,7 +230,7 @@ final class Connection {
     return System.nanoTime() - lastQueuedAt;
   }
 
-  /** Frames waiting for the writer. */
+  /** Frames waiting for the writer, without the answers of later work. */
   int queuedFrames() {
     return queuedFrames.get();
   }
@@ -212,7 +253,7 @@ final class Connection {
   }
 
   /**
-   * Closes in order: no new message is handled, the one in hand is finished and its answer sent
+   * Closes in order: no new message is handled, those in hand are finished and their answers sent
    * with the queued ones, the end of the output is signalled and the peer's input is discarded
    * until it closes. Returns at once; after the drain timeout the socket is closed whatever the
    * state.
@@ -253,15 +294,40 @@ final class Connection {
       if (deadline != null) {
         deadline.cancel(false);
       }
-      outbound.clear();
-      wakeWriter();
+      dropQueued();
+      // Whatever is pending: the wake-up may just have been dropped with the rest.
+      offerWakeUp();
       LOG.log(
           INFO,
           "event=disconnect conn="
               + id
               + " reason="
               + before.reason().orElse(why).name().toLowerCase(Locale.ROOT));
+      // Before closed(), so that whoever sees that the connection is gone finds its place free.
+      endWorkIfDone();
       listener.closed(this);
+    }
+  }
+
+  /** The journal says that these answers were given, so the log has to say that they were not. */
+  private void dropQueued() {
+    List<Outbound> left = new ArrayList<>();
+    outbound.drainTo(left);
+    left.forEach(entry -> entry.late().ifPresent(this::logDropped));
+  }
+
+  private void logDropped(IsoMessage answer) {
+    LOG.log(WARNING, MessageChecks.line("answer_dropped", id, answer));
+  }
+
+  /**
+   * Called after the phase is CLOSED and after each time that nothing is in hand, so the later of
+   * the two finds both. No work starts after that, because a message is counted before the phase is
+   * looked at.
+   */
+  private void endWorkIfDone() {
+    if (phase() == Phase.CLOSED && inHand.get() == 0 && workEnded.compareAndSet(false, true)) {
+      listener.workEnded(this);
     }
   }
 
@@ -300,17 +366,18 @@ final class Connection {
     }
   }
 
-  private void read() throws IOException {
-    handleFrames();
+  private void read(ConnectionThreads threads) throws IOException, InterruptedException {
+    handleFrames(threads);
+    // The peer has ended its output, unless the connection was closing before. It may still read,
+    // so it gets the answers of the messages in hand.
+    closeOrderly(CloseReason.PEER_CLOSED);
     if (phase() == Phase.DRAINING) {
       discardInput();
       finishedDraining();
-    } else {
-      closeNow(CloseReason.PEER_CLOSED);
     }
   }
 
-  private void handleFrames() throws IOException {
+  private void handleFrames(ConnectionThreads threads) throws IOException, InterruptedException {
     while (phase() == Phase.OPEN) {
       Optional<byte[]> frame;
       try {
@@ -325,33 +392,153 @@ final class Connection {
       if (frame.isEmpty() || phase() != Phase.OPEN) {
         return;
       }
-      handle(frame.get());
+      handle(frame.get(), threads);
     }
   }
 
-  private void handle(byte[] body) {
-    handling = true;
+  private void handle(byte[] body, ConnectionThreads threads) throws InterruptedException {
+    inHand.incrementAndGet();
+    boolean goesOn = false;
     try {
-      // Set first, checked second: a draining writer either sees the flag or this
-      // sees the phase.
+      // Counted first, checked second: a draining writer either sees the count or this sees the
+      // phase.
       if (phase() == Phase.OPEN) {
-        apply(handler.handle(id, IsoCodec.decode(body)));
+        goesOn = apply(handler.handle(id, IsoCodec.decode(body)), threads);
       }
     } finally {
-      handling = false;
+      if (!goesOn) {
+        messageDone();
+      }
+    }
+  }
+
+  /** The answer of a message is queued by now, or there is none. */
+  private void messageDone() {
+    if (inHand.decrementAndGet() == 0) {
       if (phase() == Phase.DRAINING) {
         wakeWriter();
       }
+      endWorkIfDone();
     }
   }
 
-  private void apply(MessageHandler.Outcome outcome) {
+  /**
+   * @return true if the message is worked on by another thread, which will then count it as done
+   */
+  private boolean apply(MessageHandler.Outcome outcome, ConnectionThreads threads)
+      throws InterruptedException {
     if (phase() == Phase.CLOSED) {
-      return;
+      return false;
     }
-    // Not send(): while draining, the answer of the message in hand still goes out.
-    outcome.answer().ifPresent(answer -> enqueue(IsoCodec.encode(answer)));
-    switch (outcome.effect()) {
+    return switch (outcome) {
+      case MessageHandler.Outcome.Done(Optional<IsoMessage> answer, var effect) -> {
+        // Not send(): while draining, the answer of a message in hand still goes out.
+        answer.ifPresent(message -> enqueue(IsoCodec.encode(message)));
+        count(effect);
+        yield false;
+      }
+      case MessageHandler.Outcome.Later(MessageHandler.Work work, var effect) -> {
+        count(effect);
+        yield startLater(work, threads);
+      }
+    };
+  }
+
+  private boolean startLater(MessageHandler.Work work, ConnectionThreads threads)
+      throws InterruptedException {
+    boolean started = false;
+    if (takePermit()) {
+      try {
+        threads.startWork(() -> workOn(work));
+        started = true;
+      } catch (RejectedExecutionException e) {
+        // Only when a shutdown was cut short. The message is dropped below like any other then.
+        LOG.log(DEBUG, "event=no_more_work conn=" + id);
+      } finally {
+        if (!started) {
+          permits.release();
+        }
+      }
+    }
+    if (!started) {
+      // Nothing was stored or sent for it, so the sender may try again.
+      LOG.log(WARNING, "event=request_dropped conn=" + id + " reason=closing");
+    }
+    return started;
+  }
+
+  /**
+   * Waits until fewer than the allowed number of messages are in hand. Meanwhile nothing is read,
+   * which passes the pressure back to the peer.
+   *
+   * @return false if the connection is closing, or closes because no work ever ends
+   */
+  private boolean takePermit() throws InterruptedException {
+    long deadline = System.nanoTime() + limits.inHandWait().toNanos();
+    while (phase() == Phase.OPEN) {
+      long left = deadline - System.nanoTime();
+      if (left <= 0) {
+        LOG.log(ERROR, "event=bug conn=" + id + " error=handlers_stuck");
+        closeNow(CloseReason.BUG);
+        return false;
+      }
+      if (permits.tryAcquire(Math.min(left, limits.queuePoll().toNanos()), NANOSECONDS)) {
+        if (phase() == Phase.OPEN) {
+          return true;
+        }
+        // The close began during the wait. Work that starts now might not end in time.
+        permits.release();
+      }
+    }
+    return false;
+  }
+
+  /** On a thread of its own. Whatever happens, the permit comes back and the message is done. */
+  private void workOn(MessageHandler.Work work) {
+    Thread.currentThread().setName("conn-" + id + "-work");
+    boolean withTheWriter = false;
+    try {
+      Optional<IsoMessage> answer = work.run();
+      withTheWriter = answer.isPresent() && queueLateAnswer(answer.get());
+    } catch (InterruptedException e) {
+      // Shutdown. The work says in the log what it left behind.
+      Thread.currentThread().interrupt();
+    } catch (RuntimeException e) {
+      // The connection is not to blame, and other messages are in hand on it.
+      logBug(e);
+    } finally {
+      if (!withTheWriter) {
+        permits.release();
+      }
+      messageDone();
+    }
+  }
+
+  /**
+   * @return true if the answer was queued, and the writer or a close has it now
+   */
+  private boolean queueLateAnswer(IsoMessage answer) {
+    Outbound entry =
+        new Outbound(Optional.of(IsoCodec.encode(answer)), /* late= */ Optional.of(answer));
+    if (phase() == Phase.CLOSED) {
+      logDropped(answer);
+      return false;
+    }
+    if (!outbound.offer(entry)) {
+      // Each entry of this kind holds a permit, and the queue has room for as many.
+      throw new IllegalStateException("no room for an answer that holds a permit");
+    }
+    lastQueuedAt = System.nanoTime();
+    // A close may have emptied the queue just before the offer. Nobody else looks into it then.
+    if (phase() == Phase.CLOSED && outbound.remove(entry)) {
+      logDropped(answer);
+      return false;
+    }
+    return true;
+  }
+
+  private void count(MessageHandler.FaultEffect effect) {
+    switch (effect) {
       case ADD -> {
         faultsInARow++;
         if (faultsInARow >= limits.maxFaultsInARow()) {
@@ -366,7 +553,8 @@ final class Connection {
   }
 
   private SendResult enqueue(byte[] frame) {
-    if (queuedFrames.incrementAndGet() > limits.outboundQueueFrames() || !outbound.offer(frame)) {
+    Outbound entry = new Outbound(Optional.of(frame), /* late= */ Optional.empty());
+    if (queuedFrames.incrementAndGet() > limits.outboundQueueFrames() || !outbound.offer(entry)) {
       queuedFrames.decrementAndGet();
       LOG.log(WARNING, "event=outbound_full conn=" + id);
       closeNow(CloseReason.OUTBOUND_FULL);
@@ -377,6 +565,12 @@ final class Connection {
   }
 
   private void wakeWriter() {
+    if (wakePending.compareAndSet(false, true)) {
+      offerWakeUp();
+    }
+  }
+
+  private void offerWakeUp() {
     // It can only be refused by a queue that holds something, and then the writer
     // is not waiting.
     boolean offered = outbound.offer(WAKE_WRITER);
@@ -399,20 +593,37 @@ final class Connection {
   private void write() throws IOException, InterruptedException {
     while (phase() != Phase.CLOSED) {
       boolean draining = phase() == Phase.DRAINING;
-      // Read before the poll: once no message is in hand, its answer is already in
-      // the queue.
-      boolean done = draining && !handling;
-      byte[] frame =
+      // Read before the poll: once no message is in hand, every answer is already in the queue.
+      boolean done = draining && inHand.get() == 0;
+      Outbound entry =
           done ? outbound.poll() : outbound.poll(limits.queuePoll().toNanos(), NANOSECONDS);
-      if (frame != null) {
-        if (frame.length > 0) {
-          queuedFrames.decrementAndGet();
-          writeWatched(frame);
-        }
+      if (entry != null) {
+        take(entry);
       } else if (done) {
         socket.shutdownOutput();
         finishedDraining();
         return;
+      }
+    }
+  }
+
+  private void take(Outbound entry) throws IOException {
+    if (entry.frame().isEmpty()) {
+      wakePending.set(false);
+      return;
+    }
+    if (entry.late().isPresent()) {
+      permits.release();
+    } else {
+      queuedFrames.decrementAndGet();
+    }
+    boolean written = false;
+    try {
+      writeWatched(entry.frame().get());
+      written = true;
+    } finally {
+      if (!written) {
+        entry.late().ifPresent(this::logDropped);
       }
     }
   }

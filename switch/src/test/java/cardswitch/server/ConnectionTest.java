@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import cardswitch.iso.IsoMessage;
 import cardswitch.iso.frame.FrameLimits;
 import cardswitch.server.Connection.CloseReason;
+import cardswitch.server.Connection.Outbound;
 import cardswitch.server.Connection.SendResult;
 import cardswitch.server.MessageHandler.FaultEffect;
 import cardswitch.server.MessageHandler.Outcome;
@@ -20,6 +21,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -28,6 +30,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 import java.util.logging.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +40,9 @@ import org.junit.jupiter.api.Timeout;
 class ConnectionTest {
 
   private static final int SMALL_BUFFER = 4096;
+
+  /** Requests from this STAN on are answered at once, those below by work that waits. */
+  private static final int FIRST_ECHO = 500;
 
   private final ConnectionThreads threads = new ConnectionThreads();
   private final CountDownLatch closed = new CountDownLatch(1);
@@ -316,7 +322,7 @@ class ConnectionTest {
           // Only when the writer is stuck, or it could still make the room this test must not have.
           if (holding.getCount() > 0
               && connection.queuedFrames() == capacity - 1
-              && writerStaysAt(capacity - 1)) {
+              && stays(connection::queuedFrames, capacity - 1)) {
             holding.countDown();
             await(release);
           }
@@ -332,7 +338,7 @@ class ConnectionTest {
     release.countDown();
 
     // Queued before the peer reads anything, so it takes the last place.
-    Await.until("the answer in hand to be queued", () -> !connection.isHandling());
+    Await.until("the answer in hand to be queued", () -> connection.messagesInHand() == 0);
     int answered = handled.get();
     assertThat(peer.receiveStans(answered)).isEqualTo(stans(1, answered));
     assertThat(peer.receive()).isEmpty();
@@ -448,15 +454,15 @@ class ConnectionTest {
   void closeWhileAMessageIsBeingSent_isNeverReportedAsNotSent() throws Exception {
     List<String> received = new ArrayList<>();
     ConnectionLimits limits = SwitchConfig.defaults().connectionLimits();
-    BlockingQueue<byte[]> closingBeforeTheOfferReturns =
+    BlockingQueue<Outbound> closingBeforeTheOfferReturns =
         new ArrayBlockingQueue<>(100) {
           private static final long serialVersionUID = 1L;
 
           @Override
-          public boolean offer(byte[] frame) {
-            boolean offered = super.offer(frame);
+          public boolean offer(Outbound entry) {
+            boolean offered = super.offer(entry);
             // Not for the wake-up that the close itself queues.
-            if (frame.length > 0) {
+            if (entry.frame().isPresent()) {
               try {
                 received.addAll(peer.receiveStans(1));
               } catch (IOException e) {
@@ -493,13 +499,436 @@ class ConnectionTest {
     assertThat(connection.send(TestMessages.request(stan + 1))).isEqualTo(SendResult.NOT_SENT);
   }
 
-  /** Whether the writer takes nothing for a while: it is waiting for the peer to read. */
-  private boolean writerStaysAt(int queued) {
+  /** Work that waits until the test lets it go; then it answers its request. */
+  private MessageHandler working(CountDownLatch started, CountDownLatch release) {
+    return (id, message) -> {
+      IsoMessage answer = TestMessages.answerTo(message);
+      if (Integer.parseInt(TestMessages.stanOf(answer)) >= FIRST_ECHO) {
+        return Outcome.answer(answer, NONE);
+      }
+      return Outcome.later(
+          () -> {
+            started.countDown();
+            assertThat(release.await(20, SECONDS)).isTrue();
+            return Optional.of(answer);
+          },
+          RESET);
+    };
+  }
+
+  @Test
+  void workThatWaits_doesNotHoldUpAnEcho() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    open(SwitchConfig.defaults(), working(new CountDownLatch(1), release));
+
+    peer.send(TestMessages.request(1), TestMessages.request(FIRST_ECHO));
+
+    assertThat(peer.receiveStans(1)).isEqualTo(stans(FIRST_ECHO, FIRST_ECHO));
+    release.countDown();
+    assertThat(peer.receiveStans(1)).isEqualTo(stans(1, 1));
+    Await.until("the permit to be back", () -> connection.freePermits() == 64);
+  }
+
+  @Test
+  void withEveryPermitTaken_theReaderStops_andNothingIsLost() throws Exception {
+    CountDownLatch started = new CountDownLatch(3);
+    CountDownLatch release = new CountDownLatch(1);
+    open(SwitchConfig.builder().maxInHand(3).build(), working(started, release));
+
+    // The fourth waits for a permit, so the echo behind it is not read.
+    peer.send(TestMessages.frames(TestMessages.requests(10)));
+    peer.send(TestMessages.request(FIRST_ECHO));
+    await(started);
+    Await.until("the reader to wait with the fourth", () -> connection.messagesInHand() == 4);
+    assertThat(connection.freePermits()).isZero();
+    peer.assertNothingArrivesFor(Duration.ofMillis(200));
+    release.countDown();
+
+    List<String> expected = new ArrayList<>(stans(1, 10));
+    expected.addAll(stans(FIRST_ECHO, FIRST_ECHO));
+    assertThat(peer.receiveStans(11)).containsExactlyInAnyOrderElementsOf(expected);
+    Await.until("the permits to be back", () -> connection.freePermits() == 3);
+    assertThat(connection.closeReason()).isEmpty();
+  }
+
+  /** A permit counts until the writer has the answer, so finished work can't fill the queue. */
+  @Test
+  void answersThatWaitForTheWriter_keepTheirPermits() throws Exception {
+    int permits = 8;
+    AtomicInteger worked = new AtomicInteger();
+    SwitchConfig config =
+        SwitchConfig.builder()
+            .maxInHand(permits)
+            .outboundQueueFrames(permits)
+            .writeTimeout(Duration.ofSeconds(30))
+            .build();
+    open(
+        config,
+        (id, message) ->
+            Outcome.later(
+                () -> {
+                  worked.incrementAndGet();
+                  return Optional.of(TestMessages.answerTo(message));
+                },
+                NONE),
+        SMALL_BUFFER);
+    int all = 5000;
+    Thread sender =
+        Thread.ofPlatform()
+            .name("test-sender")
+            .start(() -> peer.sendIfOpen(TestMessages.frames(TestMessages.requests(all))));
+
+    // The peer reads nothing: the writer gets stuck with one answer, and the queue takes the rest.
+    awaitAStuckWriter(worked);
+    assertThat(worked.get()).as("worked on, of all").isLessThan(all);
+    assertThat(connection.closeReason()).as("not outbound_full").isEmpty();
+
+    assertThat(peer.receiveStans(all)).containsExactlyInAnyOrderElementsOf(stans(1, all));
+    assertThat(sender.join(Duration.ofSeconds(20))).isTrue();
+    Await.until("the permits to be back", () -> connection.freePermits() == permits);
+  }
+
+  /**
+   * These answers are committed in the journal. If they shared their room with the frames, one echo
+   * more would close the connection and lose them all.
+   */
+  @Test
+  void waitingAnswersOfLaterWork_leaveTheRoomOfTheFrames() throws Exception {
+    int permits = 8;
+    open(
+        SwitchConfig.builder()
+            .maxInHand(permits)
+            .outboundQueueFrames(2)
+            .writeTimeout(Duration.ofSeconds(30))
+            .build(),
+        working(new CountDownLatch(1), new CountDownLatch(0)),
+        SMALL_BUFFER);
+    int filling = sendUntilTheWriterIsStuck();
+
+    peer.send(TestMessages.frames(TestMessages.requests(permits)));
+    peer.send(TestMessages.request(FIRST_ECHO));
+    Await.until(
+        "all answers to be queued",
+        () -> connection.freePermits() == 0 && connection.queuedFrames() == 2);
+
+    assertThat(connection.closeReason()).as("not outbound_full").isEmpty();
+    peer.receiveStans(filling);
+    assertThat(peer.receiveStans(permits + 1))
+        .contains(TestMessages.stanOf(TestMessages.request(FIRST_ECHO)))
+        .containsAll(stans(1, permits));
+  }
+
+  @Test
+  void answersThatACloseLeavesBehind_areEachInTheLog() throws Exception {
+    int permits = 8;
+    AtomicInteger worked = new AtomicInteger();
+    try (Logs logs = Logs.of(Connection.class)) {
+      open(
+          SwitchConfig.builder().maxInHand(permits).writeTimeout(Duration.ofSeconds(30)).build(),
+          (id, message) ->
+              Outcome.later(
+                  () -> {
+                    worked.incrementAndGet();
+                    return Optional.of(TestMessages.answerTo(message));
+                  },
+                  NONE),
+          SMALL_BUFFER);
+      Thread sender =
+          Thread.ofPlatform()
+              .name("test-sender")
+              .start(() -> peer.sendIfOpen(TestMessages.frames(TestMessages.requests(5000))));
+      awaitAStuckWriter(worked);
+
+      connection.closeNow(CloseReason.IO_ERROR);
+
+      // The queued ones, and the one that the writer was stuck with.
+      Await.until(
+          "a line for each",
+          () -> logs.lines(Level.WARNING, "event=answer_dropped conn=7 mti=0810").size() >= 9);
+      assertThat(logs.lines(Level.WARNING, "event=answer_dropped"))
+          .hasSize(permits + 1)
+          .doesNotHaveDuplicates();
+      peer.hangUp();
+      assertThat(sender.join(Duration.ofSeconds(20))).isTrue();
+    }
+  }
+
+  /** Forces the race: the close empties the queue after the look at the phase, before the offer. */
+  @Test
+  void answerQueuedJustAfterAClose_isInTheLog() throws Exception {
+    ConnectionLimits limits = SwitchConfig.defaults().connectionLimits();
+    BlockingQueue<Outbound> closingBeforeTheOffer =
+        new ArrayBlockingQueue<>(100) {
+          private static final long serialVersionUID = 1L;
+
+          @Override
+          public boolean offer(Outbound entry) {
+            if (entry.late().isPresent()) {
+              connection.closeNow(CloseReason.IO_ERROR);
+              // Then nobody is left to take the answer.
+              Await.until("the writer to end", () -> !writerIsAlive());
+            }
+            return super.offer(entry);
+          }
+        };
+    try (Logs logs = Logs.of(Connection.class)) {
+      open(
+          limits,
+          working(new CountDownLatch(1), new CountDownLatch(0)),
+          /* buffer= */ 0,
+          closingBeforeTheOffer);
+
+      peer.send(TestMessages.request(1));
+
+      Await.until("the permit to be back", () -> closed.getCount() == 0 && allPermitsAreFree());
+      assertThat(logs.lines(Level.WARNING, "event=answer_dropped"))
+          .containsExactly("event=answer_dropped conn=7 mti=0810 stan=000001");
+    }
+  }
+
+  private boolean allPermitsAreFree() {
+    return connection.messagesInHand() == 0
+        && connection.freePermits() == SwitchConfig.defaults().connectionLimits().maxInHand();
+  }
+
+  private static boolean writerIsAlive() {
+    return Thread.getAllStackTraces().keySet().stream()
+        .anyMatch(thread -> thread.getName().equals("conn-7-writer"));
+  }
+
+  @Test
+  void permitsAreBack_howeverTheWorkEnds() throws Exception {
+    List<MessageHandler.Work> endings =
+        List.of(
+            Optional::empty,
+            () -> {
+              throw new IllegalStateException("text that came from the peer");
+            },
+            () -> {
+              throw new InterruptedException();
+            },
+            () -> Optional.of(TestMessages.request(FIRST_ECHO)));
+    try (Logs logs = Logs.of(Connection.class)) {
+      open(
+          SwitchConfig.builder().maxInHand(1).build(),
+          (id, message) -> Outcome.later(endings.get(handled.getAndIncrement() % 4), NONE));
+
+      // With one permit, each needs that of the one before.
+      peer.send(TestMessages.frames(TestMessages.requests(40)));
+
+      assertThat(peer.receiveStans(10))
+          .containsOnly(TestMessages.stanOf(TestMessages.request(500)));
+      Await.until("the permit to be back", () -> connection.freePermits() == 1);
+      assertThat(handled).hasValue(40);
+      assertThat(connection.messagesInHand()).isZero();
+      assertThat(connection.closeReason()).as("the connection stays open").isEmpty();
+      assertThat(logs.lines(Level.SEVERE, "event=bug conn=7 error=java.lang.IllegalStateException"))
+          .hasSize(10)
+          .noneMatch(line -> line.contains("came from the peer"));
+    }
+  }
+
+  @Test
+  void halfClose_stillGetsTheAnswersInHand() throws Exception {
+    CountDownLatch started = new CountDownLatch(20);
+    CountDownLatch release = new CountDownLatch(1);
+    open(SwitchConfig.defaults(), working(started, release));
+    peer.send(TestMessages.frames(TestMessages.requests(20)));
+    peer.shutdownOutput();
+    await(started);
+    Await.until("the end of the input to be read", () -> connection.closeReason().isPresent());
+    // The output must stay open while messages are in hand. A correct switch can't fail this.
+    peer.assertNothingArrivesFor(Duration.ofMillis(200));
+    release.countDown();
+
+    assertThat(peer.receiveStans(20)).containsExactlyInAnyOrderElementsOf(stans(1, 20));
+    assertThat(peer.receive()).as("the end of the stream, not a reset").isEmpty();
+    assertClosedBecause(CloseReason.PEER_CLOSED);
+  }
+
+  /** A writer that only looked between polls would keep the peer waiting for another minute. */
+  @Test
+  void theLastWorkToEnd_wakesADrainingWriter() throws Exception {
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    SwitchConfig config =
+        SwitchConfig.builder()
+            .queuePoll(Duration.ofMinutes(1))
+            .drainTimeout(Duration.ofMinutes(1))
+            .build();
+    open(
+        config,
+        (id, message) ->
+            Outcome.later(
+                () -> {
+                  started.countDown();
+                  assertThat(release.await(20, SECONDS)).isTrue();
+                  return Optional.empty();
+                },
+                NONE));
+    peer.send(TestMessages.request(1));
+    await(started);
+    connection.closeOrderly(CloseReason.SHUTDOWN);
+    // The writer has looked by then, and waits.
+    peer.assertNothingArrivesFor(Duration.ofMillis(200));
+
+    release.countDown();
+
+    assertThat(peer.receive()).as("the end of the stream").isEmpty();
+  }
+
+  @Test
+  void answerForAConnectionThatIsGone_isDroppedWithALine() throws Exception {
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    try (Logs logs = Logs.of(Connection.class)) {
+      open(SwitchConfig.defaults(), working(started, release));
+      peer.send(TestMessages.request(1));
+      await(started);
+      connection.closeNow(CloseReason.IO_ERROR);
+
+      release.countDown();
+
+      Await.until("the work to end", () -> connection.messagesInHand() == 0);
+      assertThat(logs.lines(Level.WARNING, "event=answer_dropped"))
+          .containsExactly("event=answer_dropped conn=7 mti=0810 stan=000001");
+      assertThat(connection.freePermits()).isEqualTo(64);
+    }
+  }
+
+  @Test
+  void workThatNeverEnds_closesTheConnectionAfterTheWait() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    try (Logs logs = Logs.of(Connection.class)) {
+      SwitchConfig config =
+          SwitchConfig.builder().maxInHand(1).inHandWait(Duration.ofMillis(200)).build();
+      open(config, working(new CountDownLatch(1), release));
+
+      peer.send(TestMessages.frames(TestMessages.requests(2)));
+
+      assertClosedBecause(CloseReason.BUG);
+      assertThat(logs.lines(Level.SEVERE, "event=bug"))
+          .containsExactly("event=bug conn=7 error=handlers_stuck");
+      Await.until(
+          "the line of the second",
+          () -> logs.lines(Level.WARNING, "event=request_dropped conn=7").size() == 1);
+    } finally {
+      release.countDown();
+    }
+  }
+
+  /** The wait looks at the connection each second, not only when a permit comes. */
+  @Test
+  void closing_endsTheWaitForAPermit() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    try (Logs logs = Logs.of(Connection.class)) {
+      SwitchConfig config =
+          SwitchConfig.builder().maxInHand(1).queuePoll(Duration.ofMillis(20)).build();
+      open(config, counted(working(new CountDownLatch(1), release)));
+      peer.send(TestMessages.frames(TestMessages.requests(2)));
+      // From there the second can only wait for the permit.
+      Await.until("the second to be with the handler", () -> handled.get() == 2);
+
+      connection.closeOrderly(CloseReason.SHUTDOWN);
+
+      Await.until("the reader to give up", () -> connection.messagesInHand() == 1);
+      assertThat(logs.lines(Level.WARNING, "event=request_dropped conn=7 reason=closing"))
+          .hasSize(1);
+      release.countDown();
+      assertThat(peer.receiveStans(1)).as("the one in hand").isEqualTo(stans(1, 1));
+      assertThat(peer.receive()).isEmpty();
+    }
+  }
+
+  /** Work that starts during a shutdown might not end in time, and leave its request open. */
+  @Test
+  void permitThatComesAfterTheCloseBegan_startsNoWork() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    // So long that only the permit can end the wait.
+    Duration poll = Duration.ofMinutes(1);
+    try (Logs logs = Logs.of(Connection.class)) {
+      open(
+          SwitchConfig.builder().maxInHand(1).queuePoll(poll).inHandWait(poll).build(),
+          counted(working(new CountDownLatch(1), release)));
+      peer.send(TestMessages.frames(TestMessages.requests(2)));
+      Await.until("the second to be with the handler", () -> handled.get() == 2);
+      Await.until("the reader to wait for the permit", connection::hasWaitingReader);
+      connection.closeOrderly(CloseReason.SHUTDOWN);
+
+      release.countDown();
+
+      assertThat(peer.receiveStans(1)).as("the one in hand").isEqualTo(stans(1, 1));
+      assertThat(peer.receive()).as("the end, and no second answer").isEmpty();
+      assertThat(logs.lines(Level.WARNING, "event=request_dropped conn=7 reason=closing"))
+          .hasSize(1);
+      assertThat(connection.freePermits()).isEqualTo(1);
+    }
+  }
+
+  /** The effect of later work counts when the message is accepted, not when it is done. */
+  @Test
+  void laterWork_changesTheFaultCountAtOnce() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    open(
+        SwitchConfig.builder().maxFaultsInARow(2).build(),
+        (id, message) -> {
+          IsoMessage answer = TestMessages.answerTo(message);
+          return handled.incrementAndGet() == 2
+              ? Outcome.later(
+                  () -> {
+                    assertThat(release.await(20, SECONDS)).isTrue();
+                    return Optional.of(answer);
+                  },
+                  RESET)
+              : Outcome.answer(answer, ADD);
+        });
+
+    peer.send(TestMessages.frames(TestMessages.requests(3)));
+
+    assertThat(peer.receiveStans(2)).containsExactly("000001", "000003");
+    assertThat(connection.closeReason()).as("two faults, but not in a row").isEmpty();
+    release.countDown();
+    assertThat(peer.receiveStans(1)).containsExactly("000002");
+  }
+
+  /** Whether a number stays the same for a while: the writer is waiting for the peer to read. */
+  private static boolean stays(IntSupplier number, int value) {
     AtomicInteger looks = new AtomicInteger();
     Await.until(
         "the writer to stall or to go on",
-        () -> connection.queuedFrames() != queued || looks.incrementAndGet() > 250);
-    return connection.queuedFrames() == queued;
+        () -> number.getAsInt() != value || looks.incrementAndGet() > 250);
+    return number.getAsInt() == value;
+  }
+
+  /**
+   * Waits until every permit is taken and no more work is done, because the writer is stuck. The
+   * free permits alone don't show that: while answers still flow, a waiting reader takes each
+   * permit at once, and none is ever seen free.
+   */
+  private void awaitAStuckWriter(AtomicInteger worked) {
+    Await.until(
+        "the writer to be stuck and every permit to be taken",
+        () -> connection.freePermits() == 0 && stays(worked::get, worked.get()));
+  }
+
+  /**
+   * @return how many messages were sent. The last one waits in the queue
+   */
+  private int sendUntilTheWriterIsStuck() {
+    int sent = 0;
+    do {
+      sent++;
+      assertThat(sent).as("messages sent to a peer that does not read").isLessThan(100_000);
+      assertThat(connection.send(TestMessages.request(sent))).isEqualTo(SendResult.MAYBE_SENT);
+    } while (!stays(connection::queuedFrames, 1));
+    return sent;
+  }
+
+  private MessageHandler counted(MessageHandler handler) {
+    return (id, message) -> {
+      handled.incrementAndGet();
+      return handler.handle(id, message);
+    };
   }
 
   private static void await(CountDownLatch latch) {
@@ -538,11 +967,11 @@ class ConnectionTest {
    */
   private void open(SwitchConfig config, MessageHandler handler, int buffer) throws IOException {
     ConnectionLimits limits = config.connectionLimits();
-    open(limits, handler, buffer, new ArrayBlockingQueue<>(limits.outboundQueueFrames() + 3));
+    open(limits, handler, buffer, new ArrayBlockingQueue<>(Connection.queueSlots(limits)));
   }
 
   private void open(
-      ConnectionLimits limits, MessageHandler handler, int buffer, BlockingQueue<byte[]> outbound)
+      ConnectionLimits limits, MessageHandler handler, int buffer, BlockingQueue<Outbound> outbound)
       throws IOException {
     try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       peer = Peer.connect(server.getLocalPort(), buffer);

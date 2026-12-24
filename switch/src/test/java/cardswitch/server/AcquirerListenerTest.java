@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
@@ -51,6 +52,49 @@ class AcquirerListenerTest {
       try (Peer next = Peer.connect(listener.port())) {
         assertAnswered(next);
       }
+    }
+  }
+
+  /** Without this, a peer that sends and hangs up again and again gets work without a limit. */
+  @Test
+  void connectionThatEndsWithWorkInHand_keepsItsPlaceUntilTheWorkEnds() throws Exception {
+    CountDownLatch started = new CountDownLatch(2);
+    CountDownLatch release = new CountDownLatch(1);
+    MessageHandler working =
+        (id, message) ->
+            MessageHandler.Outcome.later(
+                () -> {
+                  started.countDown();
+                  await(release);
+                  return Optional.of(TestMessages.answerTo(message));
+                },
+                NONE);
+    SwitchConfig config = SwitchConfig.builder().port(0).maxConnections(1).build();
+    try (AcquirerListener listener = AcquirerListener.open(config, working)) {
+      try (Peer first = Peer.connect(listener.port())) {
+        first.send(TestMessages.request(1), TestMessages.request(2));
+        await(started);
+        listener.connections().getFirst().closeNow(Connection.CloseReason.IO_ERROR);
+      }
+      assertThat(listener.connections()).as("the socket is gone").isEmpty();
+
+      try (Peer refused = Peer.connect(listener.port())) {
+        refused.awaitEnd();
+      }
+      release.countDown();
+
+      Await.until("the place to be free", () -> isAnswered(listener.port()));
+    } finally {
+      release.countDown();
+    }
+  }
+
+  private static boolean isAnswered(int port) {
+    try (Peer peer = Peer.connect(port)) {
+      peer.send(TestMessages.request(3));
+      return peer.receive().isPresent();
+    } catch (IOException refused) {
+      return false;
     }
   }
 

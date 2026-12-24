@@ -52,7 +52,7 @@ final class Authorizations {
     return decode(response.mti(), fields);
   }
 
-  private static IsoMessage decode(Mti mti, SortedMap<Integer, String> fields) {
+  static IsoMessage decode(Mti mti, SortedMap<Integer, String> fields) {
     if (IsoCodec.decode(Wire.message(mti.code(), fields))
         instanceof DecodeResult.Valid(IsoMessage message)) {
       return message;

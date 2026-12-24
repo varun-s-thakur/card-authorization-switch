@@ -108,6 +108,16 @@ public record SwitchConfig(
       return this;
     }
 
+    public Builder maxInHand(int value) {
+      connectionLimits.maxInHand(value);
+      return this;
+    }
+
+    public Builder inHandWait(Duration value) {
+      connectionLimits.inHandWait(value);
+      return this;
+    }
+
     public Builder frameLimits(FrameLimits value) {
       connectionLimits.frameLimits(value);
       return this;

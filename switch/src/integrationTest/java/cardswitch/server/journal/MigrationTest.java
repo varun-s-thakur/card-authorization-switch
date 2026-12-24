@@ -37,7 +37,7 @@ class MigrationTest {
             "flyway_schema_history", "issuer", "route", "journal", "journal_event");
     List<Map<String, String>> history =
         database.rows("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
-    assertThat(history).extracting(row -> row.get("version")).containsExactly("1", "2");
+    assertThat(history).extracting(row -> row.get("version")).containsExactly("1", "2", "3");
 
     Database.open(database.config().build()).close();
 

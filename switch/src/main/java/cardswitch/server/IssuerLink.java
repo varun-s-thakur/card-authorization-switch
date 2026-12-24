@@ -64,6 +64,10 @@ final class IssuerLink implements AutoCloseable {
     /** No answer is read from here on, so the waits end now and not when the socket closes. */
     @Override
     public void draining(Connection closing) {
+      if (closing.closeReason().equals(Optional.of(CloseReason.PEER_CLOSED))) {
+        // The issuer can't answer any more, so the requests still in the queue must not go out.
+        closing.closeNow(CloseReason.PEER_CLOSED);
+      }
       requests.linkLost();
     }
 

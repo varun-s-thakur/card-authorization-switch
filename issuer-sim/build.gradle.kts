@@ -3,6 +3,9 @@ plugins {
     application
 }
 
-dependencies { implementation(project(":iso")) }
+dependencies {
+    implementation(project(":iso"))
+    testImplementation(testFixtures(project(":iso")))
+}
 
 application { mainClass = "cardswitch.issuer.IssuerSimMain" }

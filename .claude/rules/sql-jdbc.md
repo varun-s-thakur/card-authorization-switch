@@ -26,11 +26,15 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
 
 ## Transactions and connections
 
+- **One step, one statement, `autoCommit` on:** a state change and its event row go in one `WITH` statement
+  (design section 21).
+- **Never log a database error's text:** it can quote the row. Log the SQLState and the exception class.
 - **Short transactions.** No network call, sleep or wait inside one. Persist first, commit, then send.
 - If a commit fails or its outcome is unknown, send nothing (see `CLAUDE.md` rule 1).
 - Set `autoCommit` deliberately; commit or roll back on every path; close in try-with-resources.
-- Every call has a timeout: Hikari `connectionTimeout`, `maxLifetime` below the server's limit,
-  `Statement.setQueryTimeout`, and `socketTimeout`/`connectTimeout` in the JDBC URL.
+- Every call has a timeout: Hikari `connectionTimeout` and `maxLifetime`, `statement_timeout` and
+  `lock_timeout` on the server, `socketTimeout` and `connectTimeout` in the driver. `Database` sets them as
+  properties, not `DB_URL` (design section 23). `Statement.setQueryTimeout` is not used.
 - Pool size is a decision recorded in `design.md`, not the default.
 - **`LISTEN` uses one dedicated connection outside the pool**, held for the life of the process, and it
   reconnects and re-`LISTEN`s after a failure. `NOTIFY` payloads must stay under 8000 bytes: send a key,

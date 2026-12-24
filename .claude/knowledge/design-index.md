@@ -9,24 +9,34 @@ with the same columns.
 After any edit to `docs/design.md`, correct the line ranges here. To list the section starts:
 `Select-String '^## ' docs/design.md`.
 
-| #   | Section                              | Lines   | Read when                                                                    |
-| --- | ------------------------------------ | ------- | ---------------------------------------------------------------------------- |
-| 1   | Scope and how to read this file      | 3-30    | Adding a section, or writing public text about the project                   |
-| 2   | Language: Java 25                    | 32-56   | Build setup; time, money or preview-feature questions                        |
-| 3   | TCP layer: plain blocking sockets    | 58-75   | Someone proposes Netty or NIO; milestone 5 profiling                         |
-| 4   | ISO 8583 parser: our own             | 77-92   | Someone proposes a parser library                                            |
-| 5   | Database: PostgreSQL 18, plain JDBC  | 94-113  | T06, T07, any database work                                                  |
-| 6   | Tests: JUnit 5, AssertJ              | 115-138 | Setting up tests, writing a random or fuzz test                              |
-| 7   | Build: Gradle with four modules      | 140-172 | Any build file, CI or build tool change                                      |
-| 8   | Spring Boot only in `admin`          | 174-189 | Adding a dependency; milestone 7                                             |
-| 9   | Logging: `System.Logger`             | 191-229 | Writing any log line                                                         |
-| 10  | Message subset                       | 231-277 | MTIs, response codes, who sends what, what milestone 1 answers               |
-| 11  | Framing                              | 279-314 | `FrameReader`, `FrameWriter`                                                 |
-| 12  | Encoding, bitmaps and field formats  | 316-382 | `iso` encoder, decoder, bitmap, field rules; the golden frame                |
-| 13  | Which fields each message carries    | 384-429 | Building or checking any message; the error-reply rule for `30` and `12`     |
-| 14  | Reading a message, bad input         | 431-517 | Decoder results, order of checks, which fault gets which answer, fault count |
-| 15  | Connections                          | 519-612 | Threads, queues, deadlines, watchdog, close and shutdown                     |
-| 16  | Echo and the milestone 1 demo        | 614-660 | `EchoClient`, the `acquirer-sim echo` command and its exit codes             |
-| 17  | Card numbers: masking and test cards | 662-697 | Anything that holds, prints or generates a card number                       |
-| 18  | Modules and public types             | 699-734 | Creating a class or package; module dependencies                             |
-| 19  | Limits and timeouts in milestone 1   | 736-778 | Adding or changing any limit, queue or timeout                               |
+| #   | Section                              | Lines     | Read when                                                                         |
+| --- | ------------------------------------ | --------- | --------------------------------------------------------------------------------- |
+| 1   | Scope and how to read this file      | 3-31      | Adding a section, or writing public text about the project                        |
+| 2   | Language: Java 25                    | 33-57     | Build setup; time, money or preview-feature questions                             |
+| 3   | TCP layer: plain blocking sockets    | 59-76     | Someone proposes Netty or NIO; milestone 5 profiling                              |
+| 4   | ISO 8583 parser: our own             | 78-93     | Someone proposes a parser library                                                 |
+| 5   | Database: PostgreSQL 18, plain JDBC  | 95-114    | Why PostgreSQL and plain JDBC; details are in 20 to 23                            |
+| 6   | Tests: JUnit 5, AssertJ              | 116-139   | Setting up tests, writing a random or fuzz test                                   |
+| 7   | Build: Gradle with four modules      | 141-173   | Any build file, CI or build tool change                                           |
+| 8   | Spring Boot only in `admin`          | 175-190   | Adding a dependency; milestone 7                                                  |
+| 9   | Logging: `System.Logger`             | 192-233   | Writing any log line                                                              |
+| 10  | Message subset                       | 235-281   | MTIs, response codes, who sends what, what each milestone answers                 |
+| 11  | Framing                              | 283-318   | `FrameReader`, `FrameWriter`                                                      |
+| 12  | Encoding, bitmaps and field formats  | 320-386   | `iso` encoder, decoder, bitmap, field rules; the golden frame                     |
+| 13  | Which fields each message carries    | 388-433   | Building or checking any message; the error-reply rule for `30` and `12`          |
+| 14  | Reading a message, bad input         | 435-523   | Decoder results, order of checks, which fault gets which answer, fault count      |
+| 15  | Connections                          | 525-619   | Threads, queues, deadlines, watchdog, close and shutdown; T09a, T09b              |
+| 16  | Echo and the milestone 1 demo        | 621-667   | `EchoClient`, the `acquirer-sim echo` command and its exit codes                  |
+| 17  | Card numbers: masking and test cards | 669-704   | Anything that holds, prints or generates a card number                            |
+| 18  | Modules and public types             | 706-757   | Creating a class or package; module dependencies                                  |
+| 19  | Limits and timeouts                  | 759-831   | Adding or changing any limit, queue or timeout                                    |
+| 20  | Journal schema                       | 833-906   | T07; any migration, table or column; T12, T36                                     |
+| 21  | States of an authorization           | 908-985   | T07, T09b, T12; any state change, what is sent after which commit, failed commits |
+| 22  | Card numbers at rest                 | 987-1029  | T07; keys, encryption, HMAC, `.env.example`                                       |
+| 23  | Database access                      | 1031-1085 | T07; pool, time limits, new libraries of milestone 2, migrations at the start     |
+| 24  | Issuer links                         | 1087-1133 | T09a; connecting, what `send` reports, keep-alive echo, faults of an issuer; T18  |
+| 25  | Matching an answer                   | 1135-1182 | T09a; in-flight map, its cap, late and mismatched answers; T13                    |
+| 26  | Routing by card range                | 1184-1222 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                           |
+| 27  | Handling an authorization            | 1224-1285 | T09b; order of the steps, handler threads, half-close, shutdown order             |
+| 28  | The year of field 7                  | 1287-1314 | T07, T14; the idempotency key                                                     |
+| 29  | Issuer simulator and demo            | 1316-1354 | T08, T10; `issuer-sim`, `authorize`, `TestCards.deck`, `compose.yaml`             |

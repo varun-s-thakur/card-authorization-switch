@@ -15,6 +15,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -85,20 +86,9 @@ class SwitchMainTest {
   /** java.util.logging has a shutdown hook of its own, which must not take the handlers first. */
   @Test
   void atShutdown_theLinesOfTheCloseAreStillLogged() throws Exception {
-    Process process = start("--port", "0");
+    Process process = start(SwitchProcess.class, "--port", "0");
     List<String> lines = new CopyOnWriteArrayList<>();
-    Thread output =
-        Thread.ofPlatform()
-            .daemon()
-            .name("test-switch-output")
-            .start(() -> {
-              try (BufferedReader reader =
-                  new BufferedReader(new InputStreamReader(process.getErrorStream(), UTF_8))) {
-                reader.lines().forEach(lines::add);
-              } catch (IOException e) {
-                lines.add("test: " + e);
-              }
-            });
+    Thread output = collectErrorOutput(process, lines);
     try {
       Await.until(
           "the switch to start",
@@ -123,6 +113,26 @@ class SwitchMainTest {
         .anyMatch(line -> line.endsWith("INFO event=stop"));
   }
 
+  /** java.util.logging creates its handlers at the first line, but not once it is shutting down. */
+  @Test
+  void atShutdown_theVeryFirstLineOfTheProgramIsStillLogged() throws Exception {
+    Process process = start(StuckStartProcess.class);
+    List<String> lines = new CopyOnWriteArrayList<>();
+    Thread output = collectErrorOutput(process, lines);
+    try {
+      assertThat(process.waitFor(30, SECONDS)).as("the program has exited").isTrue();
+      output.join(SECONDS.toMillis(10));
+    } finally {
+      process.destroyForcibly();
+    }
+
+    // The JVM itself may print a line, for example about JAVA_TOOL_OPTIONS.
+    assertThat(lines.stream().filter(line -> line.contains("event=")))
+        .singleElement()
+        .asString()
+        .endsWith(" event=bug error=start_did_not_end");
+  }
+
   /** A signal can arrive while the port is still being opened. */
   @Test
   void aShutdownDuringTheStart_stillClosesTheListener() throws Exception {
@@ -131,7 +141,7 @@ class SwitchMainTest {
     Thread hook =
         Thread.ofPlatform()
             .name("test-shutdown-hook")
-            .start(() -> SwitchMain.stop(opened, stopped));
+            .start(() -> SwitchMain.stop(opened, stopped, Duration.ofSeconds(30)));
     Await.until(
         "the hook to wait for the start", () -> hook.getState() == Thread.State.TIMED_WAITING);
     assertThat(stopped.getCount()).as("not stopped while the start goes on").isEqualTo(1);
@@ -151,13 +161,28 @@ class SwitchMainTest {
     return Integer.parseInt(matcher.group(1));
   }
 
-  private static Process start(String... args) throws IOException, URISyntaxException {
+  private static Thread collectErrorOutput(Process process, List<String> lines) {
+    return Thread.ofPlatform()
+        .daemon()
+        .name("test-switch-output")
+        .start(() -> {
+          try (BufferedReader reader =
+              new BufferedReader(new InputStreamReader(process.getErrorStream(), UTF_8))) {
+            reader.lines().forEach(lines::add);
+          } catch (IOException e) {
+            lines.add("test: " + e);
+          }
+        });
+  }
+
+  private static Process start(Class<?> program, String... args)
+      throws IOException, URISyntaxException {
     List<String> command = new ArrayList<>();
     command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
     command.add("-Duser.timezone=UTC");
     command.add("-cp");
     command.add(classPath());
-    command.add(SwitchProcess.class.getName());
+    command.add(program.getName());
     command.addAll(List.of(args));
     return new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
   }

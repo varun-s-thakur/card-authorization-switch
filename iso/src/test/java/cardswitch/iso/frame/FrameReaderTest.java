@@ -23,6 +23,7 @@ class FrameReaderTest {
 
   private static final Duration IDLE = Duration.ofMinutes(2);
   private static final long MILLI = 1_000_000;
+  private static final int SOCKET_WAIT_MILLIS = 10_000;
 
   @Test
   void oneFrame_isReturnedWithoutItsPrefix() throws IOException {
@@ -95,8 +96,8 @@ class FrameReaderTest {
   void peerThatSendsPartOfAFrameAndStops_timesOut() throws IOException {
     FrameLimits limits = new FrameLimits(12, 512, Duration.ofMillis(200));
     try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-        Socket peer = new Socket(server.getInetAddress(), server.getLocalPort());
-        Socket accepted = server.accept()) {
+        Socket peer = connect(server);
+        Socket accepted = accept(server)) {
       peer.getOutputStream().write(Arrays.copyOf(frame(20), 7));
       FrameReader reader = FrameReader.of(accepted, limits);
 
@@ -109,8 +110,8 @@ class FrameReaderTest {
   @Test
   void peerThatSendsNothing_timesOutAsIdle() throws IOException {
     try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-        Socket peer = new Socket(server.getInetAddress(), server.getLocalPort());
-        Socket accepted = server.accept()) {
+        Socket peer = connect(server);
+        Socket accepted = accept(server)) {
       assertThat(peer.isConnected()).isTrue();
       FrameReader reader = FrameReader.of(accepted, FrameLimits.DEFAULT);
 
@@ -118,6 +119,17 @@ class FrameReaderTest {
           .isInstanceOfSatisfying(
               FrameException.Timeout.class, e -> assertThat(e.insideFrame()).isFalse());
     }
+  }
+
+  private static Socket connect(ServerSocket server) throws IOException {
+    Socket socket = new Socket();
+    socket.connect(server.getLocalSocketAddress(), SOCKET_WAIT_MILLIS);
+    return socket;
+  }
+
+  private static Socket accept(ServerSocket server) throws IOException {
+    server.setSoTimeout(SOCKET_WAIT_MILLIS);
+    return server.accept();
   }
 
   @Test

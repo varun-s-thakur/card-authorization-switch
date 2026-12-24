@@ -135,6 +135,10 @@ public final class AcquirerListener implements AutoCloseable {
     return threads.isTerminated() && watchdog.isTerminated();
   }
 
+  ConnectionThreads threads() {
+    return threads;
+  }
+
   ServerSocket serverSocket() {
     return server;
   }
@@ -218,7 +222,10 @@ public final class AcquirerListener implements AutoCloseable {
           discard(socket);
         } else {
           // It gives its own permit back.
-          connection.closeNow(Connection.CloseReason.SHUTDOWN);
+          connection.closeNow(
+              stopping.getCount() > 0
+                  ? Connection.CloseReason.BUG
+                  : Connection.CloseReason.SHUTDOWN);
         }
       }
     }

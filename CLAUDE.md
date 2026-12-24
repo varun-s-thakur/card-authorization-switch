@@ -5,7 +5,7 @@ requests; the switch routes them by card range (BIN) to simulated issuers and ha
 reversals, duplicates, issuer outages and load. Built from the public ISO 8583 spec only.
 
 **Status:** the switch answers echo tests, and every valid authorization or reversal with `91`, as there
-are no issuers yet. S0 and T01 to T04b are done; T05 is next. Current task: `.claude/plans/current-task.json`.
+are no issuers yet. Milestone 1 (S0, T01 to T05) is done; T06 is next. Current task: `.claude/plans/current-task.json`.
 
 ## Stack and modules
 

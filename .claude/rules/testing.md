@@ -21,6 +21,8 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
   number into a test, a fixture or a log expectation. Assert that logs and rows hold only masked PANs.
 - **A blocked-write test must force the block.** Socket buffers differ between Windows and Linux CI:
   shrink the buffers and send enough data, instead of assuming the write blocks.
+- **Assert the premise.** If a test needs a state to prove anything (a full queue, a stalled writer), it
+  asserts that state first, or it can pass without the fix.
 - **One behaviour per test**, named for the behaviour (`duplicateAfterCompletion_isAnsweredFromJournal`).
   Arrange, act, assert; AssertJ assertions with a clear failure message.
 - **No shared mutable state between tests.** Each test owns its data (a fresh schema or unique keys).

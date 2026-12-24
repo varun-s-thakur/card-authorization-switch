@@ -206,7 +206,9 @@ class EchoEndToEndTest {
         "echo --port 0",
         "echo --port 65536",
         "echo --count 0",
+        "echo --count 1000001",
         "echo --timeout-ms 0",
+        "echo --timeout-ms 86400001",
         "echo --count 1 --count 2",
         "echo --speed 3"
       })

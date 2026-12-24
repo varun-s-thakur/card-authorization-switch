@@ -12,10 +12,15 @@ public final class SwitchLogManager extends LogManager {
 
   private volatile boolean held;
 
-  /** From here on {@link #reset()} does nothing, until {@link #release()}. */
+  /**
+   * From here on {@link #reset()} does nothing, until {@link #release()}. It also creates the
+   * handlers. Otherwise the first line does, and once the JDK's shutdown hook has started it no
+   * longer can: a program that had logged nothing until then would lose every line of its close.
+   */
   static void hold() {
     if (getLogManager() instanceof SwitchLogManager manager) {
       manager.held = true;
+      var _ = manager.getLogger("").getHandlers();
     }
   }
 

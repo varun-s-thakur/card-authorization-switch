@@ -33,4 +33,27 @@ class SwitchConfigTest {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("drainTimeout");
   }
+
+  @Test
+  void durationAboveADay_isRefused() {
+    Duration day = Duration.ofDays(1);
+
+    assertThat(SwitchConfig.builder().idleTimeout(day).build().idleTimeout()).isEqualTo(day);
+    assertThatThrownBy(() -> SwitchConfig.builder().idleTimeout(day.plusNanos(1)).build())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("idleTimeout");
+  }
+
+  @Test
+  void aLimitOfZero_isRefused() {
+    assertRefused(SwitchConfig.builder().maxConnections(0), "maxConnections");
+    assertRefused(SwitchConfig.builder().outboundQueueFrames(0), "outboundQueueFrames");
+    assertRefused(SwitchConfig.builder().maxFaultsInARow(0), "maxFaultsInARow");
+  }
+
+  private static void assertRefused(SwitchConfig.Builder config, String name) {
+    assertThatThrownBy(config::build)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(name + " must be at least 1");
+  }
 }

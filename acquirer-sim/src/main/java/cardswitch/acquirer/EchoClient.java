@@ -21,7 +21,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
@@ -33,15 +32,13 @@ import java.util.Optional;
  * than one small frame outstanding, which the socket's send buffer always takes. That assumes a
  * peer that answers has read the request.
  */
-public final class EchoClient implements AutoCloseable {
+final class EchoClient implements AutoCloseable {
 
   static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
 
   private static final String ECHO_TEST = "301";
   private static final DateTimeFormatter FIELD_7 =
       DateTimeFormatter.ofPattern("MMddHHmmss", Locale.ROOT).withZone(ZoneOffset.UTC);
-  private static final List<Field> ECHOED =
-      List.of(Field.TRANSMISSION_DATE_TIME, Field.STAN, Field.NETWORK_MANAGEMENT_CODE);
 
   private final Socket socket;
   private final FrameReader reader;
@@ -65,7 +62,7 @@ public final class EchoClient implements AutoCloseable {
    * @param clock gives field 7
    * @param out where the progress lines go
    */
-  public static EchoClient connect(String host, int port, Clock clock, PrintStream out)
+  static EchoClient connect(String host, int port, Clock clock, PrintStream out)
       throws IOException {
     Socket socket = new Socket();
     boolean connected = false;
@@ -91,7 +88,7 @@ public final class EchoClient implements AutoCloseable {
    *
    * @return true if every echo was matched by an answer with code 00
    */
-  public boolean run(int count, Duration answerTimeout) {
+  boolean run(int count, Duration answerTimeout) {
     int matched = 0;
     int approved = 0;
     for (int i = 0; i < count; i++) {
@@ -166,7 +163,8 @@ public final class EchoClient implements AutoCloseable {
 
   private static boolean matches(IsoMessage request, IsoMessage answer) {
     return answer.mti() == Mti.NETWORK_RESPONSE
-        && ECHOED.stream().allMatch(field -> answer.get(field).equals(request.get(field)));
+        && answer.mti().echoedFields().stream()
+            .allMatch(field -> answer.get(field).equals(request.get(field)));
   }
 
   private static String describe(DecodeResult result) {

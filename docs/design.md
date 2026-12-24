@@ -209,18 +209,24 @@ which is better at asynchronous and structured output, but is two dependencies w
 
 **Failure modes.** The backend writes synchronously, so a slow console slows the message path. A flood of
 faulty messages could also flood the log; the fault limit in section 14 bounds that per connection.
+A connection refused at the cap logs one line, and nothing bounds how often a peer tries. That is
+acceptable while only the loopback address is served; milestone 5 counts refusals in a metric.
 A console that stops reading without closing would block every thread that logs, the switch's shutdown
 included; only a kill ends that.
 `java.util.logging` removes its handlers in a shutdown hook of its own, which runs at the same time as the
 switch's, so the lines of the close were lost (seen in T04b). `SwitchLogManager` holds that back until the
-switch has closed. Rejected: closing the switch from somewhere else than a shutdown hook, as Ctrl+C gives
+switch has closed. It also creates the handlers before the switch's hook is registered. The JDK creates
+them at the first line that passes the level check, and no longer once its own hook has started, so a
+switch that had logged nothing until then lost every line of its close (found in T05). That happened when
+the start hung, and with the root level at `WARNING`. Rejected: closing the switch from somewhere else than a shutdown hook, as Ctrl+C gives
 no other place; a log handler of our own, which the same hook would remove.
 
 **Tests.** `PanTest` (T03) checks masking; `AcquirerHandlerTest` (T04b) checks that fault events hold no
-card number. `SwitchMainTest` (T04b) runs the switch in a JVM of its own and checks that the lines of the
-shutdown are printed.
+card number. `SwitchMainTest` (T04b, T05) runs the switch in a JVM of its own and checks that the lines of
+the shutdown are printed, also when they are the first lines of all.
 
-**Open questions.** If the milestone 5 profile shows logging as a cost, revisit an asynchronous backend.
+**Open questions.** If the milestone 5 profile shows logging as a cost, revisit an asynchronous backend. It
+would also keep a console that stops reading from blocking the threads that log.
 
 ## 10. Message subset
 
@@ -536,7 +542,7 @@ virtual and leaving the watchdog to drop connections that were only slow.
 - **Accepting.** One virtual thread accepts. A semaphore allows 64 connections. Above that, the socket is
   accepted and closed at once, with `event=connection_refused reason=cap`. If `accept` fails while the
   listener is open, it logs, waits 100 ms and tries again. A socket that can't be set up gives its permit
-  back, and accepting goes on.
+  back, and accepting goes on. A connection whose threads can't be started ends with `reason=bug`.
 - **Address.** The switch listens on `127.0.0.1` unless told otherwise (`--bind`), because there is no
   authentication. Default port 8583.
 - **Program.** `switch [--bind 127.0.0.1] [--port 8583]`. Wrong arguments, or an address that can't be
@@ -585,6 +591,14 @@ virtual and leaving the watchdog to drop connections that were only slow.
 - **A watchdog that fires late,** after its write returned, would close a healthy connection. The writer
   cancels the task as soon as the write returns, and the task closes the socket only if that same write is
   still running.
+- **Too little time to stop.** The close takes 7 s at most: 6 s for the threads and 1 s for the watchdog.
+  A start still under way adds up to 5 s. It takes that long only if a peer doesn't close its end. Windows
+  ends a program about 5 s after its console window is closed, so the last lines can then be missing;
+  Ctrl+C has no such limit. No state depends on the close. A container needs a stop timeout above 12 s,
+  and Docker's default is 10 s: T31 sets it.
+- **No memory left in `accept`.** Only an `IOException` from `accept` is tried again. An
+  `OutOfMemoryError` there ends the accept loop while the process goes on; the JVM prints its stack trace.
+  T31 decides whether the JVM should exit instead.
 - **A slow handler** would stop the reader. Milestone 2 has handlers that wait for an issuer, so T06 must
   move them off the reader thread.
 - **The same stall elsewhere.** Any code that reads and writes one socket at once, such as the issuer links
@@ -699,8 +713,8 @@ separate module for framing, which would hold a few small classes; Java module d
 | `iso`          | `cardswitch.iso`       | `Mti`, `Field`, `ResponseCode`, `IsoMessage` and its builder, `IsoCodec`, `DecodeResult`, `Violation`, `StructuralFault`, `Pan`          |
 | `iso`          | `cardswitch.iso.frame` | `FrameReader`, `FrameWriter`, `FrameLimits`, `FrameException` and its subtypes                                                           |
 | `iso`          | `cardswitch.iso.card`  | `Luhn`, `TestCards`                                                                                                                      |
-| `switch`       | `cardswitch.server`    | `SwitchMain`, `SwitchConfig`, `AcquirerListener`, `Connection`, `MessageHandler`, `WriteWatchdog`, `AcquirerHandler`, `SwitchLogManager` |
-| `acquirer-sim` | `cardswitch.acquirer`  | `AcquirerSimMain`, `EchoClient`, `StanCounter`                                                                                           |
+| `switch`       | `cardswitch.server`    | `SwitchMain`, `SwitchConfig`, `AcquirerListener`, `MessageHandler`, `AcquirerHandler`, `SwitchLogManager`                                  |
+| `acquirer-sim` | `cardswitch.acquirer`  | `AcquirerSimMain`                                                                                                                        |
 | `issuer-sim`   | `cardswitch.issuer`    | `IssuerSimMain`: a stub that prints "not implemented yet" and exits with 2, until T08                                                    |
 
 - `Bitmap`, the field formats and `PresenceRules` are package-private in `cardswitch.iso`.
@@ -743,13 +757,15 @@ which hides how they fit together.
 | Drain at an orderly close or at shutdown | 5 s         | Close the socket anyway                                  | 15      |
 | Shutdown's wait beyond the drain         | 1 s         | Log `event=bug`, close what is left                      | 15      |
 | Wait for the watchdog to stop            | 1 s         | Log `event=bug` and go on                                | 15      |
+| Shutdown's wait for a start under way    | 5 s         | Log `event=bug` and exit                                 | 15      |
 | Echo client: connect                     | 3 s         | Exit code 2                                              | 16      |
 | Echo client: wait for an answer          | 5 s         | Exit code 1                                              | 16      |
 | Echo client: echoes in one run           | 1,000,000   | Exit code 2                                              | 16      |
 
 The values are fields of `FrameLimits` and `SwitchConfig`, with these defaults, so tests can use small
-ones; the echo client's three are constants or option limits. `SwitchConfig` refuses a time below 1 ms, which would become a socket
-timeout of 0, or above 1 day. In milestone 1 only the address and port can be set on the switch's command line.
+ones. The last three waits of the shutdown and the echo client's three are constants or option limits.
+`SwitchConfig` refuses a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
+count of 0. In milestone 1 only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
 listener.

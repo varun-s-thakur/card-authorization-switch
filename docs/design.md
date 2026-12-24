@@ -128,6 +128,8 @@ interfaces and loopback sockets are enough.
   the property on to the test JVM. In PowerShell, quote it: `"-Dfuzz.seed=<n>"`.
 - Tests assert on results, messages and states, never on elapsed time.
 - Card numbers in tests come from `TestCards` (section 17). None is typed into a file.
+- Tests that need Docker are in the source set `integrationTest` of `switch`, so that `:switch:test` runs without
+  it. `build` runs both. They start one container for the test JVM and make a new database for each class.
 
 **Failure modes.** Socket buffers differ between Windows and Linux, so a test that relies on a write
 blocking can pass on one and hang on the other. Such a test sets small buffers and keeps sending until
@@ -226,8 +228,9 @@ no other place; a log handler of our own, which the same hook would remove.
 card number. `SwitchMainTest` (T04b, T05) runs the switch in a JVM of its own and checks that the lines of
 the shutdown are printed, also when they are the first lines of all.
 
-HikariCP (milestone 2) logs through SLF4J. A binding to `java.util.logging` sends its lines to the same place;
-our own code does not use SLF4J.
+HikariCP and Flyway (milestone 2) log through SLF4J. A binding to `java.util.logging` sends their lines to the
+same place and in the same line format, but not as `event=` lines. Our own code does not use SLF4J. HikariCP
+prints the exception of a connection that broke, with its stack: a text about the connection, not a row.
 
 **Open questions.** If the milestone 5 profile shows logging as a cost, revisit an asynchronous backend. It
 would also keep a console that stops reading from blocking the threads that log.
@@ -256,19 +259,19 @@ An `0421` has the same content as its `0420`; only the MTI differs.
 The switch's **acquirer port accepts these requests: `0800`, `0100`, `0400`.** Section 14 says what
 happens to anything else.
 
-| Code | Meaning                | Milestone 1 use                                                 | From milestone 2 (T09b)                                       |
-| ---- | ---------------------- | --------------------------------------------------------------- | ------------------------------------------------------------- |
-| `00` | Approved, or echo OK   | Echo                                                            | Also from an issuer                                           |
-| `05` | Do not honour          | Not sent                                                        | From an issuer                                                |
-| `12` | Invalid transaction    | Request type not accepted on this port; field 70 is not `301`   | The same                                                      |
-| `14` | Invalid card number    | Not sent                                                        | The switch: Luhn check fails. An issuer: unknown card         |
-| `30` | Format error           | A field is malformed, missing or not allowed                    | Also: no year fits field 7; card number in field 37 or 42     |
-| `51` | Insufficient funds     | Not sent                                                        | From an issuer                                                |
-| `61` | Over the card's limit  | Not sent                                                        | From an issuer                                                |
-| `68` | Response received late | Not sent                                                        | Not sent until T13                                            |
-| `91` | Issuer unavailable     | Every valid `0100` and `0400`, because there are no issuers yet | No route, link down, 256 in flight; every `0400` until T15    |
-| `94` | Duplicate              | Not sent                                                        | Not sent                                                      |
-| `96` | System error           | Not sent                                                        | The switch's STAN is still in use (section 25)                |
+| Code | Meaning                | Milestone 1 use                                                 | From milestone 2 (T09b)                                    |
+| ---- | ---------------------- | --------------------------------------------------------------- | ---------------------------------------------------------- |
+| `00` | Approved, or echo OK   | Echo                                                            | Also from an issuer                                        |
+| `05` | Do not honour          | Not sent                                                        | From an issuer                                             |
+| `12` | Invalid transaction    | Request type not accepted on this port; field 70 is not `301`   | The same                                                   |
+| `14` | Invalid card number    | Not sent                                                        | The switch: Luhn check fails. An issuer: unknown card      |
+| `30` | Format error           | A field is malformed, missing or not allowed                    | Also: no year fits field 7; card number in field 37 or 42  |
+| `51` | Insufficient funds     | Not sent                                                        | From an issuer                                             |
+| `61` | Over the card's limit  | Not sent                                                        | From an issuer                                             |
+| `68` | Response received late | Not sent                                                        | Not sent until T13                                         |
+| `91` | Issuer unavailable     | Every valid `0100` and `0400`, because there are no issuers yet | No route, link down, 256 in flight; every `0400` until T15 |
+| `94` | Duplicate              | Not sent                                                        | Not sent                                                   |
+| `96` | System error           | Not sent                                                        | The switch's STAN is still in use (section 25)             |
 
 In milestone 1, `91` is the honest placeholder: the request never left the switch, so there is nothing to
 reverse. No state changes, so nothing has to be stored before the reply goes out.
@@ -347,7 +350,7 @@ set), then the fields in ascending order.
 
 | Field | Name                      | Format       | Content rule                                                                                                                                                       |
 | ----- | ------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 2     | Card number (PAN)         | n..19, LLVAR | 12 to 19 digits. The Luhn check is not a format rule: the switch does it in milestone 2 and answers `14` (section 26)                                                           |
+| 2     | Card number (PAN)         | n..19, LLVAR | 12 to 19 digits. The Luhn check is not a format rule: the switch does it in milestone 2 and answers `14` (section 26)                                              |
 | 3     | Processing code           | n6           | Digits                                                                                                                                                             |
 | 4     | Amount                    | n12          | Digits; minor units, read as `long`                                                                                                                                |
 | 7     | Transmission date/time    | n10          | `MMDDhhmmss` in UTC. A real month and day (29 February is allowed: there is no year), hour 00 to 23, minute and second 00 to 59                                    |
@@ -486,11 +489,11 @@ a format fault, because the message can still be split. The answer is `30`.
 
 **What counts towards the 10 in a row.**
 
-| Effect      | Outcomes                                                                                                                  |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Adds 1      | An unreadable message dropped; a `30` sent; a `12` sent, for either reason; an invalid response dropped                   |
+| Effect      | Outcomes                                                                                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Adds 1      | An unreadable message dropped; a `30` sent; a `12` sent, for either reason; an invalid response dropped                                                                              |
 | Resets to 0 | Any other answer to a request (`00` and `91` in milestone 1); a valid response that matches its request. From T09b a valid `0100` resets it when it is accepted, whatever its answer |
-| No change   | A valid response that matches nothing. A late answer is normal from milestone 3 and says nothing about the peer's quality |
+| No change   | A valid response that matches nothing. A late answer is normal from milestone 3 and says nothing about the peer's quality                                                            |
 
 Faults that close the connection at once never reach the count. If the 10th fault has an answer, that
 answer is queued first and the connection then closes in the orderly way described in section 15.
@@ -715,27 +718,27 @@ separate module for framing, which would hold a few small classes; Java module d
 
 **Behaviour.**
 
-| Module         | Package                | Public types in milestone 1                                                                                                              |
-| -------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `iso`          | `cardswitch.iso`       | `Mti`, `Field`, `ResponseCode`, `IsoMessage` and its builder, `IsoCodec`, `DecodeResult`, `Violation`, `StructuralFault`, `Pan`          |
-| `iso`          | `cardswitch.iso.frame` | `FrameReader`, `FrameWriter`, `FrameLimits`, `FrameException` and its subtypes                                                           |
-| `iso`          | `cardswitch.iso.card`  | `Luhn`, `TestCards`                                                                                                                      |
-| `switch`       | `cardswitch.server`    | `SwitchMain`, `SwitchConfig`, `AcquirerListener`, `MessageHandler`, `AcquirerHandler`, `SwitchLogManager`                                  |
-| `acquirer-sim` | `cardswitch.acquirer`  | `AcquirerSimMain`                                                                                                                        |
-| `issuer-sim`   | `cardswitch.issuer`    | `IssuerSimMain`: a stub that prints "not implemented yet" and exits with 2, until T08                                                    |
+| Module         | Package                | Public types in milestone 1                                                                                                     |
+| -------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `iso`          | `cardswitch.iso`       | `Mti`, `Field`, `ResponseCode`, `IsoMessage` and its builder, `IsoCodec`, `DecodeResult`, `Violation`, `StructuralFault`, `Pan` |
+| `iso`          | `cardswitch.iso.frame` | `FrameReader`, `FrameWriter`, `FrameLimits`, `FrameException` and its subtypes                                                  |
+| `iso`          | `cardswitch.iso.card`  | `Luhn`, `TestCards`                                                                                                             |
+| `switch`       | `cardswitch.server`    | `SwitchMain`, `SwitchConfig`, `AcquirerListener`, `MessageHandler`, `AcquirerHandler`, `SwitchLogManager`                       |
+| `acquirer-sim` | `cardswitch.acquirer`  | `AcquirerSimMain`                                                                                                               |
+| `issuer-sim`   | `cardswitch.issuer`    | `IssuerSimMain`: a stub that prints "not implemented yet" and exits with 2, until T08                                           |
 
 Added in milestone 2. A type is public only if another package needs it:
 
-| Module         | Package                      | Main types                                                                       | Task       |
-| -------------- | ---------------------------- | -------------------------------------------------------------------------------- | ---------- |
-| `switch`       | `cardswitch.server.journal`  | `Database`, `DatabaseConfig`, `Journal`, `JournalState`, `TransmissionTime`      | T07        |
-| `switch`       | `cardswitch.server.card`     | `PanVault`, `PanKeys`, `ProtectedPan`                                            | T07        |
-| `iso`          | `cardswitch.iso.card`        | `TestCards.deck`                                                                 | T08        |
-| `issuer-sim`   | `cardswitch.issuer`          | `IssuerSimMain`, `IssuerSim`, `IssuerSimConfig`, `IssuerRules`                   | T08        |
-| `switch`       | `cardswitch.server`          | `ConnectionLimits`, `IssuerLink`, `IssuerLinks`, `IssuerHandler`, `InFlight`     | T09a       |
-| `switch`       | `cardswitch.server`          | `AuthorizationHandler`, `SwitchServer` (starts and stops all parts in order)     | T09b       |
-| `switch`       | `cardswitch.server.routing`  | `RouteTable`, `RouteListener`                                                    | T09b       |
-| `acquirer-sim` | `cardswitch.acquirer`        | `AuthorizationClient`                                                            | T10        |
+| Module         | Package                     | Main types                                                                                                                                                          | Task |
+| -------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| `switch`       | `cardswitch.server.journal` | `Database`, `DatabaseConfig`, `DatabaseException`, `Journal`, `JournalState`, `Authorization`, `IdempotencyKey`, `InsertResult`, `ChangeResult`, `TransmissionTime` | T07  |
+| `switch`       | `cardswitch.server.card`    | `PanVault`, `PanKeys`, `ProtectedPan`, `UnreadablePanException`                                                                                                     | T07  |
+| `iso`          | `cardswitch.iso.card`       | `TestCards.deck`                                                                                                                                                    | T08  |
+| `issuer-sim`   | `cardswitch.issuer`         | `IssuerSimMain`, `IssuerSim`, `IssuerSimConfig`, `IssuerRules`                                                                                                      | T08  |
+| `switch`       | `cardswitch.server`         | `ConnectionLimits`, `IssuerLink`, `IssuerLinks`, `IssuerHandler`, `InFlight`                                                                                        | T09a |
+| `switch`       | `cardswitch.server`         | `AuthorizationHandler`, `SwitchServer` (starts and stops all parts in order)                                                                                        | T09b |
+| `switch`       | `cardswitch.server.routing` | `RouteTable`, `RouteListener`                                                                                                                                       | T09b |
+| `acquirer-sim` | `cardswitch.acquirer`       | `AuthorizationClient`                                                                                                                                               | T10  |
 
 The link classes stay in `cardswitch.server` because they use `Connection`, which is package-private.
 
@@ -787,33 +790,33 @@ which hides how they fit together.
 
 Added in milestone 2:
 
-| Limit                                          | Value          | When it is hit                                              | Section |
-| ---------------------------------------------- | -------------- | ----------------------------------------------------------- | ------- |
-| Messages in hand per acquirer connection       | 64             | The reader stops reading until one is done                  | 27      |
-| Wait for one of those 64                       | 1 s, 30 s in all | Look whether the connection closes; after 30 s close it   | 27      |
-| Requests in flight per issuer                  | 256            | `91` at once                                                | 25      |
-| Wait for an issuer's answer                    | 10 s           | No answer to the acquirer until T13                         | 21, 25  |
-| Connect to an issuer                           | 3 s            | Try again after the pause                                   | 24      |
-| Pause between connects                         | 1 s            | Try again                                                   | 24      |
-| Issuer link: silence before an echo            | 30 s           | Send an echo                                                | 24      |
-| Issuer link: outbound queue                    | 320 frames     | `NOT_SENT`, and the link closes                             | 24      |
-| Issuer link: idle, frame, write, faults, drain | As above       | As above                                                    | 24      |
-| Database connections                           | 10, and 1 to listen | Wait 1 s                                               | 23      |
-| Wait for a database connection                 | 1 s            | Send nothing                                                | 23      |
-| Statement; lock wait                           | 2 s; 1 s       | Rolled back; send nothing                                   | 23      |
-| Database socket read; connect                  | 5 s; 3 s       | Connection closed; send nothing                             | 23      |
-| Migration socket read                          | 60 s           | Exit code 2                                                 | 23      |
-| Age of a database connection                   | 30 min         | Replaced                                                    | 23      |
-| Age of the route table                         | 30 s           | Read again                                                  | 26      |
-| Route listener's wait for a notification       | 1 s            | Look whether to stop, then wait again                       | 26      |
-| Stopping links, route listener and pool        | 2 s in all     | Log `event=bug` and go on                                   | 27      |
-| `issuer-sim`: connections; waiting answers     | 8; 1,024 each  | Close the connection                                        | 29      |
-| `authorize`: wait for an answer                | 20 s           | Exit code 1                                                 | 29      |
+| Limit                                          | Value               | When it is hit                                          | Section |
+| ---------------------------------------------- | ------------------- | ------------------------------------------------------- | ------- |
+| Messages in hand per acquirer connection       | 64                  | The reader stops reading until one is done              | 27      |
+| Wait for one of those 64                       | 1 s, 30 s in all    | Look whether the connection closes; after 30 s close it | 27      |
+| Requests in flight per issuer                  | 256                 | `91` at once                                            | 25      |
+| Wait for an issuer's answer                    | 10 s                | No answer to the acquirer until T13                     | 21, 25  |
+| Connect to an issuer                           | 3 s                 | Try again after the pause                               | 24      |
+| Pause between connects                         | 1 s                 | Try again                                               | 24      |
+| Issuer link: silence before an echo            | 30 s                | Send an echo                                            | 24      |
+| Issuer link: outbound queue                    | 320 frames          | `NOT_SENT`, and the link closes                         | 24      |
+| Issuer link: idle, frame, write, faults, drain | As above            | As above                                                | 24      |
+| Database connections                           | 10, and 1 to listen | Wait 1 s                                                | 23      |
+| Wait for a database connection                 | 1 s                 | Send nothing                                            | 23      |
+| Statement; lock wait                           | 2 s; 1 s            | Rolled back; send nothing                               | 23      |
+| Database socket read; connect                  | 5 s; 3 s            | Connection closed; send nothing                         | 23      |
+| Migration socket read                          | 60 s                | Exit code 2                                             | 23      |
+| Age of a database connection                   | 30 min              | Replaced                                                | 23      |
+| Age of the route table                         | 30 s                | Read again                                              | 26      |
+| Route listener's wait for a notification       | 1 s                 | Look whether to stop, then wait again                   | 26      |
+| Stopping links, route listener and pool        | 2 s in all          | Log `event=bug` and go on                               | 27      |
+| `issuer-sim`: connections; waiting answers     | 8; 1,024 each       | Close the connection                                    | 29      |
+| `authorize`: wait for an answer                | 20 s                | Exit code 1                                             | 29      |
 
 They fit together like this: an acquirer's client waits 20 s, longer than the 16 s a handler can normally take,
 which is longer than the 10 s an issuer gets.
 
-The values are fields of `FrameLimits` and `SwitchConfig`, with these defaults, so tests can use small
+The values are fields of `FrameLimits`, `SwitchConfig` and `DatabaseConfig`, with these defaults, so tests can use small
 ones. The last three waits of the shutdown and the echo client's three are constants or option limits.
 `SwitchConfig` refuses a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
 count of 0. In milestone 1 only the address and port can be set on the switch's command line.
@@ -842,11 +845,11 @@ message, which no constraint can check.
 
 **Behaviour.** Migrations are in `switch/src/main/resources/db/migration`:
 
-| File                                | Holds                                               | Task |
-| ----------------------------------- | --------------------------------------------------- | ---- |
-| `V1__create_issuers_and_routes.sql` | `issuer`, `route`                                   | T07  |
-| `V2__create_journal.sql`            | `journal`, `journal_event`, the sequence, the index | T07  |
-| `V3__notify_route_changes.sql`      | The trigger that sends `NOTIFY`                     | T09b |
+| File                                | Holds                                    | Task |
+| ----------------------------------- | ---------------------------------------- | ---- |
+| `V1__create_issuers_and_routes.sql` | `issuer`, `route`                        | T07  |
+| `V2__create_journal.sql`            | `journal`, `journal_event`, the sequence | T07  |
+| `V3__notify_route_changes.sql`      | The trigger that sends `NOTIFY`          | T09b |
 
 `issuer`: `id` (text key, 1 to 20 of `A-Z`, `0-9` and `_`), `host`, `port`.
 
@@ -855,26 +858,28 @@ exclusion constraint on the range makes two overlapping routes impossible, so a 
 
 `journal`:
 
-| Column                                         | Type          | Notes                                                                 |
-| ---------------------------------------------- | ------------- | --------------------------------------------------------------------- |
-| `id`                                           | `bigint`      | Identity. Ids are made in the database, so `uuidv7()` has no use here |
-| `acquirer_id`                                  | `text`        | Field 32, filled with zeros on the left to 11 digits                  |
-| `stan`                                         | `text`        | Field 11 of the acquirer's message                                    |
-| `transmitted_at`                               | `timestamptz` | Field 7 with its year (section 28)                                    |
-| `state`                                        | `text`        | One of the states of section 21, by `CHECK`                           |
-| `pan_masked`                                   | `text`        | First 6, stars, last 4. A `CHECK` refuses anything without the stars  |
-| `pan_ciphertext`, `pan_hash`                   | `bytea`       | Section 22                                                            |
-| `pan_key_version`                              | `smallint`    | Which key pair made those two                                         |
-| `processing_code`, `amount`, `currency`        | text, bigint  | Fields 3, 4 and 49. The amount is in minor units                      |
-| `local_time`, `local_date`                     | `text`        | Fields 12 and 13 as sent: the terminal's zone is not known            |
-| `rrn`, `terminal_id`, `merchant_id`            | `text`        | Fields 37, 41 and 42, padding included                                |
-| `issuer_id`                                    | `text`        | Null if the card has no route or fails the Luhn check                 |
-| `issuer_stan`, `issuer_transmitted_at`         | text, instant | Fields 11 and 7 of the switch's own `0100`; null if never forwarded   |
-| `response_code`, `auth_code`                   | `text`        | Fields 39 and 38 of the answer                                        |
-| `received_at`, `updated_at`                    | `timestamptz` | From the injected `Clock`                                             |
+| Column                                  | Type          | Notes                                                                 |
+| --------------------------------------- | ------------- | --------------------------------------------------------------------- |
+| `id`                                    | `bigint`      | Identity. Ids are made in the database, so `uuidv7()` has no use here |
+| `acquirer_id`                           | `text`        | Field 32, filled with zeros on the left to 11 digits                  |
+| `stan`                                  | `text`        | Field 11 of the acquirer's message                                    |
+| `transmitted_at`                        | `timestamptz` | Field 7 with its year (section 28)                                    |
+| `state`                                 | `text`        | One of the states of section 21, by `CHECK`                           |
+| `pan_masked`                            | `text`        | First 6, stars, last 4. A `CHECK` refuses anything without the stars  |
+| `pan_ciphertext`, `pan_hash`            | `bytea`       | Section 22                                                            |
+| `pan_key_version`                       | `smallint`    | Which key pair made those two                                         |
+| `processing_code`, `amount`, `currency` | text, bigint  | Fields 3, 4 and 49. The amount is in minor units                      |
+| `local_time`, `local_date`              | `text`        | Fields 12 and 13 as sent: the terminal's zone is not known            |
+| `rrn`, `terminal_id`, `merchant_id`     | `text`        | Fields 37, 41 and 42, padding included                                |
+| `issuer_id`                             | `text`        | Foreign key. Null if the card has no route or fails the Luhn check    |
+| `issuer_stan`, `issuer_transmitted_at`  | text, instant | Fields 11 and 7 of the switch's own `0100`; null if never forwarded   |
+| `response_code`, `auth_code`            | `text`        | Fields 39 and 38 of the answer                                        |
+| `received_at`, `updated_at`             | `timestamptz` | From the injected `Clock`                                             |
 
 `journal_event`: `id`, `journal_id` (foreign key), `at`, `event`, `from_state`, `to_state`, `detail`. The two
-states are null for an event that changed nothing.
+states are null for an event that changed nothing. They have no `CHECK` of their own: they are copied from
+`journal.state`, which has one, and a new state then means replacing one constraint and not three. The journal writes `received` for a new row, `state_changed` and
+`lost_race`; callers add others, such as `issuer_timeout`. `detail` has at most 200 characters.
 
 - **Idempotency key:** the unique index `journal_idempotency_key` on `(acquirer_id, stan, transmitted_at)`.
   `transmitted_at` holds both the transmission date and time and the inferred year of `CLAUDE.md` rule 3.
@@ -883,9 +888,13 @@ states are null for an event that changed nothing.
   the field as the acquirer sent it.
 - **The switch's own STANs** come from the sequence `issuer_stan_seq`, 1 to 999999 and round again, shared by
   all issuers. It survives a restart. A second unique index covers `(issuer_id, issuer_stan,
-  issuer_transmitted_at)`.
+issuer_transmitted_at)`.
 - `CHECK`s tie the state to the columns: `FORWARDED`, `APPROVED` and `DECLINED` need the three issuer columns;
-  `APPROVED` needs `00` and an authorization code; `DECLINED` and `REFUSED` need another code.
+  `APPROVED` needs `00` and an authorization code; `DECLINED` and `REFUSED` need another code. A `CHECK` passes when
+  its result is null, so these name null themselves.
+- More `CHECK`s hold each column to the length or digits of its field, and the two card columns to the lengths of
+  section 22. Every constraint has a name, so that an error says which rule was broken.
+- An issuer that has journal rows can't be deleted, because of the foreign key.
 
 **Room for later.** Milestone 3 adds states by replacing one `CHECK`. An `0420` can be built from a row alone:
 the card number is stored encrypted, and field 90 takes its STAN and field 7 from the two issuer columns.
@@ -900,8 +909,9 @@ Where an acquirer's `0400` is stored, and the index for finding unfinished rows 
 - **A database error text quotes the row.** The switch logs the SQLState and exception class, never the text,
   and `logServerErrorDetail` is off.
 
-**Tests.** `MigrationTest` (T07): from an empty database; every `CHECK`, the unique indexes and the exclusion
-constraint refuse a bad row. `CardDataLeakTest` (T10) reads every column of every table.
+**Tests.** `MigrationTest` (T07): from an empty database; every constraint refuses a bad row, and the same row goes
+in once that constraint is dropped. The test reads the constraints from the database, so a new one without a case
+fails it. `CardDataLeakTest` (T10) reads every column of every table.
 
 **Open questions.** Deleting or partitioning old rows: not planned.
 
@@ -918,23 +928,23 @@ each step, which takes more round trips and can fail between the statement and t
 
 **Behaviour.**
 
-| State       | Means                                                                          | Final |
-| ----------- | ------------------------------------------------------------------------------ | ----- |
-| `REFUSED`   | The switch answered by itself. The issuer never got the request                | Yes   |
-| `FORWARDED` | The request may have reached the issuer. Committed **before** the send         | No    |
-| `APPROVED`  | The issuer answered `00`                                                       | Yes*  |
-| `DECLINED`  | The issuer answered another code                                               | Yes   |
+| State       | Means                                                                  | Final |
+| ----------- | ---------------------------------------------------------------------- | ----- |
+| `REFUSED`   | The switch answered by itself. The issuer never got the request        | Yes   |
+| `FORWARDED` | The request may have reached the issuer. Committed **before** the send | No    |
+| `APPROVED`  | The issuer answered `00`                                               | Yes\* |
+| `DECLINED`  | The issuer answered another code                                       | Yes   |
 
 \* Until milestone 3, which can reverse it.
 
-| From        | To          | When                                                             | Sent after the commit                 |
-| ----------- | ----------- | ---------------------------------------------------------------- | ------------------------------------- |
-| (new row)   | `REFUSED`   | Luhn check fails                                                 | `0110` with `14`                      |
-| (new row)   | `REFUSED`   | No route, link down, or no free place in flight                  | `0110` with `91`                      |
-| (new row)   | `FORWARDED` | Route found, link up, place in flight taken                      | `0100` to the issuer                  |
-| `FORWARDED` | `REFUSED`   | The link **certainly** did not take the message (section 24)     | `0110` with `91`                      |
-| `FORWARDED` | `APPROVED`  | A matching `0110` with `00`                                      | `0110` with `00` and field 38         |
-| `FORWARDED` | `DECLINED`  | A matching `0110` with another code                              | `0110` with that code                 |
+| From        | To          | When                                                         | Sent after the commit         |
+| ----------- | ----------- | ------------------------------------------------------------ | ----------------------------- |
+| (new row)   | `REFUSED`   | Luhn check fails                                             | `0110` with `14`              |
+| (new row)   | `REFUSED`   | No route, link down, or no free place in flight              | `0110` with `91`              |
+| (new row)   | `FORWARDED` | Route found, link up, place in flight taken                  | `0100` to the issuer          |
+| `FORWARDED` | `REFUSED`   | The link **certainly** did not take the message (section 24) | `0110` with `91`              |
+| `FORWARDED` | `APPROVED`  | A matching `0110` with `00`                                  | `0110` with `00` and field 38 |
+| `FORWARDED` | `DECLINED`  | A matching `0110` with another code                          | `0110` with that code         |
 
 No other change is allowed. The `UPDATE` names the state it expects, and writes the event row in the same
 statement:
@@ -949,14 +959,20 @@ SELECT id, ?, ?, from_state, to_state FROM changed
 ```
 
 The count it returns is 1 or 0. The first insert has the same shape, with `ON CONFLICT DO NOTHING` on the
-idempotency key; no row back means a duplicate.
+idempotency key; no row back means a duplicate. PostgreSQL 18 checks the foreign key of the event at the end of the
+statement, so it accepts a row that the same statement added (tried in T07). A duplicate uses up a trace number,
+which is harmless.
 
-| Result of a step                     | What the switch does                                                                       |
-| ------------------------------------ | ------------------------------------------------------------------------------------------ |
-| Committed, one row                   | Sends the message of the table above                                                       |
-| Insert found a duplicate             | Sends nothing, `event=duplicate_request`. Never forwarded. T14 answers it from the journal |
-| Update changed no row                | Sends nothing, `event=lost_race`, and adds an event row                                    |
-| Any exception, a timeout included    | Sends nothing, `event=journal_failed`. The commit failed or its outcome is unknown         |
+`Journal` returns sealed types: `Inserted`, `Duplicate` or `Failed`; `Changed`, `LostRace` or `Failed`. Only
+`Inserted` and `Changed` allow a message to go out. Asking for a change that is not in the table throws: that is a
+bug of ours, not a race.
+
+| Result of a step                  | What the switch does                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------ |
+| Committed, one row                | Sends the message of the table above                                                       |
+| Insert found a duplicate          | Sends nothing, `event=duplicate_request`. Never forwarded. T14 answers it from the journal |
+| Update changed no row             | Sends nothing, `event=lost_race`, and adds an event row                                    |
+| Any exception, a timeout included | Sends nothing, `event=journal_failed`. The commit failed or its outcome is unknown         |
 
 A failure to get a database connection is certain, not unknown, but the switch still sends nothing. If it
 answered `96`, a copy sent a moment earlier could still be journaled and approved, and the acquirer would have
@@ -974,11 +990,18 @@ state, the `68` and the `0420`. A late `0110` matches nothing and is dropped.
   switch died in between. The mistake is on the safe side: T15 will reverse something that never happened.
 - **The issuer approved and the update failed.** The row stays `FORWARDED` and nobody is told. Until T15 such a
   row needs a person. The state makes it easy to find.
-- **`synchronous_commit` turned off** would let a crash lose a commit that a message already reflects. It stays
-  at its default, `on`, and `Database` checks it at the start.
+- **The issuer approved and only the confirmation of the update was lost** (an interrupt, a broken connection, 5 s
+  of silence). The server may commit after the switch has given up, so the row can say `APPROVED` or `DECLINED`
+  although nobody was told. Looking for `FORWARDED` rows does not find it. The log has `event=journal_failed` with
+  the row's id; T14 answers a copy of the request from the journal, and T15 must allow for such rows.
+- **`synchronous_commit` turned off** would let a crash lose a commit that a message already reflects, and a copy
+  would then be forwarded again. Each session of the pool asks for `on` itself, which wins over the settings of the
+  server, the database and the user. Rejected: a check at the start, because the setting can change afterwards.
 
 **Tests.** `JournalTest` (T07): every allowed change; every other pair of states changes no row; two threads
-race for one change and one wins; two threads insert one key and one row exists. `AuthorizationHandlerTest`
+race for one change and one wins; two threads insert one key and one row exists. Both races are forced: a third
+session holds the lock until both threads wait for it. An interrupted change gives `Failed` although the server
+commits it later. `AuthorizationHandlerTest`
 (T09b): each row of the three tables above, and "nothing is sent" for each failure.
 
 **Open questions.** Whether `68` or `94` **from an issuer** counts as a usable answer: T12. Until then any valid
@@ -996,19 +1019,21 @@ jobs.
 
 **Behaviour.**
 
-| Variable             | Holds                                                              |
-| -------------------- | ------------------------------------------------------------------ |
-| `PAN_ENCRYPTION_KEY` | 32 random bytes in Base64                                          |
-| `PAN_HMAC_KEY`       | 32 random bytes in Base64, not equal to the first                  |
-| `PAN_KEY_VERSION`    | 1 to 32767; names this **pair** of keys                            |
+| Variable             | Holds                                             |
+| -------------------- | ------------------------------------------------- |
+| `PAN_ENCRYPTION_KEY` | 32 random bytes in Base64                         |
+| `PAN_HMAC_KEY`       | 32 random bytes in Base64, not equal to the first |
+| `PAN_KEY_VERSION`    | 1 to 32767; names this **pair** of keys           |
 
 - `PanVault` does all of it: `protect(pan, context)` gives the masked form, ciphertext, hash and version, and
   `reveal` gives the `Pan` back.
 - **Layout of `pan_ciphertext`:** 12-byte nonce, then the encrypted digits, then the 16-byte tag.
 - **Nonce:** 12 bytes from `SecureRandom` for each encryption. NIST SP 800-38D (section 8.3) allows 2^32
   encryptions with one key that way, far more than this project makes.
-- **Bound to its row.** The additional authenticated data is the key version and the row's idempotency key. A
-  ciphertext moved to another row does not decrypt.
+- **Bound to its row.** The additional authenticated data is the text
+  `<key version>|<acquirer ID, 11 digits>|<STAN>|<transmission time, as 2026-12-24T09:59:58Z>`. A ciphertext moved
+  to another row does not decrypt: `reveal` throws `UnreadablePanException`. Changing this text makes every stored
+  number unreadable.
 - A missing, malformed or wrong-sized key stops the start with exit code 2. The message names the variable and
   never its value.
 - `Cipher` and `Mac` objects are made for each call. They can't be shared between threads, and a cache for each
@@ -1040,46 +1065,59 @@ command, one more step to forget while there is one switch.
 
 New libraries, all in `switch` only, and why plain Java is not enough:
 
-| Library                                          | Reason                                                                          |
-| ------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `org.postgresql:postgresql`                      | The JDBC driver                                                                 |
-| `com.zaxxer:HikariCP`                            | Replaces broken and old connections; easy to get wrong by hand                  |
-| `flyway-core`, `flyway-database-postgresql`      | Ordered migrations with checksums and a lock                                    |
-| `org.slf4j:slf4j-jdk14` (at run time)            | HikariCP logs through SLF4J. This sends it to the log of section 9              |
-| `testcontainers-postgresql` (tests)              | A real PostgreSQL 18 for each test run                                          |
+| Library                                     | Reason                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| `org.postgresql:postgresql`                 | The JDBC driver                                                    |
+| `com.zaxxer:HikariCP`                       | Replaces broken and old connections; easy to get wrong by hand     |
+| `flyway-core`, `flyway-database-postgresql` | Ordered migrations with checksums and a lock                       |
+| `org.slf4j:slf4j-jdk14` (at run time)       | HikariCP logs through SLF4J. This sends it to the log of section 9 |
+| `testcontainers-postgresql` (tests)         | A real PostgreSQL 18 for each test run                             |
 
 **Behaviour.**
 
-| Limit                                       | Value  | When it is hit                                                     |
-| ------------------------------------------- | ------ | ------------------------------------------------------------------ |
-| Pool size (also the minimum)                | 10     | Wait for a connection                                              |
-| Wait for a connection (`connectionTimeout`) | 1 s    | `journal_failed`, nothing sent                                     |
-| Statement (`statement_timeout`, server)     | 2 s    | The server cancels and rolls back; `journal_failed`, nothing sent  |
-| Lock wait (`lock_timeout`, server)          | 1 s    | As above                                                           |
-| Socket read (`socketTimeout`, driver)       | 5 s    | The driver closes the connection. The outcome is unknown           |
-| Connect (`connectTimeout`, driver)          | 3 s    | The pool tries again                                               |
-| Age of a connection (`maxLifetime`)         | 30 min | Replaced when idle                                                 |
+| Limit                                       | Value  | When it is hit                                                    |
+| ------------------------------------------- | ------ | ----------------------------------------------------------------- |
+| Pool size (also the minimum)                | 10     | Wait for a connection                                             |
+| Wait for a connection (`connectionTimeout`) | 1 s    | `journal_failed`, nothing sent                                    |
+| Statement (`statement_timeout`, server)     | 2 s    | The server cancels and rolls back; `journal_failed`, nothing sent |
+| Lock wait (`lock_timeout`, server)          | 1 s    | As above                                                          |
+| Socket read (`socketTimeout`, driver)       | 5 s    | The driver closes the connection. The outcome is unknown          |
+| Connect (`connectTimeout`, driver)          | 3 s    | The pool tries again                                              |
+| Age of a connection (`maxLifetime`)         | 30 min | Replaced when idle                                                |
 
-- The two server limits are sent as connection options with `TimeZone=UTC`. `socketTimeout` is longer than
-  `statement_timeout`, so that a slow statement normally ends with a certain answer.
+- The two server limits and `synchronous_commit=on` are sent as connection options. `socketTimeout` is longer than `statement_timeout`, so
+  that a slow statement normally ends with a certain answer.
+- The driver prefers a setting in the URL to one given as a property. `Database` therefore lets the driver's data
+  source read the URL first and sets the limits after that, so ours win.
+- Each new connection runs `SET TIME ZONE 'UTC'`. As an option it would lose: the driver also sends the zone of the
+  JVM, and that wins. The connection of the migrations has the JVM's zone, which the start scripts set to UTC.
+- HikariCP also limits the whole login of a new connection to the wait for a connection, in whole seconds and at
+  least one. So 1 s, not 3 s, is what a slow login gets once the pool is up.
+- The check of an idle connection may take half of the wait for a connection.
 - `Statement.setQueryTimeout` is not used. It cancels from the client over a second connection, which is
   what fails when the network is the problem.
-- Migrations use a connection of their own without the 2 s limit, but with a socket timeout of 60 s.
+- Migrations use a connection of their own without the 2 s limit. The driver and the server both
+  give up after 60 s. Flyway holds
+  a lock meanwhile, so two switches that start together don't migrate twice.
 - `DB_URL`, `DB_USER` and `DB_PASSWORD` come from the environment. If one is missing, the database can't be
-  reached or a migration fails, the start ends with exit code 2.
+  reached or a migration fails, the start ends with exit code 2. `Database.open` throws `DatabaseException`, whose
+  message holds the SQLState but no setting; its cause may hold one.
 - Every statement runs with `autoCommit` on: one statement is one transaction (section 21).
 
 **Failure modes.**
 
 - **The database goes away while the switch runs.** Echoes are still answered. No `0100` gets an answer, and
   the log says why. The pool recovers by itself.
+- **A connection hangs while the pool closes.** HikariCP's own limits then add up to about 30 s, more than the 2 s
+  of section 27. T09b must put its own limit on the close.
 - **The pool is the bottleneck.** Handlers then fail after 1 s instead of queueing without end. Milestone 5
   measures it.
 - **An interrupted virtual thread closes its socket** (the `Socket` documentation says so). A handler
   interrupted inside a statement loses that connection, and the outcome is unknown: nothing is sent.
 
 **Tests.** `DatabaseTest` (T07): the session has the two server limits, UTC and `synchronous_commit` on; a slow
-statement is cancelled; an empty pool fails after its wait. `SwitchMainTest` (T09b): exit code 2 for each bad
+statement is cancelled; an empty pool fails after its wait; limits in the URL and another zone of the JVM change
+nothing, nor does `synchronous_commit` off in the database; a blocked migration is given up by the server too. `SwitchMainTest` (T09b): exit code 2 for each bad
 setting.
 
 **Open questions.** Pool size after measuring: T28.
@@ -1152,13 +1190,13 @@ old request could meet a new one with the same STAN.
 4. The handler waits for the answer until its deadline, 10 s after the send. In a `finally` it removes its
    entry, if it is still there, and gives the place back.
 
-| Answer                                                               | Action                                                            | Fault count |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------- | ----------- |
-| Valid, its STAN is in the map, every echoed field equal              | Hand it over                                                      | Reset       |
-| Valid, its STAN is not in the map                                    | Drop, `event=unmatched_response`. Normal for a late answer        | No change   |
-| Valid, its STAN is in the map, but an echoed field differs           | Drop, `event=mismatched_response` with the field numbers. The request keeps waiting | Add 1 |
-| A `30` or `12` that lacks echoed fields                              | Compared on those it has; fields 7 and 11 must be there           | As above    |
-| Invalid or unreadable                                                | Drop, as in section 14                                            | Add 1       |
+| Answer                                                     | Action                                                                              | Fault count |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------- |
+| Valid, its STAN is in the map, every echoed field equal    | Hand it over                                                                        | Reset       |
+| Valid, its STAN is not in the map                          | Drop, `event=unmatched_response`. Normal for a late answer                          | No change   |
+| Valid, its STAN is in the map, but an echoed field differs | Drop, `event=mismatched_response` with the field numbers. The request keeps waiting | Add 1       |
+| A `30` or `12` that lacks echoed fields                    | Compared on those it has; fields 7 and 11 must be there                             | As above    |
+| Invalid or unreadable                                      | Drop, as in section 14                                                              | Add 1       |
 
 - **The cap needs no eviction rule.** Every entry belongs to a handler that is waiting with a deadline, and that
   handler removes it.
@@ -1234,17 +1272,17 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
 
 **Behaviour.** The order for an `0100`. The first check that fails decides:
 
-| Step | On the thread | What                                                                    | If it fails                                           |
-| ---- | ------------- | ----------------------------------------------------------------------- | ----------------------------------------------------- |
-| 1    | Reader        | Section 14: structure, type, format, presence                           | As section 14 says                                    |
-| 2    | Reader        | Field 7 has a year (section 28); the card number is not in fields 37, 42 | `30`, not journaled                                   |
-| 3    | Reader        | Take one of the connection's 64 permits                                 | Wait                                                  |
-| 4    | Handler       | Luhn, route, link up, place in flight                                   | Insert `REFUSED`, then answer `14` or `91`            |
-| 5    | Handler       | Insert `FORWARDED`                                                      | Give the place back, send nothing                     |
-| 6    | Handler       | Entry in the map, send to the issuer                                    | `NOT_SENT`: change to `REFUSED`, then answer `91`     |
-| 7    | Handler       | Wait for the answer                                                     | Send nothing until T13                                |
-| 8    | Handler       | Change to `APPROVED` or `DECLINED`                                      | Send nothing                                          |
-| 9    | Handler       | Queue the answer                                                        | Connection gone: `event=answer_dropped`. The row is right |
+| Step | On the thread | What                                                                     | If it fails                                               |
+| ---- | ------------- | ------------------------------------------------------------------------ | --------------------------------------------------------- |
+| 1    | Reader        | Section 14: structure, type, format, presence                            | As section 14 says                                        |
+| 2    | Reader        | Field 7 has a year (section 28); the card number is not in fields 37, 42 | `30`, not journaled                                       |
+| 3    | Reader        | Take one of the connection's 64 permits                                  | Wait                                                      |
+| 4    | Handler       | Luhn, route, link up, place in flight                                    | Insert `REFUSED`, then answer `14` or `91`                |
+| 5    | Handler       | Insert `FORWARDED`                                                       | Give the place back, send nothing                         |
+| 6    | Handler       | Entry in the map, send to the issuer                                     | `NOT_SENT`: change to `REFUSED`, then answer `91`         |
+| 7    | Handler       | Wait for the answer                                                      | Send nothing until T13                                    |
+| 8    | Handler       | Change to `APPROVED` or `DECLINED`                                       | Send nothing                                              |
+| 9    | Handler       | Queue the answer                                                         | Connection gone: `event=answer_dropped`. The row is right |
 
 - **`MessageHandler`** still returns an `Outcome` at once. A new form of it, `Outcome.later(work, effect)`,
   carries the work of steps 4 to 9. `Connection` runs the work and queues its answer. The fault count changes on
@@ -1264,7 +1302,8 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
   permit for up to 5 s, if it had messages in hand.
 - **Shutdown.** In this order:
   1. The listener closes; every connection stops reading and has 5 s to finish what is in hand.
-  2. Handlers still waiting are interrupted and send nothing. Their rows stay `FORWARDED`.
+  2. Handlers still waiting are interrupted and send nothing. Their rows stay `FORWARDED`, or have the
+     new state if the interrupt came during the update (section 21).
   3. The issuer links close, then the route listener, then the pool. 2 s for the three together.
 
   Waiting the full 10 s for issuers was rejected: Windows ends the program after about 5 s when its window is
@@ -1294,15 +1333,15 @@ leaving the year out, which makes a request collide with one from the year befor
 
 **Behaviour.** `TransmissionTime.resolve(field7, now)` tries the year of `now` in UTC, the one before and the one
 after. It drops those in which the date doesn't exist and returns the instant closest to `now`; if two are
-equally close, the earlier.
+equally close, the earlier. A text that is no date at all has no result either.
 
-| Clock (UTC)           | Field 7      | Result                                   |
-| --------------------- | ------------ | ---------------------------------------- |
-| 2027-01-01 00:00:03   | `1231235959` | 2026-12-31 23:59:59                      |
-| 2026-12-31 23:59:58   | `0101000001` | 2027-01-01 00:00:01 (sender's clock fast) |
-| 2026-12-24 10:00:00   | `1224095958` | 2026-12-24 09:59:58                      |
-| 2028-03-01 00:00:00   | `0229120000` | 2028-02-29 12:00:00                      |
-| 2026-03-01 00:00:00   | `0229120000` | None: no leap year near. Answered `30`   |
+| Clock (UTC)         | Field 7      | Result                                    |
+| ------------------- | ------------ | ----------------------------------------- |
+| 2027-01-01 00:00:03 | `1231235959` | 2026-12-31 23:59:59                       |
+| 2026-12-31 23:59:58 | `0101000001` | 2027-01-01 00:00:01 (sender's clock fast) |
+| 2026-12-24 10:00:00 | `1224095958` | 2026-12-24 09:59:58                       |
+| 2028-03-01 00:00:00 | `0229120000` | 2028-02-29 12:00:00                       |
+| 2026-03-01 00:00:00 | `0229120000` | None: no leap year near. Answered `30`    |
 
 **Failure modes.** The result changes only when the clock passes the point half a year from field 7. A copy that
 comes six months late, or a sender whose clock is six months wrong, could get another year. Neither is a real
@@ -1327,7 +1366,7 @@ not know, which could not show the code `14`.
 - `TestCards.deck(bin, count, seed)` in `iso` gives `count` different 16-digit cards, always the same for the same
   arguments (`java.util.Random`, whose algorithm is part of its documentation).
 - `issuer-sim --port 9001 --bin 99000101 [--bind 127.0.0.1] [--cards 100] [--seed 1] [--balance 1000000]
-  [--limit 50000] [--decline-percent 0] [--latency-ms 20] [--slow-percent 0] [--slow-ms 15000]`. Amounts are in
+[--limit 50000] [--decline-percent 0] [--latency-ms 20] [--slow-percent 0] [--slow-ms 15000]`. Amounts are in
   minor units. Exit code 2 for wrong arguments or a port that is taken.
 - **Rules for an `0100`, first match:** card not in the set, `14`; amount above the limit for one purchase, `61`;
   above the balance, `51`; picked by `--decline-percent`, `05`; else `00` with an authorization code, and the
@@ -1339,7 +1378,7 @@ not know, which could not show the code `14`.
   come. No thread sleeps for a slow answer. At most 8 connections and 1,024 waiting answers each; above that
   the connection closes. A write can block that connection's sender only.
 - `acquirer-sim authorize --bin 99000101 [--host 127.0.0.1] [--port 8583] [--cards 100] [--seed 1] [--count 1]
-  [--amount 1000] [--timeout-ms 20000]` sends one at a time and prints a line for each, with the card masked.
+[--amount 1000] [--timeout-ms 20000]` sends one at a time and prints a line for each, with the card masked.
   20 s, because the switch can take 16 s. Exit code 0 if every request got a matching answer, whatever its
   code; 1 and 2 as in section 16.
 - `compose.yaml` starts only PostgreSQL 18, on host port 5433. `demo/routes.sql` sets up two issuers: `99000100` to

@@ -1,0 +1,293 @@
+package cardswitch.server.journal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.ServerErrorMessage;
+
+/** The schema of docs/design.md section 20: from nothing, and what each constraint refuses. */
+class MigrationTest {
+
+  private static TestDatabase database;
+
+  @BeforeAll
+  static void migrateAnEmptyDatabase() throws Exception {
+    database = TestDatabase.create();
+    assertThat(tables()).as("tables before").isEmpty();
+    Database.open(database.config().build()).close();
+  }
+
+  @Test
+  void emptyDatabase_getsEveryTable_andASecondStartChangesNothing() throws Exception {
+    assertThat(tables())
+        .containsExactlyInAnyOrder(
+            "flyway_schema_history", "issuer", "route", "journal", "journal_event");
+    List<Map<String, String>> history =
+        database.rows("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
+    assertThat(history).extracting(row -> row.get("version")).containsExactly("1", "2");
+
+    Database.open(database.config().build()).close();
+
+    assertThat(database.rows("SELECT * FROM flyway_schema_history ORDER BY installed_rank"))
+        .isEqualTo(history);
+  }
+
+  /**
+   * One row that breaks one constraint.
+   *
+   * @param existing the row that is there already, or null
+   * @param row the row that must be refused
+   */
+  private record Case(
+      String constraint, String table, Map<String, String> existing, Map<String, String> row) {
+
+    @Override
+    public String toString() {
+      return constraint + " " + row;
+    }
+  }
+
+  /** Good rows, as SQL expressions. The parents exist: issuer BANK_A, and journal 1000. */
+  private static final Map<String, Map<String, String>> GOOD =
+      Map.of(
+          "issuer",
+          Map.of("id", "'BANK_B'", "host", "'127.0.0.1'", "port", "9001"),
+          "route",
+          Map.of("bin_low", "99000000", "bin_high", "99000099", "issuer_id", "'BANK_A'"),
+          "journal",
+          journalRow(),
+          "journal_event",
+          Map.of("journal_id", "1000", "at", "now()", "event", "'received'"));
+
+  private static Map<String, String> journalRow() {
+    Map<String, String> row = new LinkedHashMap<>();
+    row.put("acquirer_id", "'00000123456'");
+    row.put("stan", "'000002'");
+    row.put("transmitted_at", "'2026-12-24 09:59:58Z'");
+    row.put("state", "'FORWARDED'");
+    row.put("pan_masked", "'999999' || repeat('*', 6) || '1234'");
+    row.put("pan_ciphertext", "decode(repeat('00', 44), 'hex')");
+    row.put("pan_hash", "decode(repeat('00', 32), 'hex')");
+    row.put("pan_key_version", "1");
+    row.put("processing_code", "'000000'");
+    row.put("amount", "12345");
+    row.put("currency", "'840'");
+    row.put("local_time", "'150817'");
+    row.put("local_date", "'1223'");
+    row.put("rrn", "'REF000000001'");
+    row.put("terminal_id", "'TERM0001'");
+    row.put("merchant_id", "'SAMPLE MERCHANT'");
+    row.put("issuer_id", "'BANK_A'");
+    row.put("issuer_stan", "'000002'");
+    row.put("issuer_transmitted_at", "'2026-12-24 09:59:59Z'");
+    row.put("received_at", "now()");
+    row.put("updated_at", "now()");
+    return row;
+  }
+
+  static Stream<Case> cases() {
+    Stream<Case> refusals =
+        Stream.of(
+            new Case("issuer_pkey", "issuer", Map.of(), Map.of()),
+            bad("issuer_id_format", "issuer", "id", "''"),
+            bad("issuer_id_format", "issuer", "id", "'bank'"),
+            bad("issuer_id_format", "issuer", "id", "repeat('A', 21)"),
+            bad("issuer_host_present", "issuer", "host", "''"),
+            bad("issuer_port_range", "issuer", "port", "0"),
+            bad("issuer_port_range", "issuer", "port", "65536"),
+            new Case(
+                "route_pkey",
+                "route",
+                Map.of("id", "5"),
+                Map.of("id", "5", "bin_low", "99100000", "bin_high", "99100099")),
+            bad("route_issuer_fkey", "route", "issuer_id", "'NOBODY'"),
+            bad("route_bins", "route", "bin_low", "9999999"),
+            bad("route_bins", "route", "bin_high", "100000000"),
+            // Both ends of a route are included, so sharing one number is an overlap.
+            new Case(
+                "route_no_overlap",
+                "route",
+                Map.of(),
+                Map.of("bin_low", "99000099", "bin_high", "99000199")),
+            new Case("journal_pkey", "journal", null, Map.of("id", "1000")),
+            new Case(
+                "journal_idempotency_key", "journal", Map.of(), Map.of("issuer_stan", "'000003'")),
+            new Case("journal_issuer_key", "journal", Map.of(), Map.of("stan", "'000003'")),
+            bad("journal_issuer_fkey", "journal", "issuer_id", "'NOBODY'"),
+            bad("journal_state_known", "journal", "state", "'RECEIVED'"),
+            bad("journal_forwarded_has_issuer", "journal", "issuer_id", "NULL"),
+            bad("journal_forwarded_has_issuer", "journal", "issuer_stan", "NULL"),
+            bad("journal_forwarded_has_issuer", "journal", "issuer_transmitted_at", "NULL"),
+            answered("journal_forwarded_has_issuer", "APPROVED", "'00'", "'A1B2C3'", "NULL"),
+            answered("journal_forwarded_has_issuer", "DECLINED", "'05'", "NULL", "NULL"),
+            answered("journal_approved_has_code", "APPROVED", "'05'", "'A1B2C3'", "'000002'"),
+            answered("journal_approved_has_code", "APPROVED", "NULL", "'A1B2C3'", "'000002'"),
+            answered("journal_approved_has_code", "APPROVED", "'00'", "NULL", "'000002'"),
+            answered("journal_not_approved_has_code", "DECLINED", "'00'", "NULL", "'000002'"),
+            answered("journal_not_approved_has_code", "DECLINED", "NULL", "NULL", "'000002'"),
+            answered("journal_not_approved_has_code", "REFUSED", "'00'", "NULL", "'000002'"),
+            answered("journal_not_approved_has_code", "REFUSED", "NULL", "NULL", "'000002'"),
+            bad("journal_pan_is_masked", "journal", "pan_masked", "repeat('9', 16)"),
+            bad("journal_pan_is_masked", "journal", "pan_masked", "repeat('9', 11) || '*9999'"),
+            bad("journal_pan_ciphertext_length", "journal", "pan_ciphertext", bytes(39)),
+            bad("journal_pan_ciphertext_length", "journal", "pan_ciphertext", bytes(48)),
+            bad("journal_pan_hash_length", "journal", "pan_hash", bytes(31)),
+            bad("journal_pan_key_version_range", "journal", "pan_key_version", "0"),
+            bad("journal_acquirer_id_format", "journal", "acquirer_id", "'123456'"),
+            bad("journal_stan_format", "journal", "stan", "'1'"),
+            bad("journal_processing_code_format", "journal", "processing_code", "'00'"),
+            bad("journal_amount_range", "journal", "amount", "-1"),
+            bad("journal_amount_range", "journal", "amount", "1000000000000"),
+            bad("journal_currency_format", "journal", "currency", "'USD'"),
+            bad("journal_local_time_format", "journal", "local_time", "'15:08'"),
+            bad("journal_local_date_format", "journal", "local_date", "'12-23'"),
+            bad("journal_rrn_length", "journal", "rrn", "'REF'"),
+            bad("journal_terminal_id_length", "journal", "terminal_id", "'TERM'"),
+            bad("journal_merchant_id_length", "journal", "merchant_id", "'SHOP'"),
+            bad("journal_issuer_stan_format", "journal", "issuer_stan", "'2'"),
+            bad("journal_response_code_length", "journal", "response_code", "'5'"),
+            bad("journal_auth_code_length", "journal", "auth_code", "'A'"),
+            new Case("journal_event_pkey", "journal_event", Map.of("id", "5"), Map.of("id", "5")),
+            bad("journal_event_journal_fkey", "journal_event", "journal_id", "999"),
+            bad("journal_event_name_format", "journal_event", "event", "'Two words'"),
+            bad("journal_event_detail_length", "journal_event", "detail", "repeat('x', 201)"));
+    return Stream.concat(refusals, notNullCases());
+  }
+
+  private static Stream<Case> notNullCases() {
+    Set<String> mayBeNull = Set.of("issuer_id", "issuer_stan", "issuer_transmitted_at");
+    return GOOD.entrySet().stream()
+        .flatMap(table ->
+            table.getValue().keySet().stream()
+                // An id is never null because it is the primary key.
+                .filter(column -> !column.equals("id"))
+                .filter(column -> !table.getKey().equals("journal") || !mayBeNull.contains(column))
+                .map(column ->
+                    bad(
+                        table.getKey() + "_" + column + "_not_null",
+                        table.getKey(),
+                        column,
+                        "NULL")));
+  }
+
+  private static Case bad(String constraint, String table, String column, String value) {
+    return new Case(constraint, table, null, Map.of(column, value));
+  }
+
+  private static Case answered(
+      String constraint, String state, String code, String authCode, String issuerStan) {
+    return new Case(
+        constraint,
+        "journal",
+        null,
+        Map.of(
+            "state", "'" + state + "'",
+            "response_code", code,
+            "auth_code", authCode,
+            "issuer_stan", issuerStan));
+  }
+
+  private static String bytes(int count) {
+    return "decode(repeat('00', " + count + "), 'hex')";
+  }
+
+  /** Refused by that constraint, and by that one only: without it, the same row goes in. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("cases")
+  void badRow_isRefusedByItsConstraintOnly(Case test) throws SQLException {
+    try (Connection connection = database.connect()) {
+      connection.setAutoCommit(false);
+      insert(connection, "issuer", Map.of("id", "'BANK_A'"));
+      insert(
+          connection,
+          "journal",
+          Map.of("id", "1000", "stan", "'000001'", "issuer_stan", "'000001'"));
+      if (test.existing() != null) {
+        insert(connection, test.table(), test.existing());
+      }
+      TestDatabase.run(connection, "SAVEPOINT before");
+
+      assertThat(refusedBy(connection, test)).isEqualTo(test.constraint());
+
+      TestDatabase.run(connection, "ROLLBACK TO before");
+      TestDatabase.run(
+          connection,
+          "ALTER TABLE " + test.table() + " DROP CONSTRAINT " + test.constraint() + " CASCADE");
+      assertThat(refusedBy(connection, test)).as("refused without its constraint").isNull();
+      connection.rollback();
+    }
+  }
+
+  @Test
+  void everyConstraintOfTheSchema_hasACase() {
+    Set<String> tested =
+        cases().map(Case::constraint).collect(Collectors.toCollection(TreeSet::new));
+
+    Set<String> inTheSchema =
+        database
+            .rows(
+                """
+                SELECT conname FROM pg_constraint
+                WHERE conrelid IN
+                    ('issuer'::regclass, 'route'::regclass, 'journal'::regclass,
+                     'journal_event'::regclass)
+                  AND conname <> conrelid::regclass || '_id_not_null'
+                """)
+            .stream()
+            .map(row -> row.get("conname"))
+            .collect(Collectors.toCollection(TreeSet::new));
+
+    assertThat(tested).isEqualTo(inTheSchema);
+  }
+
+  /** The good row of the table with some columns changed. */
+  private static void insert(Connection connection, String table, Map<String, String> changes)
+      throws SQLException {
+    Map<String, String> row = new LinkedHashMap<>(GOOD.get(table));
+    row.putAll(changes);
+    TestDatabase.run(
+        connection,
+        "INSERT INTO "
+            + table
+            + " ("
+            + String.join(", ", row.keySet())
+            + ")"
+            + (table.equals("issuer") ? "" : " OVERRIDING SYSTEM VALUE")
+            + " VALUES ("
+            + String.join(", ", row.values())
+            + ")");
+  }
+
+  /** The name of the constraint that refuses the row, or null if it goes in. */
+  private static String refusedBy(Connection connection, Case test) throws SQLException {
+    try {
+      insert(connection, test.table(), test.row());
+      return null;
+    } catch (PSQLException e) {
+      ServerErrorMessage error = e.getServerErrorMessage();
+      // For a NOT NULL the server names the column only.
+      return e.getSQLState().equals("23502")
+          ? error.getTable() + "_" + error.getColumn() + "_not_null"
+          : error.getConstraint();
+    }
+  }
+
+  private static List<String> tables() {
+    return database.rows("SELECT tablename FROM pg_tables WHERE schemaname = 'public'").stream()
+        .map(row -> row.get("tablename"))
+        .toList();
+  }
+}

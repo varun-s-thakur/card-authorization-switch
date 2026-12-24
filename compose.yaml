@@ -1,0 +1,25 @@
+# The database of the switch, for running it by hand. Tests start their own.
+# DB_USER and DB_PASSWORD come from the environment, or from a local file that git ignores.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: cardswitch
+      POSTGRES_USER: ${DB_USER:?set DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+    # This machine only. 5433, so that it is never mistaken for a PostgreSQL service on 5432.
+    ports: ["127.0.0.1:5433:5432"]
+    # From version 18 on, the volume is the parent of the data directory.
+    volumes: ["journal:/var/lib/postgresql"]
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'pg_isready -q -h 127.0.0.1 -U "$$POSTGRES_USER" -d cardswitch',
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  journal:

@@ -119,8 +119,9 @@ public final class AcquirerListener implements AutoCloseable {
         threads.shutdown();
         connections.forEach(c -> c.closeNow(Connection.CloseReason.SHUTDOWN));
         watchdog.close();
-        closed.countDown();
+        // Before the latch: a second caller may end the program as soon as it returns.
         LOG.log(INFO, "event=stop");
+        closed.countDown();
       }
     }
   }

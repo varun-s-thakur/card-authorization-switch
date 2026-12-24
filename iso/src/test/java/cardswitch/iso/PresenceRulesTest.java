@@ -92,6 +92,13 @@ class PresenceRulesTest {
 
   @ParameterizedTest
   @EnumSource(Mti.class)
+  void echoedFields_areTheCellsMarkedE(Mti mti) {
+    assertThat(mti.echoedFields()).containsExactlyElementsOf(echoFields(mti));
+    assertThat(mti.echoedFields()).doesNotContain(Field.PAN);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Mti.class)
   void everyCellOfTheTable(Mti mti) {
     assertThat(violations(mti, sample(mti))).as("sample of %s", mti.code()).isEmpty();
 

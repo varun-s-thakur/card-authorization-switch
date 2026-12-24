@@ -9,8 +9,12 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
 import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -96,6 +100,58 @@ class ShutdownTest {
       assertThatThrownBy(() -> Peer.connect(listener.port())).isInstanceOf(IOException.class);
     } finally {
       logs.close();
+      listener.close();
+    }
+  }
+
+  /** A second caller may end the program as soon as it returns, so the line has to be out then. */
+  @Test
+  void aSecondCallerOfClose_returnsOnlyAfterTheStopLine() throws Exception {
+    CountDownLatch logging = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Logger logger = Logger.getLogger(AcquirerListener.class.getName());
+    // Holds the first caller inside the stop line.
+    Handler slowConsole =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            if (record.getMessage().equals("event=stop")) {
+              logging.countDown();
+              try {
+                assertThat(release.await(30, SECONDS)).isTrue();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    logger.addHandler(slowConsole);
+    AcquirerListener listener =
+        AcquirerListener.open(SwitchConfig.builder().port(0).build(), echo(new AtomicInteger()));
+    try {
+      Thread first = Thread.ofPlatform().name("test-first-close").start(listener::close);
+      assertThat(logging.await(30, SECONDS)).isTrue();
+
+      Thread second = Thread.ofPlatform().name("test-second-close").start(listener::close);
+      Await.until(
+          "the second caller to wait or to return",
+          () ->
+              second.getState() == Thread.State.TIMED_WAITING
+                  || second.getState() == Thread.State.TERMINATED);
+
+      assertThat(second.getState()).isEqualTo(Thread.State.TIMED_WAITING);
+      release.countDown();
+      assertThat(first.join(Duration.ofSeconds(30))).isTrue();
+      assertThat(second.join(Duration.ofSeconds(30))).isTrue();
+    } finally {
+      release.countDown();
+      logger.removeHandler(slowConsole);
       listener.close();
     }
   }

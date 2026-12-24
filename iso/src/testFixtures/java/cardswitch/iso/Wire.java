@@ -12,7 +12,7 @@ import java.util.TreeMap;
  * can send what the encoder refuses to. A character stands for one byte, so bytes above 0x7F can be
  * sent.
  */
-final class Wire {
+public final class Wire {
 
   private Wire() {}
 
@@ -20,7 +20,7 @@ final class Wire {
    * The bytes of a message with these fields. Values are written as given, without padding or
    * checks.
    */
-  static byte[] message(String mti, Map<Integer, String> fields) {
+  public static byte[] message(String mti, Map<Integer, String> fields) {
     SortedMap<Integer, String> ordered = new TreeMap<>(fields);
     boolean secondary = !ordered.isEmpty() && ordered.lastKey() > 64;
     byte[] bitmaps = new byte[secondary ? 16 : 8];
@@ -45,7 +45,7 @@ final class Wire {
   }
 
   /** The fields of a message as field number and wire value, ready to be changed by a test. */
-  static SortedMap<Integer, String> fields(IsoMessage message) {
+  public static SortedMap<Integer, String> fields(IsoMessage message) {
     SortedMap<Integer, String> fields = new TreeMap<>();
     for (Field field : message.fields()) {
       fields.put(field.number(), message.wireValue(field));

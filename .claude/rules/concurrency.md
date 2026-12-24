@@ -41,6 +41,8 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
 - Restore the interrupt flag; treat interruption as cancellation and clean up (release permits, remove
   in-flight entries) in `finally`.
 - Shutdown is part of the design: stop accepting, drain with a deadline, close sockets, then exit.
+- Register a shutdown hook before the resource it closes is opened, and remember that
+  `java.util.logging` drops its handlers in a hook of its own (lesson L15).
 
 ## Tests
 

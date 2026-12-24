@@ -8,7 +8,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 /** What one class logs while a test runs. {@code System.Logger} writes to java.util.logging. */
-final class Logs extends Handler {
+final class Logs extends Handler implements AutoCloseable {
 
   private final Logger logger;
   private final List<LogRecord> records = new CopyOnWriteArrayList<>();
@@ -29,6 +29,11 @@ final class Logs extends Handler {
         .filter(r -> r.getLevel().equals(level) && r.getMessage().startsWith(start))
         .map(LogRecord::getMessage)
         .toList();
+  }
+
+  /** Every line, at any level the logger lets through. */
+  List<String> all() {
+    return records.stream().map(LogRecord::getMessage).toList();
   }
 
   @Override

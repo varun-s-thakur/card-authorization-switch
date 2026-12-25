@@ -571,8 +571,7 @@ final class Connection {
   }
 
   private void offerWakeUp() {
-    // It can only be refused by a queue that holds something, and then the writer
-    // is not waiting.
+    // It can only be refused by a queue that holds something, and then the writer is not waiting.
     boolean offered = outbound.offer(WAKE_WRITER);
     if (!offered) {
       LOG.log(DEBUG, "event=wake_not_needed conn=" + id);

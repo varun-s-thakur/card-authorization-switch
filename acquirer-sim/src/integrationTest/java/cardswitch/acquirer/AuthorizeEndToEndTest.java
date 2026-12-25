@@ -40,6 +40,17 @@ class AuthorizeEndToEndTest {
 
   private static final long SHUFFLE_SEED = 20_261_225;
 
+  /** The columns that hold a field as it was sent. */
+  private static final Map<String, Field> AS_SENT =
+      Map.of(
+          "processing_code", Field.PROCESSING_CODE,
+          "currency", Field.CURRENCY,
+          "local_time", Field.LOCAL_TIME,
+          "local_date", Field.LOCAL_DATE,
+          "rrn", Field.RETRIEVAL_REFERENCE,
+          "terminal_id", Field.TERMINAL_ID,
+          "merchant_id", Field.MERCHANT_ID);
+
   /** The lines of the client, which these tests don't look at. */
   private static final PrintStream OUT = new PrintStream(OutputStream.nullOutputStream());
 
@@ -63,6 +74,7 @@ class AuthorizeEndToEndTest {
 
       checkAnswers(sent);
       checkJournal(network, sent);
+      assertThat(network.database.rows("SELECT id FROM journal")).as("all rows").hasSize(100);
       checkIssuer(network.issuerA, Network.BIN_A, Purchase.ISSUER_A, sent, 45);
       checkIssuer(network.issuerB, Network.BIN_B, Purchase.ISSUER_B, sent, 45);
     }
@@ -141,7 +153,7 @@ class AuthorizeEndToEndTest {
     }
   }
 
-  /** Every column that says something about the transaction, the card included. */
+  /** Every column that comes from the request or its answer, the card included. */
   private static void checkJournal(Network network, List<Sent> sent) throws SQLException {
     PanVault vault = new PanVault(PanKeys.fromEnvironment(network.keys));
     Map<String, Sent> byStan = sent.stream().collect(toMap(Sent::stan, Function.identity()));
@@ -164,6 +176,13 @@ class AuthorizeEndToEndTest {
         assertThat(row.getString("pan_masked")).as(at).isEqualTo(expected.card().masked());
         assertThat(row.getString("issuer_id")).as(at).isEqualTo(expected.routedTo().orElse(null));
         assertThat(row.getLong("amount")).as(at).isEqualTo(expected.amount());
+        AS_SENT.forEach((column, field) ->
+            assertThat(text(row, column))
+                .as(at + ", " + column)
+                .isEqualTo(one.request().get(field).orElseThrow()));
+        assertThat(row.getObject("updated_at", OffsetDateTime.class))
+            .as(at)
+            .isAfterOrEqualTo(row.getObject("received_at", OffsetDateTime.class));
         assertThat(row.getString("auth_code"))
             .as(at)
             .isEqualTo(one.answer().get(Field.AUTHORIZATION_CODE).orElse(null));
@@ -191,6 +210,15 @@ class AuthorizeEndToEndTest {
       }
     }
     assertThat(found).as("rows of the run").isEqualTo(sent.size());
+  }
+
+  /** A column as text, for use in a lambda. */
+  private static String text(ResultSet row, String column) {
+    try {
+      return row.getString(column);
+    } catch (SQLException e) {
+      throw new AssertionError("no column " + column, e);
+    }
   }
 
   private static List<String> eventsOf(Purchase purchase) {

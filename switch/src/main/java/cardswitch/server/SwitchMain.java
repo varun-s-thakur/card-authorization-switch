@@ -135,8 +135,7 @@ public final class SwitchMain {
   private static void awaitShutdown(Runnable close, CountDownLatch stopped) {
     try {
       // The threads of the switch are daemons, so this one keeps the program alive. There is no
-      // time
-      // after which it should give up, so the timed wait is repeated.
+      // time after which it should give up, so the timed wait is repeated.
       while (!stopped.await(1, MINUTES)) {
         // Still running.
       }
@@ -153,7 +152,8 @@ public final class SwitchMain {
     for (int i = 0; i < args.length; i += 2) {
       String option = args[i];
       if (!option.equals("--bind") && !option.equals("--port")) {
-        throw new IllegalArgumentException("unknown argument: " + option);
+        // Not repeated: it could be a card number typed by mistake.
+        throw new IllegalArgumentException("unknown argument at position " + (i + 1));
       }
       if (i + 1 == args.length || args[i + 1].isBlank()) {
         throw new IllegalArgumentException(option + " needs a value");
@@ -176,7 +176,7 @@ public final class SwitchMain {
       // May ask the system's resolver, which is acceptable once at start-up.
       return InetAddress.getByName(value);
     } catch (UnknownHostException e) {
-      throw new IllegalArgumentException("unknown address: " + value, e);
+      throw new IllegalArgumentException("--bind names an unknown address", e);
     }
   }
 
@@ -184,7 +184,7 @@ public final class SwitchMain {
     try {
       return Integer.parseInt(value);
     } catch (NumberFormatException e) {
-      throw new IllegalArgumentException("not a port number: " + value, e);
+      throw new IllegalArgumentException("--port needs a whole number", e);
     }
   }
 }

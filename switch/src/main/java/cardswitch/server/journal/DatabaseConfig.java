@@ -3,6 +3,7 @@ package cardswitch.server.journal;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import org.postgresql.Driver;
 
 /**
@@ -42,10 +43,21 @@ public record DatabaseConfig(
 
   private static final Duration LONGEST = Duration.ofDays(1);
 
+  /**
+   * What must hold before the driver sees the URL. It logs a URL with no {@code /} after the host
+   * or with a second one, and what it takes for a port, which can be the password of a {@code
+   * user:password@host}. Several hosts and an IPv6 address in brackets are allowed, as the driver
+   * allows them.
+   */
+  private static final Pattern SAFE_TO_PARSE =
+      Pattern.compile(
+          "jdbc:postgresql://HOST(,HOST)*/[^/?]*([?].*)?"
+              .replace("HOST", "([^/?@:,\\[\\]]*|\\[[^/?@\\]]*])(:[0-9]{1,5})?"));
+
   public DatabaseConfig {
     Objects.requireNonNull(user, "user");
     Objects.requireNonNull(password, "password");
-    if (Driver.parseURL(url, null) == null) {
+    if (!SAFE_TO_PARSE.matcher(url).matches() || Driver.parseURL(url, null) == null) {
       // The value is not repeated: a URL can hold a password.
       throw new IllegalArgumentException("DB_URL must be jdbc:postgresql://host:port/database");
     }

@@ -45,8 +45,8 @@ public final class AcquirerListener implements AutoCloseable {
   private final SocketSetup socketSetup;
   private final ServerSocket server;
   private final Semaphore permits;
-  // Capped by the permits: a connection is added with one and removed as it gives
-  // it back.
+  // Capped by the permits: a connection takes one before it is added and gives it back after it
+  // was removed.
   private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
   private final ConnectionThreads threads = new ConnectionThreads();
   private final WriteWatchdog watchdog;
@@ -243,8 +243,7 @@ public final class AcquirerListener implements AutoCloseable {
     } catch (IOException e) {
       LOG.log(WARNING, "event=connect_failed conn=" + id + " error=" + e.getClass().getName());
     } catch (RuntimeException | OutOfMemoryError e) {
-      // The accept loop goes on: one socket must not end the port. An
-      // OutOfMemoryError is what a
+      // The accept loop goes on: one socket must not end the port. An OutOfMemoryError is what a
       // thread that can't be started looks like.
       LOG.log(ERROR, "event=bug conn=" + id + " error=" + e.getClass().getName());
     } finally {

@@ -5,8 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.UnaryOperator;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -56,15 +62,65 @@ class DatabaseConfigTest {
         .withMessage(name + " is not set");
   }
 
-  @Test
-  void urlTheDriverCantRead_isRefused_withoutTheUrl() {
+  /** Neither by us nor by the driver, which logs parts of a URL that it can't read. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "postgresql://localhost/x?password=test-secret",
+        "jdbc:postgresql://localhost?password=test-secret",
+        "jdbc:postgresql://localhost:5433?password=test-secret",
+        "jdbc:postgresql://localhost/x/?password=test-secret",
+        "jdbc:postgresql://somebody:12/test-secret@localhost/x",
+        "jdbc:postgresql://localhost/x?password=%zztest-secret",
+        "jdbc:postgresql://somebody:test-secret@localhost/x",
+        "jdbc:postgresql://somebody:test-secret@localhost:5433/x",
+        "jdbc:postgresql:x?password=test-secret"
+      })
+  void badUrl_isRefused_andNeitherPrintedNorLogged(String url) {
     Map<String, String> environment = new HashMap<>(ENVIRONMENT);
-    environment.put("DB_URL", "postgresql://localhost/x?password=test-secret");
+    environment.put("DB_URL", url);
+    List<String> logged = new CopyOnWriteArrayList<>();
+    Handler handler = collector(logged);
+    Logger driver = Logger.getLogger("org.postgresql");
+    driver.addHandler(handler);
+    try {
+      assertThatIllegalArgumentException()
+          .isThrownBy(() -> DatabaseConfig.fromEnvironment(environment))
+          .withMessageStartingWith("DB_URL must be ")
+          .withMessageNotContaining("test-secret");
+    } finally {
+      driver.removeHandler(handler);
+    }
+    assertThat(logged).noneMatch(line -> line.contains("test-secret"));
+  }
 
-    assertThatIllegalArgumentException()
-        .isThrownBy(() -> DatabaseConfig.fromEnvironment(environment))
-        .withMessageStartingWith("DB_URL must be ")
-        .withMessageNotContaining("test-secret");
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "jdbc:postgresql://localhost/x",
+        "jdbc:postgresql://db.example.org:5433/x?sslmode=require",
+        "jdbc:postgresql://127.0.0.1:5433/",
+        "jdbc:postgresql://localhost/x?sslrootcert=/etc/ca.pem",
+        "jdbc:postgresql://[::1]:5433/x",
+        "jdbc:postgresql://one:5433,two:5434/x"
+      })
+  void urlTheDriverCanRead_isTaken(String url) {
+    assertThat(DatabaseConfig.builder(url, "u", "p").build().url()).isEqualTo(url);
+  }
+
+  private static Handler collector(List<String> logged) {
+    return new Handler() {
+      @Override
+      public void publish(LogRecord line) {
+        logged.add(new SimpleFormatter().formatMessage(line));
+      }
+
+      @Override
+      public void flush() {}
+
+      @Override
+      public void close() {}
+    };
   }
 
   @Test

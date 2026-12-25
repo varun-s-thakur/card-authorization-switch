@@ -17,6 +17,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -32,12 +33,17 @@ class AuthorizationClientTest {
 
   private static final Clock CLOCK =
       Clock.fixed(Instant.parse("2026-12-23T09:38:17Z"), ZoneOffset.UTC);
+  // A run that starts at that time has 495021 as its first trace number.
   private static final String BIN = "99000101";
 
   private final ByteArrayOutputStream output = new ByteArrayOutputStream();
 
   private int run(String... args) {
-    return AcquirerSimMain.run(args, new PrintStream(output, true, UTF_8), CLOCK);
+    return run(CLOCK, args);
+  }
+
+  private int run(Clock clock, String... args) {
+    return AcquirerSimMain.run(args, new PrintStream(output, true, UTF_8), clock);
   }
 
   private int authorize(int port, String... more) {
@@ -71,9 +77,9 @@ class AuthorizationClientTest {
 
     assertThat(output())
         .contains(
-            "sent 0100 stan=000001 card=",
-            "recv 0110 stan=000001 rc=00 matched",
-            "recv 0110 stan=000002 rc=51 matched",
+            "sent 0100 stan=495021 card=",
+            "recv 0110 stan=495021 rc=00 matched",
+            "recv 0110 stan=495022 rc=51 matched",
             "authorize ok: 2/2 answered, 1 approved\n");
   }
 
@@ -111,6 +117,41 @@ class AuthorizationClientTest {
     assertThat(request.get(Field.LOCAL_DATE)).contains("1223");
   }
 
+  /** Otherwise the switch takes the second run's requests for copies and does not answer them. */
+  @Test
+  void aRunRightAfterAnother_hasOtherTraceNumbers_butTheSameReferences() throws Exception {
+    List<IsoMessage> received = new CopyOnWriteArrayList<>();
+    // Three requests take at least three milliseconds, so the next run starts no earlier.
+    for (Clock clock : List.of(CLOCK, Clock.offset(CLOCK, Duration.ofMillis(3)))) {
+      try (FakeSwitch server = new FakeSwitch(answering(received, ResponseCode.APPROVED))) {
+        String port = Integer.toString(server.port());
+        assertThat(run(clock, "authorize", "--bin", BIN, "--port", port, "--count", "3")).isZero();
+      }
+    }
+
+    assertThat(received).hasSize(6);
+    assertThat(received)
+        .extracting(request -> request.get(Field.TRANSMISSION_DATE_TIME).orElseThrow())
+        .containsOnly("1223093817");
+    assertThat(received).extracting(AuthorizationClientTest::stanOf).doesNotHaveDuplicates();
+    assertThat(received)
+        .extracting(request -> request.get(Field.RETRIEVAL_REFERENCE).orElseThrow())
+        .containsExactly(
+            "SIM000000001",
+            "SIM000000002",
+            "SIM000000003",
+            "SIM000000001",
+            "SIM000000002",
+            "SIM000000003");
+  }
+
+  @Test
+  void theFirstTraceNumber_isAlwaysValid() {
+    assertThat(AuthorizationClient.firstStan(Instant.ofEpochMilli(0))).isEqualTo(1);
+    assertThat(AuthorizationClient.firstStan(Instant.ofEpochMilli(999_998))).isEqualTo(999_999);
+    assertThat(AuthorizationClient.firstStan(Instant.ofEpochMilli(999_999))).isEqualTo(1);
+  }
+
   @Test
   void anAnswerWithAnotherStan_isUnmatched_andFailsTheRun() throws Exception {
     FakeSwitch.Behaviour otherStan =
@@ -125,7 +166,7 @@ class AuthorizationClientTest {
     assertThat(output())
         .contains(
             "recv 0110 stan=000999 rc=00 unmatched\n",
-            "connection closed stan=000001\n",
+            "connection closed stan=495021\n",
             "authorize failed: 0/1 answered, 0 approved\n");
   }
 
@@ -136,8 +177,8 @@ class AuthorizationClientTest {
     }
 
     assertThat(output())
-        .contains("timeout stan=000001 after 200 ms\n", "authorize failed: 0/3 answered")
-        .doesNotContain("stan=000002");
+        .contains("timeout stan=495021 after 200 ms\n", "authorize failed: 0/3 answered")
+        .doesNotContain("stan=495022");
   }
 
   @Test

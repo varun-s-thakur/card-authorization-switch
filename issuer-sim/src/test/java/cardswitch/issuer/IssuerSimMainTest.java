@@ -3,6 +3,7 @@ package cardswitch.issuer;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import cardswitch.iso.card.TestCards;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -91,6 +92,21 @@ class IssuerSimMainTest {
 
     assertThat(run(args)).isEqualTo(2);
     assertThat(errors.toString(UTF_8)).contains("usage: issuer-sim ");
+  }
+
+  @Test
+  void aCardNumberTypedAsAnArgument_isNotRepeated() {
+    String digits = TestCards.deck("99000101", 1, 1).getFirst().digits();
+
+    assertThat(run(digits, "1")).isEqualTo(2);
+    assertThat(run("--port", "1", "--bin", digits)).isEqualTo(2);
+    for (String option : new String[] {"--cards", "--balance", "--slow-ms"}) {
+      assertThat(run("--port", "1", "--bin", "99000101", option, digits)).as(option).isEqualTo(2);
+    }
+    assertThat(run("--port", "1", "--bin", "99000101", "--seed", digits + "x")).isEqualTo(2);
+
+    // A boolean, so that a failure can't print the number.
+    assertThat(errors.toString(UTF_8).contains(digits)).as("the full number is printed").isFalse();
   }
 
   @Test

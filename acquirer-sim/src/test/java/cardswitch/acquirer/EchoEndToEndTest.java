@@ -2,18 +2,13 @@ package cardswitch.acquirer;
 
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import cardswitch.iso.DecodeResult;
 import cardswitch.iso.Field;
 import cardswitch.iso.IsoCodec;
 import cardswitch.iso.IsoMessage;
 import cardswitch.iso.Mti;
 import cardswitch.iso.ResponseCode;
-import cardswitch.iso.frame.FrameLimits;
-import cardswitch.iso.frame.FrameReader;
-import cardswitch.iso.frame.FrameWriter;
 import cardswitch.server.AcquirerHandler;
 import cardswitch.server.AcquirerListener;
 import cardswitch.server.SwitchConfig;
@@ -22,16 +17,11 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,7 +32,6 @@ class EchoEndToEndTest {
 
   private static final Clock CLOCK =
       Clock.fixed(Instant.parse("2026-12-23T09:38:17Z"), ZoneOffset.UTC);
-  private static final Duration WAIT = Duration.ofSeconds(20);
 
   private final ByteArrayOutputStream output = new ByteArrayOutputStream();
 
@@ -233,60 +222,5 @@ class EchoEndToEndTest {
             .set(Field.NETWORK_MANAGEMENT_CODE, "301")
             .responseCode(code)
             .build());
-  }
-
-  /**
-   * A server for one connection that answers as a test says. One platform thread reads and writes
-   * it in turn.
-   */
-  private static final class FakeSwitch implements AutoCloseable {
-
-    @FunctionalInterface
-    interface Behaviour {
-      /** Returns false to close the connection. */
-      boolean on(IsoMessage request, Socket socket, FrameWriter writer) throws IOException;
-    }
-
-    private final ServerSocket server;
-    private final CompletableFuture<Void> served = new CompletableFuture<>();
-
-    FakeSwitch(Behaviour behaviour) throws IOException {
-      server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-      server.setSoTimeout(Math.toIntExact(WAIT.toMillis()));
-      Thread.ofPlatform().daemon().name("test-fake-switch").start(() -> serve(behaviour));
-    }
-
-    int port() {
-      return server.getLocalPort();
-    }
-
-    private void serve(Behaviour behaviour) {
-      try (Socket socket = server.accept()) {
-        FrameReader reader = FrameReader.of(socket, FrameLimits.DEFAULT);
-        FrameWriter writer = new FrameWriter(socket.getOutputStream(), FrameLimits.DEFAULT);
-        Optional<byte[]> frame = reader.next(WAIT);
-        while (frame.isPresent()
-            && behaviour.on(
-                ((DecodeResult.Valid) IsoCodec.decode(frame.get())).message(), socket, writer)) {
-          frame = reader.next(WAIT);
-        }
-        served.complete(null);
-      } catch (IOException | RuntimeException e) {
-        served.completeExceptionally(e);
-      }
-    }
-
-    /** Fails the test if the server itself failed. */
-    @Override
-    public void close() throws IOException, ExecutionException, TimeoutException {
-      try {
-        served.get(WAIT.toMillis(), MILLISECONDS);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new AssertionError("interrupted while waiting for the fake switch", e);
-      } finally {
-        server.close();
-      }
-    }
   }
 }

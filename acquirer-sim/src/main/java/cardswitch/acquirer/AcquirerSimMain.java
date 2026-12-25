@@ -1,30 +1,51 @@
 package cardswitch.acquirer;
 
+import cardswitch.iso.Pan;
+import cardswitch.iso.card.TestCards;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
- * Entry point of the acquirer simulator. The {@code echo} command is in docs/design.md section 16.
+ * Entry point of the acquirer simulator. The {@code echo} command is in docs/design.md section 16,
+ * {@code authorize} in section 29.
  */
 public final class AcquirerSimMain {
 
-  static final int ALL_MATCHED = 0;
-  static final int ECHO_FAILED = 1;
+  static final int ALL_ANSWERED = 0;
+  static final int RUN_FAILED = 1;
   static final int CANNOT_RUN = 2;
 
   private static final String USAGE =
-      "usage: acquirer-sim echo [--host 127.0.0.1] [--port 8583] [--count 1] [--timeout-ms 5000]";
-  private static final Set<String> OPTIONS = Set.of("--host", "--port", "--count", "--timeout-ms");
+      """
+      usage: acquirer-sim echo [--host 127.0.0.1] [--port 8583] [--count 1] [--timeout-ms 5000]
+             acquirer-sim authorize --bin 99000101 [--host 127.0.0.1] [--port 8583] [--cards 100]
+                 [--seed 1] [--count 1] [--amount 1000] [--timeout-ms 20000]\
+      """;
+  private static final Set<String> ECHO_OPTIONS =
+      Set.of("--host", "--port", "--count", "--timeout-ms");
+  private static final Set<String> AUTHORIZE_OPTIONS =
+      Set.of(
+          "--bin", "--host", "--port", "--cards", "--seed", "--count", "--amount", "--timeout-ms");
   private static final int LARGEST_PORT = 0xFFFF;
-  private static final int MOST_ECHOES = 1_000_000;
+  private static final Pattern CARD_LIKE = Pattern.compile("[0-9]{12,}");
+  private static final int MOST_REQUESTS = 1_000_000;
+  private static final int MOST_CARDS = 100_000;
+  private static final long LARGEST_AMOUNT = 999_999_999_999L;
   private static final int ONE_DAY_MILLIS = 86_400_000;
 
-  private record Echo(String host, int port, int count, Duration timeout) {}
+  /** What one command does on a connection. */
+  private interface Command {
+    boolean run(SwitchClient connection, Clock clock, PrintStream out);
+  }
+
+  private record Run(String host, int port, Command command) {}
 
   private AcquirerSimMain() {}
 
@@ -36,46 +57,82 @@ public final class AcquirerSimMain {
 
   /** Runs one command and returns the exit code. */
   static int run(String[] args, PrintStream out, Clock clock) {
-    Echo echo;
+    Run run;
     try {
-      echo = parse(args);
+      run = parse(args);
     } catch (IllegalArgumentException e) {
       out.println("acquirer-sim: " + e.getMessage());
       out.println(USAGE);
       return CANNOT_RUN;
     }
-    EchoClient client;
+    SwitchClient connection;
     try {
-      client = EchoClient.connect(echo.host(), echo.port(), clock, out);
+      connection = SwitchClient.connect(run.host(), run.port(), out);
     } catch (IOException e) {
       out.println(
           "acquirer-sim: can't connect to "
-              + echo.host()
+              + run.host()
               + ":"
-              + echo.port()
+              + run.port()
               + ": "
               + e.getMessage());
       return CANNOT_RUN;
     }
-    boolean allMatched = false;
-    try (client) {
-      allMatched = client.run(echo.count(), echo.timeout());
+    boolean answered = false;
+    try (connection) {
+      answered = run.command().run(connection, clock, out);
     } catch (IOException e) {
-      // Only closing the socket can fail here, and the echoes have their result by then.
+      // Only closing the socket can fail here, and the requests have their result by then.
       out.println("acquirer-sim: close failed: " + e.getMessage());
     }
-    return allMatched ? ALL_MATCHED : ECHO_FAILED;
+    return answered ? ALL_ANSWERED : RUN_FAILED;
   }
 
-  private static Echo parse(String[] args) {
-    if (args.length == 0 || !args[0].equals("echo")) {
-      throw new IllegalArgumentException("the command is echo");
+  private static Run parse(String[] args) {
+    if (args.length == 0 || (!args[0].equals("echo") && !args[0].equals("authorize"))) {
+      throw new IllegalArgumentException("the command is echo or authorize");
     }
+    boolean echo = args[0].equals("echo");
+    Map<String, String> options = options(args, echo ? ECHO_OPTIONS : AUTHORIZE_OPTIONS);
+    String host = options.getOrDefault("--host", "127.0.0.1");
+    // The host is printed, so it must not be able to carry a card number typed by mistake.
+    if (CARD_LIKE.matcher(host).find()) {
+      throw new IllegalArgumentException("--host must be a host name or an address");
+    }
+    int port = (int) number(options, "--port", 8583, 1, LARGEST_PORT);
+    int count = (int) number(options, "--count", 1, 1, MOST_REQUESTS);
+    Duration timeout =
+        Duration.ofMillis(number(options, "--timeout-ms", echo ? 5000 : 20_000, 1, ONE_DAY_MILLIS));
+    if (echo) {
+      return new Run(
+          host,
+          port,
+          (connection, clock, out) -> new EchoClient(connection, clock, out).run(count, timeout));
+    }
+    String bin = options.get("--bin");
+    if (bin == null) {
+      throw new IllegalArgumentException("--bin is needed");
+    }
+    int size = (int) number(options, "--cards", 100, 1, MOST_CARDS);
+    long seed = number(options, "--seed", 1, Long.MIN_VALUE, Long.MAX_VALUE);
+    long amount = number(options, "--amount", 1000, 1, LARGEST_AMOUNT);
+    // The same arguments as the issuer simulator give the same cards. It refuses a BIN outside 99.
+    List<Pan> cards = TestCards.deck(bin, size, seed);
+    return new Run(
+        host,
+        port,
+        (connection, clock, out) ->
+            new AuthorizationClient(connection, clock, out).run(cards, count, amount, timeout));
+  }
+
+  /** The options after the command, each with its value. */
+  private static Map<String, String> options(String[] args, Set<String> known) {
     Map<String, String> options = new HashMap<>();
     for (int i = 1; i < args.length; i += 2) {
       String option = args[i];
-      if (!OPTIONS.contains(option)) {
-        throw new IllegalArgumentException("unknown argument: " + option);
+      if (!known.contains(option)) {
+        // Not repeated: it could be a card number typed by mistake.
+        throw new IllegalArgumentException("unknown argument at position " + (i + 1));
       }
       if (i + 1 == args.length || args[i + 1].isBlank()) {
         throw new IllegalArgumentException(option + " needs a value");
@@ -84,27 +141,25 @@ public final class AcquirerSimMain {
         throw new IllegalArgumentException(option + " is given twice");
       }
     }
-    return new Echo(
-        options.getOrDefault("--host", "127.0.0.1"),
-        number(options, "--port", 8583, LARGEST_PORT),
-        number(options, "--count", 1, MOST_ECHOES),
-        Duration.ofMillis(number(options, "--timeout-ms", 5000, ONE_DAY_MILLIS)));
+    return options;
   }
 
-  /** The value of an option that is a number from 1 to {@code most}. */
-  private static int number(Map<String, String> options, String option, int byDefault, int most) {
+  /** The value of an option that is a number from {@code least} to {@code most}. */
+  private static long number(
+      Map<String, String> options, String option, long byDefault, long least, long most) {
     String value = options.get(option);
     if (value == null) {
       return byDefault;
     }
-    String wanted = option + " must be a number from 1 to " + most;
-    int number;
+    String wanted = option + " must be a number from " + least + " to " + most;
+    long number;
     try {
-      number = Integer.parseInt(value);
-    } catch (NumberFormatException e) {
-      throw new IllegalArgumentException(wanted, e);
+      number = Long.parseLong(value);
+    } catch (NumberFormatException _) {
+      // Without the cause, which holds the value: it could be a card number.
+      throw new IllegalArgumentException(wanted);
     }
-    if (number < 1 || number > most) {
+    if (number < least || number > most) {
       throw new IllegalArgumentException(wanted);
     }
     return number;

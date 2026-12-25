@@ -6,8 +6,8 @@ reversals, duplicates, issuer outages and load. Built from the public ISO 8583 s
 
 **Status:** the switch answers echo tests. It journals a valid authorization, routes it by card range, forwards it to
 the issuer and passes the answer on. No answer from the issuer means none to the acquirer (`68` and `0420` come in
-T13), and every valid reversal still gets `91` (until T15). Milestone 1 is done. Of milestone 2, the acquirer's
-`authorize` command and the demo are left (T10), then the milestone review (T11). Current task:
+T13), and every valid reversal still gets `91` (until T15). Milestones 1 and 2 are built: 100 mixed transactions run
+end to end and no full card number is logged or stored (T10). Next is the milestone 2 review (T11). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -90,19 +90,21 @@ section in the same change.
 Windows. Use PowerShell, or Claude's Bash tool (Git Bash). `bash` inside PowerShell starts WSL, which is
 not what you want.
 
-| Command                                                                               | Does                                          |
-| ------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `.\gradlew.bat build`                                                                 | Compile, format check, all tests              |
-| `.\gradlew.bat test`                                                                  | Tests that need no Docker                     |
-| `.\gradlew.bat :switch:integrationTest`                                               | Tests against PostgreSQL 18; needs Docker     |
-| `docker compose up -d --wait`                                                         | PostgreSQL 18 on 127.0.0.1:5433               |
-| `.\gradlew.bat spotlessApply`                                                         | Fix formatting                                |
-| `.\gradlew.bat installDist`                                                           | Build the runnable programs                   |
-| `.\switch\build\install\switch\bin\switch.bat`                                        | Run the switch on 127.0.0.1:8583 until Ctrl+C |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                 | Send an echo to the running switch            |
-| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101` | Run one simulated issuer until Ctrl+C         |
-| `node --test .claude/hooks/test/`                                                     | Hook tests (about 10 s)                       |
-| `node .claude/hooks/finish-gate.mjs --check <id>`                                     | Check a task's gate file by hand              |
+| Command                                                                                                  | Does                                                       |
+| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `.\gradlew.bat build`                                                                                    | Compile, format check, all tests                           |
+| `.\gradlew.bat test`                                                                                     | Tests that need no Docker                                  |
+| `.\gradlew.bat integrationTest`                                                                          | Tests against PostgreSQL 18; needs Docker                  |
+| `docker compose up -d --wait`                                                                            | PostgreSQL 18 on 127.0.0.1:5433                            |
+| `.\gradlew.bat spotlessApply`                                                                            | Fix formatting                                             |
+| `.\gradlew.bat installDist`                                                                              | Build the runnable programs                                |
+| `.\switch\build\install\switch\bin\switch.bat`                                                           | Run the switch on 127.0.0.1:8583 until Ctrl+C              |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                    | Send an echo to the running switch                         |
+| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                    | Run one simulated issuer until Ctrl+C                      |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                | Send a purchase for a test card (design 29)                |
+| `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch` | Demo issuers and routes, after the switch has started once |
+| `node --test .claude/hooks/test/`                                                                        | Hook tests (about 10 s)                                    |
+| `node .claude/hooks/finish-gate.mjs --check <id>`                                                        | Check a task's gate file by hand                           |
 
 Compose takes `DB_USER` and `DB_PASSWORD` from the environment. The switch needs those two and `DB_URL`,
 `PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`), and rows in the tables `issuer`

@@ -7,8 +7,8 @@ reversals, duplicates, issuer outages and load. Built from the public ISO 8583 s
 **Status:** the switch answers echo tests. It journals a valid authorization, routes it by card range, forwards it to
 the issuer and passes the answer on. No answer from the issuer means none to the acquirer (`68` and `0420` come in
 T13), and every valid reversal still gets `91` (until T15). Milestones 1 and 2 are done and reviewed: 100 mixed
-transactions run end to end and no full card number is logged or stored (T10, T11). Next is the design of milestone 3
-(T12). Current task: `.claude/plans/current-task.json`.
+transactions run end to end and no full card number is logged or stored (T10, T11). Milestone 3 is
+designed (T12, design sections 30 to 34); next is T13, the `68` and the `0420`. Current task: `.claude/plans/current-task.json`.
 
 ## Stack and modules
 

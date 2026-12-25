@@ -5,8 +5,9 @@
 **Decision.** This file records every design decision with its reason. It is written one milestone at a
 time, before the code. Sections 2 to 9 cover the stack. Sections 10 to 19 cover milestone 1: the switch
 and the acquirer simulator speak ISO 8583 over TCP and prove it with an `0800/0810` echo. Sections 20 to 29
-cover milestone 2: the journal, two issuers, routing and card encryption. Section 19 holds the limits of all
-milestones.
+cover milestone 2: the journal, two issuers, routing and card encryption. Sections 30 to 34 cover milestone 3:
+timeouts, reversals, copies and unfinished rows. Section 19 holds the limits of all milestones. A rule of milestone 3
+holds once the task named beside it (T13 to T16) is done.
 
 **Why.** A wrong decision about framing or parsing is cheap to change on paper and expensive to change
 once three processes depend on it. The rejected alternative was to let the code be the documentation:
@@ -21,7 +22,7 @@ code shows what was done, not why, or what was turned down.
   project's own choices.
 - Test cards are generated. Their BINs start with `99`.
 
-Later milestones add: timeouts, reversals and duplicates (milestone 3); store-and-forward (milestone 4).
+Milestone 4 adds back-off, dead letters and outage detection to store-and-forward (SAF).
 
 **Failure modes.** The file and the code drift apart. The check at the end of each task asks whether
 behaviour changed and whether the section changed with it.
@@ -254,7 +255,7 @@ fields, and sign-on/sign-off, none of which changes how the switch handles failu
 | ------ | -------------------------- | ------------------------------------ | -------- |
 | `0800` | Network management request | Either side of a link                | `0810`   |
 | `0100` | Authorization request      | Acquirer to switch, switch to issuer | `0110`   |
-| `0400` | Reversal request           | Acquirer to switch, switch to issuer | `0410`   |
+| `0400` | Reversal request           | Acquirer to switch only (section 32) | `0410`   |
 | `0420` | Reversal advice            | Switch to issuer only                | `0430`   |
 | `0421` | Reversal advice, repeated  | Switch to issuer only                | `0430`   |
 
@@ -277,7 +278,10 @@ happens to anything else.
 | `94` | Duplicate              | Not sent                                                        | Not sent                                                   |
 | `96` | System error           | Not sent                                                        | The switch's STAN is still in use (section 25)             |
 
-The `91` to an `0400` is an honest placeholder: the reversal never left the switch and changed nothing, so
+Milestone 3 changes the last column: `68` when no usable answer came (section 30), `94` for a used key with other
+content (sections 32 and 33), `12` also for an `0400` that does not fit its original, and `00` to an `0400` (section 32).
+
+The `91` to an `0400`, until T15, is an honest placeholder: the reversal never left the switch and changed nothing, so
 nothing has to be stored before the reply goes out.
 
 **Failure modes.** Someone reads that `91` as a real outage. The switch logs `event=reversal_not_forwarded`
@@ -857,6 +861,27 @@ Added in milestone 2:
 | `issuer-sim`: close; a start under way         | 2 s; 5 s            | Log `event=bug` and exit                                | 29      |
 | `authorize`: wait for an answer                | 20 s                | Exit code 1                                             | 29      |
 
+Added in milestone 3:
+
+| Limit                                                     | Value                            | When it is hit                                     | Section |
+| --------------------------------------------------------- | -------------------------------- | -------------------------------------------------- | ------- |
+| Places in flight for the SAF worker                       | 1 per issuer, beside the 256     | Can't be hit: the worker is the only user          | 31      |
+| SAF workers                                               | 1 thread per issuer              | One advice at a time; the others wait in the table | 31      |
+| SAF worker: pause when the link is down or nothing is due | 1 s                              | Look again                                         | 31      |
+| Wait for an `0430`                                        | 10 s, as for an `0110`           | Again when the next attempt is due                 | 31      |
+| Time between two attempts (also the lease of a claim)     | 30 s                             | Send again as `0421`, without a limit until T21    | 31      |
+| Earliest advice after an `0100` without an answer         | 10 s after its field 7           | Stays in the table                                 | 31      |
+| Advices waiting (rows of `saf`)                           | No cap                           | Section 31 says why                                | 31      |
+| Working on an `0400`                                      | 5 rounds; none starts after 10 s | Send nothing, `event=reversal_given_up`            | 32      |
+| A copy's wait for the first                               | 25 s                             | `event=bug`, send nothing                          | 33      |
+| Requests in hand (map)                                    | 64 × 64, by the permits          | Can't be hit                                       | 33      |
+| Sweep: pause; age of a row; rows in one statement         | 10 s; 60 s; 100                  | The next run; left alone; run again at once        | 34      |
+| `issuer-sim`: requests and reversals remembered           | 100,000                          | Forget the oldest                                  | 29      |
+
+Two of these depend on others. The lease of 30 s must be longer than an attempt with its commits (16 s, or 22 s if the
+database is slow), or an advice could be on its way twice. The 25 s of a copy lie between the 22 s that the first can take
+and the 30 s after which a connection without a free permit closes.
+
 They fit together like this: an acquirer's client waits 20 s, longer than the 16 s a handler can normally take,
 which is longer than the 10 s an issuer gets. If the replies of the database are slow on their way, the socket
 read of 5 s counts and not the 2 s of a statement. A handler can then take about 22 s, and its answer may come
@@ -895,11 +920,13 @@ message, which no constraint can check.
 
 **Behaviour.** Migrations are in `switch/src/main/resources/db/migration`:
 
-| File                                | Holds                                    | Task |
-| ----------------------------------- | ---------------------------------------- | ---- |
-| `V1__create_issuers_and_routes.sql` | `issuer`, `route`                        | T07  |
-| `V2__create_journal.sql`            | `journal`, `journal_event`, the sequence | T07  |
-| `V3__notify_route_changes.sql`      | The trigger that sends `NOTIFY`          | T09b |
+| File                                | Holds                                                        | Task |
+| ----------------------------------- | ------------------------------------------------------------ | ---- |
+| `V1__create_issuers_and_routes.sql` | `issuer`, `route`                                            | T07  |
+| `V2__create_journal.sql`            | `journal`, `journal_event`, the sequence                     | T07  |
+| `V3__notify_route_changes.sql`      | The trigger that sends `NOTIFY`                              | T09b |
+| `V4__reversal_advice.sql`           | The states of section 30, `saf` and its index (section 31)   | T13  |
+| `V5__acquirer_reversals.sql`        | `reversal` (section 32), the index of the sweep (section 34) | T15  |
 
 `issuer`: `id` (text key, 1 to 20 of `A-Z`, `0-9` and `_`), `host`, `port`.
 
@@ -946,9 +973,10 @@ issuer_transmitted_at)`.
   section 22. Every constraint has a name, so that an error says which rule was broken.
 - An issuer that has journal rows can't be deleted, because of the foreign key.
 
-**Room for later.** Milestone 3 adds states by replacing one `CHECK`. An `0420` can be built from a row alone:
-the card number is stored encrypted, and field 90 takes its STAN and field 7 from the two issuer columns.
-Where an acquirer's `0400` is stored, and the index for finding unfinished rows after a crash, belong to T12.
+**Milestone 3** replaces the `CHECK`s on the states and adds two tables, `saf` (section 31) and `reversal`
+(section 32). An `0420` can be built from a journal row alone: the card number is stored encrypted, and field 90 takes its
+STAN and field 7 from the two issuer columns. A row that went from `FORWARDED` to `REFUSED` keeps those two
+columns although nothing was sent. So the state says whether there is something to reverse, never the columns.
 
 **Failure modes.**
 
@@ -967,8 +995,8 @@ fails it. `CardDataLeakTest` (T10) reads every column of every table.
 
 ## 21. States of an authorization
 
-**Decision.** Four states in milestone 2. A row is inserted in its first state, once the route is known.
-Every later change is a compare-and-set, and every step is one SQL statement that commits by itself.
+**Decision.** Four states in milestone 2; section 30 adds three. A row is inserted in its first state, once the
+route is known. Every later change is a compare-and-set, and every step is one SQL statement that commits by itself.
 
 **Why.** Whether a request may have reached an issuer is the one thing that decides between `91` and `68`, so
 that is what the first state records. Rejected: a `RECEIVED` state before routing. It costs a second commit for
@@ -985,7 +1013,7 @@ each step, which takes more round trips and can fail between the statement and t
 | `APPROVED`  | The issuer answered `00`                                               | Yes\* |
 | `DECLINED`  | The issuer answered another code                                       | Yes   |
 
-\* Until milestone 3, which can reverse it.
+\* Until T15, which can reverse it (sections 30 and 32).
 
 | From        | To          | When                                                         | Sent after the commit         |
 | ----------- | ----------- | ------------------------------------------------------------ | ----------------------------- |
@@ -1032,19 +1060,20 @@ been told that it failed. For the same reason every answer to a valid `0100` is 
 **No answer from the issuer, until T13.** The wait ends after 10 s, or at once if the link is lost. The row
 stays `FORWARDED`, the switch logs `event=issuer_timeout` or `event=issuer_link_lost`, and the acquirer gets
 **no answer**. The switch does not say `91`, because the issuer may have approved, and does not say `68`,
-because it can't yet send the reversal that `68` promises. The acquirer's own timeout covers it. T13 adds the
-state, the `68` and the `0420`. A late `0110` matches nothing and is dropped.
+because it can't yet send the reversal that `68` promises. The acquirer's own timeout covers it. T13 replaces this
+paragraph with section 30. A late `0110` matches nothing and is dropped.
 
 **Failure modes.**
 
 - **A row says `FORWARDED` but nothing was sent:** the commit worked and its confirmation was lost, or the
   switch died in between. The mistake is on the safe side: T15 will reverse something that never happened.
 - **The issuer approved and the update failed.** The row stays `FORWARDED` and nobody is told. Until T15 such a
-  row needs a person. The state makes it easy to find.
+  row needs a person. The state makes it easy to find. The sweep of section 34 then does it.
 - **The issuer approved and only the confirmation of the update was lost** (an interrupt, a broken connection, 5 s
   of silence). The server may commit after the switch has given up, so the row can say `APPROVED` or `DECLINED`
   although nobody was told. Looking for `FORWARDED` rows does not find it. The log has `event=journal_failed` with
-  the row's id; T14 answers a copy of the request from the journal, and T15 must allow for such rows.
+  the row's id. A copy of the request is answered from the journal (section 33), and the acquirer's `0400` reverses it
+  (section 32).
 - **`synchronous_commit` turned off** would let a crash lose a commit that a message already reflects, and a copy
   would then be forwarded again. Each session of the pool asks for `on` itself, which wins over the settings of the
   server, the database and the user. Rejected: a check at the start, because the setting can change afterwards.
@@ -1055,8 +1084,8 @@ session holds the lock until both threads wait for it. An interrupted change giv
 commits it later. `AuthorizationHandlerTest`
 (T09b): each row of the three tables above, and "nothing is sent" for each failure.
 
-**Open questions.** Whether `68` or `94` **from an issuer** counts as a usable answer: T12. Until then any valid
-code but `00` is a decline and is passed on.
+**Open questions.** None. `68` and `94` **from an issuer** are not usable answers (section 30). Until T13 any valid code
+but `00` is a decline and is passed on.
 
 ## 22. Card numbers at rest
 
@@ -1222,7 +1251,8 @@ acquirers can use the same one at the same time.
   once and not in order, and the requests that still wait for the writer are not sent. The writer may still take
   one in that moment; it was reported as `MAYBE_SENT`, so its row stays `FORWARDED`.
   After the 10th fault it is different: requests that are queued then still go out before the last `12` or `30`,
-  and nobody waits for their answers. Their rows stay `FORWARDED`, as after a lost link.
+  and nobody waits for their answers. Their rows stay `FORWARDED`, as after a lost link. Section 31 says why the reversal
+  of such a request does not overtake it.
 - **Closing.** At shutdown the links close at once and not in order: nothing is left to say, and an issuer that
   is slow to hang up would use up the time. A connect under way and the pause between two connects end too.
 
@@ -1393,7 +1423,7 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
   with the row's `id`: `issuer_timeout`, `issuer_link_lost` and `authorization_interrupted`. All are a `WARNING`.
 - **Answers can overtake each other** on a connection. The acquirer matches them by STAN.
 - **An acquirer's `0400`** still gets `91`, on the reader thread and without a row, with
-  `event=reversal_not_forwarded`. It never left the switch and changed nothing. T15 replaces it.
+  `event=reversal_not_forwarded`. It never left the switch and changed nothing. T15 replaces it (section 32).
 - **Half-close.** A peer that ends its output while messages are in hand still gets those answers: the end of
   the input now starts the orderly close of section 15, with its 5 s limit. Rejected: dropping them as in
   milestone 1. That was harmless while every answer was ready at once; now a client that sends and then shuts
@@ -1406,13 +1436,13 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
   3. The issuer links close, then the route listener, then the pool. 2 s for the three together.
 
   Waiting the full 10 s for issuers was rejected: Windows ends the program after about 5 s when its window is
-  closed, and a crash can leave the same rows anyway, so T15 has to handle them.
+  closed, and a crash can leave the same rows anyway, so section 34 has to handle them.
 
 **Failure modes.**
 
 - **A paused reader delays echoes** on that connection as well. A peer with a short echo timeout may hang up.
 - **Old requests.** One that waited in the TCP buffers may be forwarded after its acquirer gave up. The
-  acquirer's reversal covers that (T15).
+  acquirer's reversal covers that (section 32).
 - **An exception in the work** ends with `event=bug`, gives its permit and place back and sends nothing. The
   connection stays open.
 
@@ -1451,7 +1481,7 @@ retransmission. The switch's own clock jumping by months would do the same.
 **Tests.** `TransmissionTimeTest` (T07): the table above; and for a year of random instants, a copy up to 24 hours
 later gives the same result.
 
-**Open questions.** None. T12 uses this for duplicates.
+**Open questions.** None. Sections 32 and 33 use this for reversals and copies.
 
 ## 29. Issuer simulator and the milestone 2 demo
 
@@ -1474,7 +1504,12 @@ not know, which could not show the code `14`.
   balance goes down. Check and change of a balance happen under that card's lock.
 - **Random choices** (`05`, slow answers) depend on the seed and the RRN, not on the order of arrival, so a run
   can be repeated although requests arrive in any order.
-- An `0800` with field 70 = `301` gets `00`. Other requests get `12`. Reversals come in T13, outages in T19.
+- An `0800` with field 70 = `301` gets `00`. Other requests get `12`. Outages come in T19.
+- **Reversals (T13).** An `0420` or `0421` always gets `00`. The simulator remembers its last 100,000 requests by
+  fields 11, 7 and 32, and finds the one to undo by field 90. An approved one gives its amount back to the card, **once**,
+  however often the advice comes. A declined one changes nothing. An unknown one is remembered as reversed, and an
+  `0100` with that key that comes later gets `05`. Finding and changing happen under one lock, since the two
+  can come over two connections. An `0400` still gets `12`: the switch sends none.
 - Bad input is handled as in section 14: an unreadable message or a response is dropped, a bad `0800` or `0100`
   gets `30`. There is no count of faults; a bad frame length closes the connection.
 - **Delays.** Every answer waits `--latency-ms`. An authorization picked by `--slow-percent` waits `--slow-ms`
@@ -1510,10 +1545,10 @@ authorize ok: 1/1 answered, 1 approved
   start and stop the switch once, run `demo/routes.sql` (running it again changes nothing), start the two
   simulators, start the switch, then `authorize` with `--bin 99000101` and with `--bin 99000201`.
 
-**Failure modes.** The simulator does not notice a request it has already seen, so a double send would lower a
-balance twice. That is wanted: T16 finds double sends that way. Two `authorize` runs **at the same time** can still
-meet on one STAN within a second; the later request then gets no answer (section 21) and ends with a timeout. Until T11
-every run started at `000001`, and 17 of 20 pairs of runs, one right after the other, lost the second.
+**Failure modes.** A request that is sent twice lowers the balance twice. That is wanted: T16 finds double sends that way.
+From T13 the simulator notices it, logs `event=request_seen_before` and counts it for tests, but decides it as before.
+Two `authorize` runs **at the same time** can still meet on one STAN within a second. The later request then gets no
+answer (section 21) and ends with a timeout; from T14 it gets `94` if its content differs (section 33). Until T11 every run started at `000001`, and 17 of 20 pairs of runs, one right after the other, lost the second.
 
 **Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizationClientTest`,
 `AuthorizeEndToEndTest` and `CardDataLeakTest` (T10).
@@ -1523,5 +1558,316 @@ issuers against each other. The leak test
 runs the same mix, refused and dropped messages and two database errors, with every logger at its finest level, and
 searches the log and every column for each card, its Base64 and its hex. The database driver logs query parameters
 at that level, so a card number passed to a query shows up in the log even if no column keeps it.
+
+**Open questions.** None.
+
+## 30. No usable answer: `68` and the reversal it promises
+
+**Decision.** If a request may have left the switch and no usable answer came, one statement sets the row to
+`TIMED_OUT` and queues a reversal advice. Only after that commit does the acquirer get `68`.
+
+**Why.** The issuer may have approved, so money may be held that nobody will collect. `68` tells the acquirer that the
+purchase did not happen, and that is true only if the reversal can't be forgotten. So the two are one commit. Rejected:
+`68` first and the advice after it, which a crash between the two turns into held money; `91`, which says that there is
+nothing to reverse; waiting for the issuer to confirm the reversal before the `68`, which can take as long as an outage.
+
+**Behaviour.** Three states are new:
+
+| State       | Means                                                                         | Final |
+| ----------- | ----------------------------------------------------------------------------- | ----- |
+| `TIMED_OUT` | No usable answer. The acquirer was told `68`, or nothing. An advice is queued | No    |
+| `REVERSING` | It was approved, and the acquirer has reversed it. An advice is queued        | No    |
+| `REVERSED`  | The issuer has confirmed the advice                                           | Yes   |
+
+These changes join the table of section 21. `APPROVED` is no longer final:
+
+| From        | To          | When                                                                 | Sent after the commit      | Task     |
+| ----------- | ----------- | -------------------------------------------------------------------- | -------------------------- | -------- |
+| `FORWARDED` | `TIMED_OUT` | No answer in 10 s, link lost, or an answer that is not usable        | `0110` with `68`           | T13      |
+| `FORWARDED` | `TIMED_OUT` | The row was left over (section 34)                                   | Nothing, or `68` to a copy | T14, T15 |
+| `FORWARDED` | `TIMED_OUT` | The acquirer's `0400` came while the switch was waiting (section 32) | `0410` with `00`           | T15      |
+| `APPROVED`  | `REVERSING` | The acquirer's `0400` (section 32)                                   | `0410` with `00`           | T15      |
+| `TIMED_OUT` | `REVERSED`  | The issuer confirmed the advice (section 31)                         | Nothing                    | T13      |
+| `REVERSING` | `REVERSED`  | The same                                                             | Nothing                    | T15      |
+
+- **Every change to `TIMED_OUT` or `REVERSING` adds the `saf` row and the history row in the same statement.** There is no
+  way to one of these states without an advice. `Journal.change` refuses them as a target; they have methods of their own.
+- **The code in the row** is `68` for `TIMED_OUT`. `REVERSING` keeps the `00` and the authorization code. `REVERSED`
+  keeps what it had. `CHECK`s hold this.
+- **The reason** is kept in the `saf` row and in `detail` of the history row: `timeout`, `link_lost`, `unusable_answer`,
+  `acquirer_reversal` or `recovered`. The log events `issuer_timeout` and `issuer_link_lost` stay as they are;
+  `unusable_answer` is new.
+- **`68` and `94` from an issuer are not usable.** `68` means that the issuer itself does not know in time. `94` means that
+  it has seen the request before, but the switch sends each one once, so it does not say what became of it. Both are
+  handled as no answer. Every other code but `00` is a decline and is passed on. Reversing something that was never
+  approved does no harm; passing on a decline for something that was approved does.
+- **A late `0110`** matches nothing (section 25), is dropped with `event=unmatched_response` and changes nothing. If the
+  answer and the deadline meet, the future of section 25 decides; if the answer meets another change of the row, the
+  compare-and-set does. The loser sends nothing.
+- **An interrupt at shutdown** still sends nothing and leaves the row `FORWARDED`. Section 34 finds it.
+- **A failed or unknown commit** sends nothing, as always. The row is then `FORWARDED` or `TIMED_OUT`, and both end well.
+
+**Failure modes.**
+
+- **A `68` that comes after the client has gone.** With a slow database a handler can take about 22 s (section 19), and the
+  client waits 20 s. The `68` is then lost or matches nothing. Nothing depends on it: the advice is queued whether or
+  not anyone reads the `68`. The acquirer's own `0400` gets `00` and queues no second one.
+- **The issuer never got the request.** The advice then reverses nothing. An issuer has to accept that (section 31).
+
+**Tests.** `JournalTest` (T13): every pair of states; no `saf` row without the change and no change without the `saf` row,
+also when the insert into `saf` fails. `AuthorizationHandlerTest` (T13): `68` for a timeout, a lost link, a `68` and a
+`94` from the issuer; when the acquirer reads the `68`, another connection already sees the state and the `saf` row;
+nothing is sent if the statement fails; a late `0110` changes nothing.
+
+**Open questions.** None.
+
+## 31. Reversal advice and the SAF worker
+
+**Decision.** A table `saf` holds one advice for each authorization that has to be undone. One thread for each issuer
+sends them, one at a time, and repeats each until the issuer confirms it.
+
+**Why.** An advice has to survive a crash and an outage, so it lives in the database and not in memory. One at a time for
+each issuer is the simplest thing that keeps issuers apart. Rejected: one worker for all issuers, which one silent
+issuer would stop for 10 s at a time; a worker for each advice, which needs a cap of its own; sending from the
+handler that timed out, which is lost with the process.
+
+**Behaviour.** The table, made by `V4__reversal_advice.sql` (T13):
+
+| Column                     | Type          | Notes                                                                     |
+| -------------------------- | ------------- | ------------------------------------------------------------------------- |
+| `id`                       | `bigint`      | Identity                                                                  |
+| `journal_id`               | `bigint`      | Foreign key, **unique**: an authorization is reversed by one advice, ever |
+| `issuer_id`                | `text`        | Foreign key. Copied from the journal for the index                        |
+| `state`                    | `text`        | `PENDING` or `DONE`. T21 adds `DEAD_LETTER`                               |
+| `reason`                   | `text`        | The five of section 30                                                    |
+| `stan`, `transmitted_at`   | text, instant | Fields 11 and 7 of the advice, from `issuer_stan_seq` and the clock       |
+| `attempts`                 | `integer`     | How often it was claimed                                                  |
+| `next_attempt_at`          | `timestamptz` | Not before this time                                                      |
+| `response_code`            | `text`        | The code that finished it; null until then                                |
+| `created_at`, `updated_at` | `timestamptz` | From the injected `Clock`                                                 |
+
+A partial index `saf_due` on `(issuer_id, next_attempt_at, id)` for `PENDING` rows serves the claim.
+
+- **The message** is built from the journal row: the fields of the `0100`, the card number from `PanVault.reveal`,
+  field 38 if there is one, and field 90 with `0100`, `issuer_stan`, `issuer_transmitted_at` and the acquirer ID. Fields 11
+  and 7 are those of the `saf` row and are **the same in every repeat**, so a late `0430` to the first attempt also
+  confirms it if it arrives while the second waits. The first attempt is an `0420`, every later one an `0421`.
+- **The claim** is one statement. It counts the attempt and moves the next one 30 s ahead, before anything is sent:
+
+```sql
+WITH due AS (
+  SELECT id FROM saf WHERE issuer_id = ? AND state = 'PENDING' AND next_attempt_at <= ?
+  ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+UPDATE saf s SET attempts = s.attempts + 1, next_attempt_at = ?, updated_at = ?
+FROM due, journal j WHERE s.id = due.id AND j.id = s.journal_id
+RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
+```
+
+- **There is no state "being sent".** The 30 s are the lease. If the switch dies after the claim, the row is due again by
+  itself. An attempt takes at most about 16 s with its commits, so an advice is never on its way twice at once. If the
+  switch dies between the claim and the send, the first message the issuer sees is an `0421`. It has to treat it like
+  an `0420`.
+- **The worker** is a virtual thread, `issuer-<id>-saf`. It takes a place at the link, claims, sends, waits up to 10 s
+  for the `0430` and starts again. If the link is down, or nothing is due, it waits 1 s. While the link is down it claims
+  nothing, so no attempt is counted.
+- **A place of its own.** Each issuer has one place in flight for its worker, beside the 256 for purchases. If they shared
+  them, an issuer that answers nothing would be full of purchases, and its reversals would never get in.
+- **What ends an advice:**
+
+| Result                                      | What the switch does                                                                        |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| A matching `0430` with `00` or `94`         | One statement: `saf` to `DONE`, journal to `REVERSED`, history row                          |
+| A matching `0430` with another code         | `event=advice_refused` with the code, in the log and the history. Again after 30 s          |
+| No answer, link lost, not sent, STAN in use | `event=advice_unanswered`. Again after 30 s                                                 |
+| The commit fails or is unknown              | `event=journal_failed`. Again after 30 s if it is still `PENDING`; the issuer sees a repeat |
+| The card number can't be read (section 22)  | `event=advice_unreadable`, `ERROR`. Again after 30 s; the others go on meanwhile            |
+
+- **`94` to an advice counts as done.** Unlike a purchase, an advice is repeated on purpose, and `94` says that the issuer
+  already has it.
+- **Can an `0420` overtake its `0100`?** On one connection, no: the queue keeps the order. Over two connections the switch
+  helps twice. A new connection opens only after the old socket has closed and 1 s has passed, so the `0420` is
+  **written** after the `0100`. And an advice for a request without an answer is due at the earliest **10 s after the `0100`**
+  (`issuer_transmitted_at` plus the answer timeout; field 7 has whole seconds, so it can be up to 1 s less), which gives
+  the issuer time to read what the old connection left. The repeat can't be the safeguard: an issuer that says `00` to the first
+  `0420` never gets a second.
+- **What is left is up to the issuer.** It can still read the two in the wrong order, or the switch can stall for 10 s
+  between its commit and the send. So an issuer has to confirm an advice for a request it does not know with `00`,
+  **remember it, and decline that request if it comes later**. `issuer-sim` does (section 29).
+- **Shutdown.** The workers are interrupted before the links close. An advice in hand stays `PENDING`.
+
+**Failure modes.**
+
+- **An issuer that does not remember** an advice for an unknown request could still hold money in that rare order. The
+  switch can't see it: the late `0110` is dropped. Named, not solved.
+- **An advice that is refused for ever** is repeated every 30 s for ever. Back-off, a limit and `DEAD_LETTER` come in T21.
+- **The queue has no cap,** on purpose: an advice that is turned away is money held for good. In an outage it
+  grows only by what acquirers reverse, at most once for each purchase that was approved before: a request that finds the
+  link down gets `91` and needs no advice. An issuer that is up but silent adds at most 256 in 10 s.
+- **One at a time is slow** for a silent issuer: 10 s for each advice. T18 decides about more workers.
+
+**Tests.** `SafStoreTest` (T13): two claims at once get different rows; not due, other issuer and `DONE` are not claimed;
+finishing twice changes one row; the claim uses `saf_due`. `SafWorkerTest` (T13), against a scripted issuer: every
+field of the `0420`; no `0430`, then an `0421` with the same fields; a restart between claim and answer; each row of
+the table above; a full issuer still gets its advice; nothing is sent before the 10 s; two issuers, one silent.
+`InFlightTest` (T13): the place for the worker is apart from the 256.
+
+**Open questions.** Back-off, the retry cap, dead letters, and when an issuer counts as down: T18.
+
+## 32. An acquirer's `0400`
+
+**Decision.** The switch stores the reversal, answers `00` at once, and passes it to the issuer as an advice through
+SAF. It never sends an `0400` itself.
+
+**Why.** An acquirer that reverses has already decided: nobody can refuse it, so there is no answer to wait for. With
+SAF there is one way for a reversal to reach an issuer, it works while the issuer is down, and it adds no new "outcome
+unknown". The `00` means "the switch has taken this over", and the commit before it makes that true. Rejected: sending
+an `0400` and waiting for its `0410`. Without an answer it would need an `0420` as well, so an issuer could get one
+reversal in two forms, and the switch would need states and recovery for a second kind of waiting.
+
+**Behaviour.** The table `reversal`, made by `V5__acquirer_reversals.sql` (T15), has one row for each `0400` that was
+answered `00`: `id`, `acquirer_id`, `stan`, `transmitted_at`, `journal_id` (foreign key) and `received_at`. The unique
+key `reversal_idempotency_key` covers the acquirer ID, STAN and time of the `0400` itself. It holds no card number: the
+journal row does.
+
+An `0400` is worked on like an `0100`: checks on the reader thread, then a permit and a handler thread (section 27).
+
+1. **Reader thread.** Field 7 and the time in field 90 both have a year (section 28); the acquirer ID in field 90 is
+   that of field 32; the card number is not in field 37 or 42. Else `30`, not stored.
+2. **Is this `0400` known?** Its key is in `reversal`: for the same original, `00` again; for another one, `94`.
+3. **Find the original** in `journal` by the acquirer ID, STAN and time of field 90. That is the unique key of the `0100`.
+4. **Compare** card hash, amount and currency with the original. If one differs, `12` and
+   `event=reversal_mismatch`; nothing changes. There are no partial reversals.
+5. **Do what the state asks for,** in one statement that also adds the `reversal` row:
+
+| The original is                      | Change                                                    | Advice              | Answer |
+| ------------------------------------ | --------------------------------------------------------- | ------------------- | ------ |
+| `APPROVED`                           | To `REVERSING`                                            | Queued, due at once | `00`   |
+| `FORWARDED`                          | To `TIMED_OUT`. The handler that waits then sends nothing | Queued              | `00`   |
+| `TIMED_OUT`, `REVERSING`, `REVERSED` | None: there is an advice already                          | No second one       | `00`   |
+| `DECLINED`, `REFUSED`                | None: nothing is held                                     | None                | `00`   |
+| Not there                            | A journal row for it, `REFUSED` with `91`                 | None                | `00`   |
+
+- **The `0400` came before its `0100`.** The `0400` carries every field that the journal needs, so the switch
+  stores the `0100` that it has not seen, under the key from field 90, with the event `reversed_before_request`. When
+  the `0100` arrives, its insert meets that key, and it is a copy of a request that was answered `91`. It can't be
+  forwarded. `91` is the honest code: the request never left the switch, and there is nothing to reverse. Rejected: a
+  separate list of early reversals that the insert of an `0100` would have to look at, because two sessions that look
+  at the same moment don't see each other; a unique key can't be missed.
+- **The state decides, not the columns.** A row that went from `FORWARDED` to `REFUSED` keeps its `issuer_stan`, although
+  nothing was sent. It stays as history, and no advice is built from it.
+- **A lost race** (the state changed since step 3, or the row or the key has appeared) starts again at step 2. States only
+  move forward, so this ends. After 5 rounds, or 10 s, the switch sends nothing and logs `event=reversal_given_up`.
+- **Any failed commit** sends nothing. The acquirer repeats the `0400`, as it must until it has an answer.
+
+**Failure modes.**
+
+- **The acquirer has `00` and the issuer has not reversed yet.** For as long as an outage lasts, the cardholder's money
+  stays held. The row says `REVERSING`, and that can be counted.
+- **An acquirer that never sends the `0400`.** An approval that it did not hear, because the answer or the commit's
+  confirmation was lost, stays approved. The switch can't tell an answer that was read from one that was lost, so the
+  acquirer has to repeat or reverse whatever it has no answer to. Rejected: a column "answer sent", which costs a second
+  commit for each purchase and still does not show that anybody read it.
+
+**Tests.** `ReversalHandlerTest` (T15): each row of the table, with journal, `saf`, `reversal` and history; `12`, `30` and
+`94`; a refused row with an issuer STAN queues nothing; the `0400` before the `0100`, one after the other and at the same
+time in both orders; the `0400` against an answer that arrives, forced in both orders; a copy of the `0400` after and
+during the first; nothing is sent if the statement fails.
+
+**Open questions.** None.
+
+## 33. Copies of a request
+
+**Decision.** A copy of an `0100` is never forwarded. While the first is being worked on, the copy waits for the same
+result; after that it is answered from the journal. Every copy gets an answer, on its own connection.
+
+**Why.** An acquirer repeats a request because it did not hear the answer, often over a new connection. The first
+connection may be dead, and so may the second, so both are answered. Rejected: the newest copy takes over the reply
+and the first stays silent, which needs an owner for the reply and loses it with the newest connection; reading the
+journal again and again until the row is final, which loads the database just when it is slow.
+
+**Behaviour.** `RequestsInHand` maps an idempotency key to the request that is being worked on and a future of its result
+(code and authorization code, or none).
+
+1. The handler adds its key **before** its first database call. If it is there already, this is a copy in flight.
+2. **A copy in flight** waits for the future, 25 s at most, and gets the same code. No result, because a commit failed or a
+   race was lost, means that the copy gets nothing either. It holds its connection's permit meanwhile, but no place
+   in flight and no database connection.
+3. The first completes the future **after** its commit and removes the entry in a `finally`.
+4. **A copy after that** finds no entry, becomes the first itself, and its insert reports a duplicate. It then reads the
+   row and answers by its state:
+
+| State                                          | Answer to the copy                                                                                                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REFUSED`, `DECLINED`, `APPROVED`, `TIMED_OUT` | The code in the row, with the authorization code if there is one                                                                                         |
+| `REVERSING`, `REVERSED`                        | `68`. Never `00` for something that has been reversed                                                                                                    |
+| `FORWARDED`                                    | Nobody works on it (the entry would show it), so it is left over: to `TIMED_OUT` with an advice, then `68`. If that loses a race, read the row once more |
+
+- **Same key, other content.** Card, amount, currency and processing code are compared with the first, in memory or in
+  the row. If one differs, it is not a copy but another purchase with a used STAN. It gets `94` with
+  `event=key_reused`, and is never forwarded. In flight it waits for the first to be committed, and gets nothing if that
+  fails: only a stored key makes sure that the refusal stays true.
+- **An `APPROVED` or `DECLINED` that nobody was told** (section 21, an unknown commit) needs nothing special. The copy gets
+  the code of the row, and an `0400` reverses it.
+- **A copy of an `0400`** needs no map, because nothing waits for an issuer. Section 32, step 2 answers it.
+- **The map needs no eviction rule.** An entry belongs to a running handler, and the permits cap those at 64 for each of
+  64 connections.
+
+**Failure modes.**
+
+- **An acquirer that repeats on the same connection** gets the same answer twice and has to drop the second.
+- **A `94` for a reused STAN** can be taken for the answer to the first purchase if both have the same amount and
+  RRN. That is the acquirer's fault to avoid; the card number that would tell them apart is not in an answer.
+- **Rows made with other card keys** can't be compared (section 22). The switch sends nothing, `event=card_key_changed`.
+
+**Tests.** `RequestsInHandTest` (T14): entry before the first call, gone after every kind of ending; a copy that comes
+while the first finishes gets a result either way, forced in both orders. `AuthorizationHandlerTest` (T14): a copy in
+flight on the same and on another connection, one of which closes; a copy after each state; a reused key in flight and
+after; a failed commit gives nothing to anyone; the issuer gets the request once in every case.
+
+**Open questions.** None.
+
+## 34. Unfinished rows: after a crash and after a failed commit
+
+**Decision.** A sweep looks every 10 s for rows that have been `FORWARDED` for more than 60 s, and times them out as
+section 30 does. There is no separate recovery at the start.
+
+**Why.** A crash is not the only thing that leaves such rows. A shutdown that interrupts handlers and an update that failed
+do too, and the second needs no restart to happen. One mechanism for all is tested all the time. Rejected: recovery at the
+start only, which leaves the second kind for ever; asking the issuer what became of the request, for which this
+message subset has no message.
+
+**Behaviour.** What can be unfinished, and who finishes it:
+
+| Row                                         | Means                                       | Finished by                                       |
+| ------------------------------------------- | ------------------------------------------- | ------------------------------------------------- |
+| No row                                      | The insert did not commit. Nothing was sent | Nobody. A copy is handled as new                  |
+| `FORWARDED`                                 | It may have reached the issuer              | The sweep, a copy (33) or an `0400` (32)          |
+| `TIMED_OUT`, `REVERSING`                    | There is an advice, by the same commit      | The SAF worker (31). Nothing to do at a start     |
+| `saf` `PENDING`, claimed                    | Sent or not, unknown                        | The SAF worker, when the 30 s are over            |
+| `APPROVED`, `DECLINED`, and nobody was told | The commit worked, the answer was lost      | A copy or an `0400`. The switch can't see it (32) |
+
+- **The sweep** changes at most 100 rows in one statement, oldest first, with `FOR UPDATE SKIP LOCKED`, and goes on at once
+  if it found 100. Reason `recovered`, `event=recovered` with the count. The acquirer is told nothing: its connection
+  is gone, or its handler has given up.
+- **Index:** `journal_unfinished` on `(updated_at)`, only for `FORWARDED` rows, made by `V5`. It stays small, because nearly
+  every row leaves that state within seconds.
+- **60 s** is well over the 22 s that a handler can take. If it were ever too short, nothing breaks: the handler loses the
+  compare-and-set and sends nothing.
+- **An update that is still running on the server** when the sweep comes (section 21) holds the lock of its row, and
+  `SKIP LOCKED` passes it by. If it commits, the row is no longer `FORWARDED`.
+- **Thread.** One platform thread, `journal-sweep`. It starts with the switch, runs once at the start, and ends before the
+  pool closes. A failure is logged as `journal_failed`, and the next run tries again.
+
+**Failure modes.**
+
+- **A purchase is reversed that never reached the issuer.** Harmless (section 31).
+- **Two switches on one database.** Not supported. The compare-and-sets keep the rows right, but one could time out
+  what the other waits for.
+- **The clock jumps back.** Rows are found later by as much. If it jumps ahead, they are found too early, as above.
+
+**Tests.** `RecoveryTest` (T15): the switch is stopped with requests in flight and started again: each gets one advice
+and ends as `REVERSED`; an update that fails while the switch runs is finished without a restart; young rows are left
+alone; more than 100 rows; the sweep against an answer that arrives, forced in both orders; the query uses its
+index. `ChaosTest` (T16): slow answers, copies and reversals at random, and the balances agree in the end.
 
 **Open questions.** None.

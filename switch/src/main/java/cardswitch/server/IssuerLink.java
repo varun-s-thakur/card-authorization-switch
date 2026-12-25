@@ -117,6 +117,15 @@ final class IssuerLink implements AutoCloseable {
   }
 
   /**
+   * Takes the place that is kept for reversal advices. Never waits.
+   *
+   * @return empty if the link is down or the place is taken
+   */
+  Optional<InFlight.Place> tryAcquireAdvice() {
+    return session.flatMap(open -> open.requests.tryAcquireAdvice(open.connection::send));
+  }
+
+  /**
    * Closes the connection, which ends every wait for an answer, and makes no other. Returns at
    * once; {@link IssuerLinks#close()} waits for the threads.
    */
@@ -130,6 +139,10 @@ final class IssuerLink implements AutoCloseable {
 
   int freePlaces() {
     return inFlight.freePlaces();
+  }
+
+  int freeAdvicePlaces() {
+    return inFlight.freeAdvicePlaces();
   }
 
   private boolean isStopping() {

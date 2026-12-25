@@ -5,14 +5,13 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 
 import cardswitch.iso.Pan;
 import cardswitch.iso.ResponseCode;
-import cardswitch.iso.SampleMessages;
 import cardswitch.server.Await;
 import cardswitch.server.Logs;
 import cardswitch.server.card.PanVault;
 import cardswitch.server.card.ProtectedPan;
-import cardswitch.server.card.TestKeys;
 import cardswitch.server.journal.InsertResult.Inserted;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -22,13 +21,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
@@ -36,20 +35,22 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** The states of docs/design.md section 21, against a real PostgreSQL. */
+/** The states of docs/design.md sections 21 and 30, against a real PostgreSQL. */
 class JournalTest {
 
-  private static final Instant SENT = Instant.parse("2026-12-24T09:59:58Z");
   private static final Instant FORWARDED_AT = Instant.parse("2026-12-24T10:00:00Z");
   private static final Instant INSERTED_AT = Instant.parse("2026-12-24T10:00:00.123456Z");
   private static final Instant CHANGED_AT = Instant.parse("2026-12-24T10:00:01.5Z");
 
-  private static final PanVault VAULT = TestKeys.vault();
-  private static final Pan CARD = SampleMessages.card();
-  private static final AtomicInteger STAN = new AtomicInteger();
+  private static final Duration ANSWER_TIMEOUT = Duration.ofSeconds(10);
+
+  private static final PanVault VAULT = StoredRequests.VAULT;
+  private static final Pan CARD = StoredRequests.CARD;
 
   private static TestDatabase server;
   private static Database database;
@@ -69,8 +70,12 @@ class JournalTest {
                 .socketTimeout(Duration.ofSeconds(50))
                 .build());
     server.run("INSERT INTO issuer VALUES ('BANK_A', '127.0.0.1', 9001)");
-    journal = new Journal(database, Clock.fixed(INSERTED_AT, ZoneOffset.UTC));
-    later = new Journal(database, Clock.fixed(CHANGED_AT, ZoneOffset.UTC));
+    journal = journalAt(INSERTED_AT);
+    later = journalAt(CHANGED_AT);
+  }
+
+  private static Journal journalAt(Instant now) {
+    return new Journal(database, Clock.fixed(now, ZoneOffset.UTC), ANSWER_TIMEOUT);
   }
 
   @AfterAll
@@ -80,7 +85,7 @@ class JournalTest {
 
   @Test
   void forwarded_isStoredInFull_withItsEvent() {
-    Authorization request = newRequest();
+    Authorization request = StoredRequests.next();
 
     Inserted inserted = (Inserted) journal.insertForwarded(request, "BANK_A", FORWARDED_AT);
 
@@ -96,7 +101,7 @@ class JournalTest {
 
   @Test
   void refusedWithoutARoute_isStoredInFull_andTakesNoTraceNumber() {
-    Authorization request = newRequest();
+    Authorization request = StoredRequests.next();
     String lastNumber = lastTraceNumber();
 
     Inserted inserted =
@@ -118,7 +123,7 @@ class JournalTest {
     Inserted inserted =
         (Inserted)
             journal.insertRefused(
-                newRequest(), Optional.of("BANK_A"), ResponseCode.ISSUER_UNAVAILABLE);
+                StoredRequests.next(), Optional.of("BANK_A"), ResponseCode.ISSUER_UNAVAILABLE);
 
     assertThat(row(inserted.id()))
         .containsEntry("issuer_id", "BANK_A")
@@ -127,7 +132,7 @@ class JournalTest {
 
   @Test
   void storedCard_isReadableWithTheKeysAndTheRow_only() {
-    Authorization request = newRequest();
+    Authorization request = StoredRequests.next();
 
     long id = ((Inserted) journal.insertForwarded(request, "BANK_A", FORWARDED_AT)).id();
 
@@ -172,11 +177,15 @@ class JournalTest {
             event("2026-12-24 10:00:01.5+00", "state_changed", "FORWARDED", to.name()));
   }
 
+  private static final Set<JournalState> NEED_AN_ADVICE =
+      Set.of(JournalState.TIMED_OUT, JournalState.REVERSING, JournalState.REVERSED);
+
   static Stream<Arguments> forbiddenChanges() {
     return Stream.of(JournalState.values())
         .flatMap(from ->
             Stream.of(JournalState.values())
-                .filter(to -> !from.canBecome(to))
+                // The last three have methods of their own, which write to saf too.
+                .filter(to -> !from.canBecome(to) || NEED_AN_ADVICE.contains(to))
                 .map(to -> Arguments.of(from, to)));
   }
 
@@ -193,7 +202,8 @@ class JournalTest {
   }
 
   static Stream<Arguments> staleChanges() {
-    return Stream.of(JournalState.REFUSED, JournalState.APPROVED, JournalState.DECLINED)
+    return Stream.of(JournalState.values())
+        .filter(actual -> actual != JournalState.FORWARDED)
         .flatMap(actual ->
             Stream.of(JournalState.REFUSED, JournalState.APPROVED, JournalState.DECLINED)
                 .map(to -> Arguments.of(actual, to)));
@@ -218,9 +228,142 @@ class JournalTest {
     assertThat(events(id)).hasSize(eventsBefore + 1).last().isEqualTo(lost);
   }
 
+  @ParameterizedTest
+  @CsvSource({
+    "TIMEOUT, timeout",
+    "LINK_LOST, link_lost",
+    "UNUSABLE_ANSWER, unusable_answer",
+  })
+  void timeOut_isStoredWithItsAdviceAndItsEvent(ReversalReason reason, String stored) {
+    long id = inState(JournalState.FORWARDED);
+    Map<String, String> expected = row(id);
+
+    assertThat(later.timeOut(id, reason)).isEqualTo(new ChangeResult.Changed());
+
+    expected.put("state", "TIMED_OUT");
+    expected.put("response_code", "68");
+    expected.put("updated_at", "2026-12-24 10:00:01.5+00");
+    assertThat(row(id)).isEqualTo(expected);
+    Map<String, String> changed =
+        event("2026-12-24 10:00:01.5+00", "state_changed", "FORWARDED", "TIMED_OUT");
+    changed.put("detail", stored);
+    assertThat(events(id)).hasSize(2).last().isEqualTo(changed);
+    Map<String, String> advice = advices(id).getFirst();
+    assertThat(advice.remove("id")).isNotNull();
+    Map<String, String> queued = new LinkedHashMap<>();
+    queued.put("journal_id", Long.toString(id));
+    queued.put("issuer_id", "BANK_A");
+    queued.put("state", "PENDING");
+    queued.put("reason", stored);
+    queued.put("stan", lastTraceNumber());
+    queued.put("transmitted_at", "2026-12-24 10:00:01+00");
+    queued.put("attempts", "0");
+    // Ten seconds after field 7 of the 0100, not after the end of the wait.
+    queued.put("next_attempt_at", "2026-12-24 10:00:10+00");
+    queued.put("response_code", null);
+    queued.put("created_at", "2026-12-24 10:00:01.5+00");
+    queued.put("updated_at", "2026-12-24 10:00:01.5+00");
+    assertThat(advice).isEqualTo(queued);
+    assertThat(advices(id)).hasSize(1);
+  }
+
+  @Test
+  void adviceOfARequestThatHadItsTime_isDueAtOnce() {
+    long id = inState(JournalState.FORWARDED);
+
+    assertThat(
+            journalAt(Instant.parse("2026-12-24T10:00:10.75Z")).timeOut(id, ReversalReason.TIMEOUT))
+        .isEqualTo(new ChangeResult.Changed());
+
+    assertThat(advices(id).getFirst())
+        .containsEntry("next_attempt_at", "2026-12-24 10:00:10.75+00");
+  }
+
+  @ParameterizedTest
+  @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "FORWARDED")
+  void timeOutOfARowThatHasMovedOn_queuesNothing(JournalState actual) {
+    long id = inState(actual);
+    Map<String, String> before = row(id);
+    List<Map<String, String>> advicesBefore = advices(id);
+
+    assertThat(later.timeOut(id, ReversalReason.TIMEOUT)).isEqualTo(new ChangeResult.LostRace());
+
+    assertThat(row(id)).isEqualTo(before);
+    assertThat(advices(id)).isEqualTo(advicesBefore);
+    Map<String, String> lost = event("2026-12-24 10:00:01.5+00", "lost_race", null, null);
+    lost.put("detail", "wanted FORWARDED to TIMED_OUT");
+    assertThat(events(id)).last().isEqualTo(lost);
+  }
+
+  /** The promise of the 68: no state without its advice. */
+  @Test
+  void adviceThatCantBeQueued_leavesTheStateAsItWas() throws Exception {
+    long id = inState(JournalState.FORWARDED);
+    Map<String, String> before = row(id);
+    server.run(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS"
+            + " $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$");
+    server.run(
+        "CREATE TRIGGER refuse BEFORE INSERT ON saf FOR EACH ROW WHEN (NEW.journal_id = "
+            + id
+            + ") EXECUTE FUNCTION refuse()");
+    try (Logs logs = Logs.of(Journal.class)) {
+      assertThat(later.timeOut(id, ReversalReason.TIMEOUT)).isEqualTo(new ChangeResult.Failed());
+
+      assertOnlyFailure(logs, "time_out", "P0001", "PSQLException");
+    } finally {
+      server.run("DROP FUNCTION refuse CASCADE");
+    }
+
+    assertThat(row(id)).isEqualTo(before);
+    assertThat(events(id)).hasSize(1);
+    assertThat(advices(id)).isEmpty();
+  }
+
+  /** The answer and the deadline meet: both have found the row as FORWARDED. */
+  @Test
+  void timeOutAndAnAnswerAtOnce_oneWins_andOnlyATimeOutQueuesAnAdvice() throws Exception {
+    long id = inState(JournalState.FORWARDED);
+    try (Connection holder = server.connect()) {
+      holder.setAutoCommit(false);
+      TestDatabase.run(holder, "SELECT id FROM journal WHERE id = " + id + " FOR UPDATE");
+
+      List<ChangeResult> results =
+          race(
+              () -> later.timeOut(id, ReversalReason.TIMEOUT),
+              () -> change(id, JournalState.APPROVED),
+              holder);
+
+      assertThat(results)
+          .containsExactlyInAnyOrder(new ChangeResult.Changed(), new ChangeResult.LostRace());
+      boolean timedOut = results.getFirst() instanceof ChangeResult.Changed;
+      assertThat(row(id)).containsEntry("state", timedOut ? "TIMED_OUT" : "APPROVED");
+      assertThat(advices(id)).hasSize(timedOut ? 1 : 0);
+    }
+  }
+
+  @Test
+  void twoTimeOutsAtOnce_queueOneAdvice() throws Exception {
+    long id = inState(JournalState.FORWARDED);
+    try (Connection holder = server.connect()) {
+      holder.setAutoCommit(false);
+      TestDatabase.run(holder, "SELECT id FROM journal WHERE id = " + id + " FOR UPDATE");
+
+      List<ChangeResult> results =
+          race(
+              () -> later.timeOut(id, ReversalReason.TIMEOUT),
+              () -> later.timeOut(id, ReversalReason.LINK_LOST),
+              holder);
+
+      assertThat(results)
+          .containsExactlyInAnyOrder(new ChangeResult.Changed(), new ChangeResult.LostRace());
+    }
+    assertThat(advices(id)).hasSize(1);
+  }
+
   @Test
   void sameKeyAgain_isADuplicate_whateverTheRest() {
-    Authorization first = newRequest();
+    Authorization first = StoredRequests.next();
     long id = ((Inserted) journal.insertForwarded(first, "BANK_A", FORWARDED_AT)).id();
     Map<String, String> before = row(id);
 
@@ -236,7 +379,7 @@ class JournalTest {
   /** Both inserts wait for a third that has the same key; its rollback lets them race. */
   @Test
   void twoThreadsInsertOneKey_oneRowExists() throws Exception {
-    Authorization request = newRequest();
+    Authorization request = StoredRequests.next();
     try (Connection holder = server.connect()) {
       holder.setAutoCommit(false);
       TestDatabase.run(holder, insertByHand(request));
@@ -292,7 +435,7 @@ class JournalTest {
     Instant nextSecond = FORWARDED_AT.plusSeconds(1);
 
     List<String> numbers =
-        Stream.generate(() -> journal.insertForwarded(newRequest(), "BANK_A", nextSecond))
+        Stream.generate(() -> journal.insertForwarded(StoredRequests.next(), "BANK_A", nextSecond))
             .limit(2)
             .map(result -> ((Inserted) result).issuerStan().orElseThrow())
             .toList();
@@ -334,7 +477,7 @@ class JournalTest {
 
   @Test
   void rowTheDatabaseRefuses_fails_withoutItsTextInTheLog() {
-    Authorization good = newRequest();
+    Authorization good = StoredRequests.next();
     Authorization bad =
         new Authorization(
             good.key(), good.pan(), "000000", 1, "840", "150817", "1223", "SECRET", "T", "M");
@@ -410,11 +553,12 @@ class JournalTest {
       try (Database open = Database.open(stopped.config().build());
           Logs logs = Logs.of(Journal.class)) {
         stopped.run("INSERT INTO issuer VALUES ('BANK_A', '127.0.0.1', 9001)");
-        Journal used = new Journal(open, Clock.fixed(INSERTED_AT, ZoneOffset.UTC));
-        Inserted before = (Inserted) used.insertForwarded(newRequest(), "BANK_A", FORWARDED_AT);
+        Journal used = new Journal(open, Clock.fixed(INSERTED_AT, ZoneOffset.UTC), ANSWER_TIMEOUT);
+        Inserted before =
+            (Inserted) used.insertForwarded(StoredRequests.next(), "BANK_A", FORWARDED_AT);
         own.stop();
 
-        assertThat(used.insertForwarded(newRequest(), "BANK_A", FORWARDED_AT))
+        assertThat(used.insertForwarded(StoredRequests.next(), "BANK_A", FORWARDED_AT))
             .isEqualTo(new InsertResult.Failed());
         assertThat(changeIn(open, before.id())).isEqualTo(new ChangeResult.Failed());
 
@@ -478,7 +622,7 @@ class JournalTest {
   }
 
   private static ChangeResult changeIn(Database other, long id) {
-    return new Journal(other, Clock.fixed(CHANGED_AT, ZoneOffset.UTC))
+    return new Journal(other, Clock.fixed(CHANGED_AT, ZoneOffset.UTC), ANSWER_TIMEOUT)
         .change(
             id,
             JournalState.FORWARDED,
@@ -488,13 +632,36 @@ class JournalTest {
   }
 
   private static long inState(JournalState state) {
-    long id = ((Inserted) journal.insertForwarded(newRequest(), "BANK_A", FORWARDED_AT)).id();
-    if (state != JournalState.FORWARDED) {
-      ChangeResult result =
-          journal.change(id, JournalState.FORWARDED, state, codeFor(state), authCodeFor(state));
-      assertThat(result).isEqualTo(new ChangeResult.Changed());
-    }
+    long id =
+        ((Inserted) journal.insertForwarded(StoredRequests.next(), "BANK_A", FORWARDED_AT)).id();
+    ChangeResult result =
+        switch (state) {
+          case FORWARDED -> new ChangeResult.Changed();
+          case REFUSED, APPROVED, DECLINED ->
+              journal.change(id, JournalState.FORWARDED, state, codeFor(state), authCodeFor(state));
+          case TIMED_OUT -> journal.timeOut(id, ReversalReason.TIMEOUT);
+          case REVERSING, REVERSED -> byHand(id, state);
+        };
+    assertThat(result).isEqualTo(new ChangeResult.Changed());
     return id;
+  }
+
+  /** Nothing in Journal leads to these two. */
+  private static ChangeResult byHand(long id, JournalState state) {
+    try {
+      server.run(
+          "UPDATE journal SET state = '"
+              + state
+              + "', response_code = '00', auth_code = 'A1B2C3' WHERE id = "
+              + id);
+      return new ChangeResult.Changed();
+    } catch (SQLException e) {
+      throw new AssertionError("the test's own update failed", e);
+    }
+  }
+
+  private static List<Map<String, String>> advices(long id) {
+    return server.rows("SELECT * FROM saf WHERE journal_id = " + id);
   }
 
   private static ResponseCode codeFor(JournalState state) {
@@ -503,23 +670,6 @@ class JournalTest {
 
   private static Optional<String> authCodeFor(JournalState state) {
     return state == JournalState.APPROVED ? Optional.of("A1B2C3") : Optional.empty();
-  }
-
-  /** The sample request with a trace number of its own. */
-  private static Authorization newRequest() {
-    IdempotencyKey key =
-        new IdempotencyKey("123456", String.format("%06d", STAN.incrementAndGet()), SENT);
-    return new Authorization(
-        key,
-        VAULT.protect(CARD, key.panContext()),
-        "000000",
-        12_345,
-        "840",
-        "150817",
-        "1223",
-        "REF000000001",
-        "TERM0001",
-        "SAMPLE MERCHANT");
   }
 
   private static String insertByHand(Authorization request) {
@@ -594,7 +744,10 @@ class JournalTest {
   }
 
   private static String lastTraceNumber() {
-    return server.rows("SELECT last_value FROM issuer_stan_seq").getFirst().get("last_value");
+    return server
+        .rows("SELECT lpad(last_value::text, 6, '0') AS last FROM issuer_stan_seq")
+        .getFirst()
+        .get("last");
   }
 
   private static String hex(byte[] bytes) {

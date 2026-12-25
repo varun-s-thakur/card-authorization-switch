@@ -11,9 +11,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -62,15 +64,42 @@ public final class Journal {
       SELECT id, ?, 'state_changed', from_state, to_state FROM changed
       """;
 
+  /**
+   * The state, the advice that undoes the request and the history row, all or none. The advice
+   * waits until the issuer has had its time for the {@code 0100}: over a new connection it could be
+   * read first (docs/design.md section 31).
+   */
+  private static final String TIME_OUT =
+      """
+      WITH changed AS (
+        UPDATE journal SET state = 'TIMED_OUT', response_code = '68', updated_at = ?
+        WHERE id = ? AND state = 'FORWARDED'
+        RETURNING id, issuer_id, issuer_transmitted_at,
+          old.state AS from_state, new.state AS to_state),
+      queued AS (
+        INSERT INTO saf (journal_id, issuer_id, state, reason, stan, transmitted_at, attempts,
+                         next_attempt_at, created_at, updated_at)
+        SELECT id, issuer_id, 'PENDING', ?, lpad(nextval('issuer_stan_seq')::text, 6, '0'), ?, 0,
+               greatest(?, issuer_transmitted_at + make_interval(secs => ?)), ?, ? FROM changed)
+      INSERT INTO journal_event (journal_id, at, event, from_state, to_state, detail)
+      SELECT id, ?, 'state_changed', from_state, to_state, ? FROM changed
+      """;
+
   private static final String ADD_EVENT =
       "INSERT INTO journal_event (journal_id, at, event, detail) VALUES (?, ?, ?, ?)";
 
   private final Database database;
   private final Clock clock;
+  private final Duration answerTimeout;
 
-  public Journal(Database database, Clock clock) {
+  /**
+   * @param answerTimeout how long an issuer has for its answer. No advice is due sooner than this
+   *     after the request it undoes
+   */
+  public Journal(Database database, Clock clock, Duration answerTimeout) {
     this.database = Objects.requireNonNull(database, "database");
     this.clock = Objects.requireNonNull(clock, "clock");
+    this.answerTimeout = Objects.requireNonNull(answerTimeout, "answerTimeout");
   }
 
   /**
@@ -150,7 +179,7 @@ public final class Journal {
             : new InsertResult.Duplicate();
       }
     } catch (SQLException e) {
-      logFailure("insert", "stan=" + key.stan(), e);
+      logFailure(LOG, "insert", "stan=" + key.stan(), e);
       return new InsertResult.Failed();
     }
   }
@@ -160,12 +189,12 @@ public final class Journal {
    * {@code lost_race} event.
    *
    * @param authCode field 38; an approval needs one
-   * @throws IllegalArgumentException if design section 21 does not allow the change: a bug of the
-   *     caller
+   * @throws IllegalArgumentException if design section 21 does not allow the change, or if it
+   *     writes to {@code saf} too and so has a method of its own: a bug of the caller
    */
   public ChangeResult change(
       long id, JournalState from, JournalState to, ResponseCode code, Optional<String> authCode) {
-    if (!from.canBecome(to)) {
+    if (!from.canBecome(to) || to.changesSaf()) {
       throw new IllegalArgumentException("not allowed: " + from + " to " + to);
     }
     OffsetDateTime now = utc(clock.instant());
@@ -182,10 +211,46 @@ public final class Journal {
       change.setObject(++i, now);
       changed = change.executeUpdate();
     } catch (SQLException e) {
-      logFailure("change", "id=" + id, e);
+      logFailure(LOG, "change", "id=" + id, e);
       return new ChangeResult.Failed();
     }
-    if (changed == 0) {
+    return changed(changed, id, from, to);
+  }
+
+  /**
+   * No usable answer came for a request that may have reached the issuer. Sets the row to {@code
+   * TIMED_OUT} and queues the reversal advice in the same statement, if the row is still {@code
+   * FORWARDED}. If it is not, it stays as it is and gets a {@code lost_race} event.
+   */
+  public ChangeResult timeOut(long id, ReversalReason reason) {
+    Instant now = clock.instant();
+    OffsetDateTime nowUtc = utc(now);
+    int changed;
+    try (Connection connection = database.connection();
+        PreparedStatement timeOut = connection.prepareStatement(TIME_OUT)) {
+      int i = 0;
+      timeOut.setObject(++i, nowUtc);
+      timeOut.setLong(++i, id);
+      timeOut.setString(++i, reason.stored());
+      // Field 7 of the advice, so whole seconds.
+      timeOut.setObject(++i, utc(now.truncatedTo(ChronoUnit.SECONDS)));
+      timeOut.setObject(++i, nowUtc);
+      timeOut.setDouble(++i, answerTimeout.toMillis() / 1000.0);
+      timeOut.setObject(++i, nowUtc);
+      timeOut.setObject(++i, nowUtc);
+      timeOut.setObject(++i, nowUtc);
+      timeOut.setString(++i, reason.stored());
+      changed = timeOut.executeUpdate();
+    } catch (SQLException e) {
+      logFailure(LOG, "time_out", "id=" + id, e);
+      return new ChangeResult.Failed();
+    }
+    return changed(changed, id, JournalState.FORWARDED, JournalState.TIMED_OUT);
+  }
+
+  /** What the row count of a compare-and-set means. */
+  private ChangeResult changed(int rows, long id, JournalState from, JournalState to) {
+    if (rows == 0) {
       LOG.log(WARNING, "event=lost_race id=" + id + " from=" + from + " to=" + to);
       addEvent(id, "lost_race", "wanted " + from + " to " + to);
       return new ChangeResult.LostRace();
@@ -209,13 +274,13 @@ public final class Journal {
       add.setString(4, detail);
       add.executeUpdate();
     } catch (SQLException e) {
-      logFailure("add_event", "id=" + id, e);
+      logFailure(LOG, "add_event", "id=" + id, e);
     }
   }
 
   /** Never the text of the error, nor the exception itself: they can quote the row. */
-  private static void logFailure(String step, String which, SQLException e) {
-    LOG.log(
+  static void logFailure(System.Logger log, String step, String which, SQLException e) {
+    log.log(
         ERROR,
         "event=journal_failed step="
             + step
@@ -227,7 +292,7 @@ public final class Journal {
             + e.getClass().getSimpleName());
   }
 
-  private static OffsetDateTime utc(Instant instant) {
+  static OffsetDateTime utc(Instant instant) {
     return instant.atOffset(ZoneOffset.UTC);
   }
 }

@@ -52,7 +52,8 @@ public final class IssuerSim implements AutoCloseable {
             config.balance(),
             config.limit(),
             config.declinePercent(),
-            config.seed());
+            config.seed(),
+            config.keptRequests());
     this.responder = new Responder(config, rules);
     this.permits = new Semaphore(config.maxConnections());
     this.acceptor = Thread.ofVirtual().name("issuer-accept").unstarted(this::accept);
@@ -97,6 +98,11 @@ public final class IssuerSim implements AutoCloseable {
   /** What a card has left; empty for a card this issuer does not have. */
   public OptionalLong balance(Pan card) {
     return rules.balance(card);
+  }
+
+  /** How many authorizations came that had come before. A correct switch causes none. */
+  public long requestsSeenBefore() {
+    return rules.requestsSeenBefore();
   }
 
   /** The last decisions, the oldest first. A request is here before its answer is sent. */

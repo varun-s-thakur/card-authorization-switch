@@ -51,8 +51,15 @@ final class InFlight {
   private static final Set<Field> ALWAYS_COMPARED =
       Set.of(Field.STAN, Field.TRANSMISSION_DATE_TIME);
 
+  /** For the reversal advices of the issuer, which are sent one at a time. */
+  static final int ADVICE_PLACES = 1;
+
   // Taken without waiting: when none is free, the request is refused.
   private final Semaphore places;
+
+  // Apart from the others. An issuer that answers nothing fills those with purchases, and its
+  // reversals would never get in.
+  private final Semaphore advicePlaces = new Semaphore(ADVICE_PLACES);
 
   InFlight(int maxPlaces) {
     this.places = new Semaphore(maxPlaces);
@@ -71,6 +78,10 @@ final class InFlight {
 
   int freePlaces() {
     return places.availablePermits();
+  }
+
+  int freeAdvicePlaces() {
+    return advicePlaces.availablePermits();
   }
 
   /** Whether a response is of the type that answers a request. */
@@ -129,10 +140,29 @@ final class InFlight {
      * @return empty if none is free or the connection has ended
      */
     Optional<Place> tryAcquire(Sender sender) {
-      if (linkLost || !places.tryAcquire()) {
+      return tryAcquire(places, sender);
+    }
+
+    /** The same for the place that only a reversal advice may take. */
+    Optional<Place> tryAcquireAdvice(Sender sender) {
+      return tryAcquire(advicePlaces, sender);
+    }
+
+    private Optional<Place> tryAcquire(Semaphore from, Sender sender) {
+      if (linkLost || !from.tryAcquire()) {
         return Optional.empty();
       }
-      return Optional.of(new Place(this, sender));
+      Optional<Place> taken = Optional.empty();
+      try {
+        taken = Optional.of(new Place(this, from, sender));
+        return taken;
+      } finally {
+        // Out of memory: nobody holds the place, so nobody else would give it back. There is only
+        // one for the advices.
+        if (taken.isEmpty()) {
+          from.release();
+        }
+      }
     }
 
     /** Remembers an echo that is about to be sent, so that its answer is known. */
@@ -182,10 +212,6 @@ final class InFlight {
       return waiting.size();
     }
 
-    private void release() {
-      places.release();
-    }
-
     private Match matchEcho(Optional<IsoMessage> lastEcho, IsoMessage response) {
       IsoMessage sent = lastEcho.orElseThrow();
       if (!response.get(Field.STAN).equals(sent.get(Field.STAN))) {
@@ -207,12 +233,14 @@ final class InFlight {
   static final class Place implements AutoCloseable {
 
     private final Requests requests;
+    private final Semaphore takenFrom;
     private final Sender sender;
     private final AtomicBoolean used = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    private Place(Requests requests, Sender sender) {
+    private Place(Requests requests, Semaphore takenFrom, Sender sender) {
       this.requests = requests;
+      this.takenFrom = takenFrom;
       this.sender = sender;
     }
 
@@ -266,7 +294,7 @@ final class InFlight {
     @Override
     public void close() {
       if (closed.compareAndSet(false, true)) {
-        requests.release();
+        takenFrom.release();
       }
     }
   }

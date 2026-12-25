@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 @Timeout(60)
 class InFlightTest {
@@ -258,6 +259,54 @@ class InFlightTest {
     assertThat(two.freePlaces()).as("closed twice, given back once").isEqualTo(1);
     second.close();
     assertThat(two.freePlaces()).isEqualTo(2);
+  }
+
+  /** The other way round too: an advice takes nothing from the purchases. */
+  @Test
+  void placeForAnAdvice_isApartFromTheOthers() {
+    InFlight two = new InFlight(2);
+    InFlight.Requests connection = two.newConnection();
+    Place first = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
+    Place second = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
+    assertThat(two.freePlaces()).as("every place is taken").isZero();
+
+    Place advice = connection.tryAcquireAdvice(_ -> SendResult.NOT_SENT).orElseThrow();
+    assertThat(connection.tryAcquireAdvice(_ -> SendResult.NOT_SENT)).as("one only").isEmpty();
+    assertThat(two.newConnection().tryAcquireAdvice(_ -> SendResult.NOT_SENT))
+        .as("one for the issuer, not for the connection")
+        .isEmpty();
+
+    advice.close();
+    advice.close();
+    assertThat(two.freeAdvicePlaces()).as("closed twice, given back once").isEqualTo(1);
+    assertThat(two.freePlaces()).as("given back to where it came from").isZero();
+    first.close();
+    second.close();
+    assertThat(two.freePlaces()).isEqualTo(2);
+    assertThat(two.freeAdvicePlaces()).isEqualTo(1);
+  }
+
+  @Test
+  void lostLink_givesNoPlaceForAnAdvice() {
+    requests.linkLost();
+
+    assertThat(requests.tryAcquireAdvice(_ -> SendResult.MAYBE_SENT)).isEmpty();
+    assertThat(inFlight.freeAdvicePlaces()).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @EnumSource(names = {"REVERSAL_ADVICE", "REVERSAL_ADVICE_REPEAT"})
+  void adviceAndItsRepeat_areAnsweredBy0430_withTheSameField90(Mti type) throws Exception {
+    IsoMessage advice = SampleMessages.of(type);
+    Future<IssuerReply> reply = exchange(advice);
+    String otherOriginal =
+        advice.get(Field.ORIGINAL_DATA_ELEMENTS).orElseThrow().replace("0100000001", "0100000002");
+
+    assertThat(requests.match(with(answerTo(advice), Field.ORIGINAL_DATA_ELEMENTS, otherOriginal)))
+        .isEqualTo(new Match.Mismatched(List.of(Field.ORIGINAL_DATA_ELEMENTS)));
+    assertThat(requests.match(answerTo(advice))).isEqualTo(new Match.Matched());
+
+    assertThat(result(reply)).isEqualTo(new Answered(answerTo(advice)));
   }
 
   @Test

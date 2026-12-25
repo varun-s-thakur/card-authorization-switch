@@ -8,7 +8,6 @@ import cardswitch.server.SwitchUnderTest;
 import cardswitch.server.card.TestKeys;
 import cardswitch.server.journal.DatabaseConfig;
 import cardswitch.server.journal.TestDatabase;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -18,12 +17,17 @@ import java.util.Map;
 
 /**
  * The switch with a database set up by the script of the demo, and the two issuer simulators it
- * names, each on a port of its own.
+ * names, each on a port of its own. A third issuer answers no authorization in time.
  */
 final class Network implements AutoCloseable {
 
   static final String BIN_A = "99000101";
   static final String BIN_B = "99000201";
+
+  /** Its issuer takes ten minutes for an authorization, but confirms an advice at once. */
+  static final String BIN_SILENT = "99000301";
+
+  static final String ISSUER_SILENT = "ISSUER_SILENT";
 
   /** No route covers it. */
   static final String BIN_WITHOUT_ROUTE = "99000901";
@@ -40,6 +44,7 @@ final class Network implements AutoCloseable {
   final Map<String, String> keys;
   final IssuerSim issuerA;
   final IssuerSim issuerB;
+  final IssuerSim issuerSilent;
   final SwitchUnderTest server;
 
   private Network(
@@ -47,11 +52,13 @@ final class Network implements AutoCloseable {
       Map<String, String> keys,
       IssuerSim issuerA,
       IssuerSim issuerB,
+      IssuerSim issuerSilent,
       SwitchUnderTest server) {
     this.database = database;
     this.keys = keys;
     this.issuerA = issuerA;
     this.issuerB = issuerB;
+    this.issuerSilent = issuerSilent;
     this.server = server;
   }
 
@@ -72,15 +79,31 @@ final class Network implements AutoCloseable {
     Deque<AutoCloseable> opened = new ArrayDeque<>();
     boolean complete = false;
     try {
-      IssuerSim issuerA = issuer(BIN_A, declinePercent);
+      IssuerSim issuerA = IssuerSim.open(issuer(BIN_A).declinePercent(declinePercent).build());
       opened.push(issuerA);
-      IssuerSim issuerB = issuer(BIN_B, 0);
+      IssuerSim issuerB = IssuerSim.open(issuer(BIN_B).build());
       opened.push(issuerB);
+      IssuerSim issuerSilent =
+          IssuerSim.open(
+              issuer(BIN_SILENT).slowPercent(100).slowDelay(Duration.ofMinutes(10)).build());
+      opened.push(issuerSilent);
       database.run(Files.readString(Path.of("..", "demo", "routes.sql"), UTF_8));
       database.run("UPDATE issuer SET port = " + issuerA.port() + " WHERE id = 'ISSUER_A'");
       database.run("UPDATE issuer SET port = " + issuerB.port() + " WHERE id = 'ISSUER_B'");
+      database.run(
+          "INSERT INTO issuer VALUES ('%s', '127.0.0.1', %d)"
+              .formatted(ISSUER_SILENT, issuerSilent.port()));
+      database.run(
+          "INSERT INTO route (bin_low, bin_high, issuer_id) VALUES (%s, %s, '%s')"
+              .formatted(BIN_SILENT, BIN_SILENT, ISSUER_SILENT));
       Network network =
-          new Network(database, keys, issuerA, issuerB, SwitchUnderTest.start(config, keys, 2));
+          new Network(
+              database,
+              keys,
+              issuerA,
+              issuerB,
+              issuerSilent,
+              SwitchUnderTest.start(config, keys, 3));
       complete = true;
       return network;
     } finally {
@@ -92,16 +115,13 @@ final class Network implements AutoCloseable {
     }
   }
 
-  private static IssuerSim issuer(String bin, int declinePercent) throws IOException {
-    return IssuerSim.open(
-        IssuerSimConfig.builder(bin)
-            .cards(CARDS)
-            .seed(SEED)
-            .balance(BALANCE)
-            .limit(LIMIT)
-            .declinePercent(declinePercent)
-            .latency(Duration.ZERO)
-            .build());
+  private static IssuerSimConfig.Builder issuer(String bin) {
+    return IssuerSimConfig.builder(bin)
+        .cards(CARDS)
+        .seed(SEED)
+        .balance(BALANCE)
+        .limit(LIMIT)
+        .latency(Duration.ZERO);
   }
 
   @Override
@@ -109,5 +129,6 @@ final class Network implements AutoCloseable {
     server.close();
     issuerA.close();
     issuerB.close();
+    issuerSilent.close();
   }
 }

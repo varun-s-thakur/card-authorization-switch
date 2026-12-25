@@ -34,10 +34,10 @@ class MigrationTest {
   void emptyDatabase_getsEveryTable_andASecondStartChangesNothing() throws Exception {
     assertThat(tables())
         .containsExactlyInAnyOrder(
-            "flyway_schema_history", "issuer", "route", "journal", "journal_event");
+            "flyway_schema_history", "issuer", "route", "journal", "journal_event", "saf");
     List<Map<String, String>> history =
         database.rows("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
-    assertThat(history).extracting(row -> row.get("version")).containsExactly("1", "2", "3");
+    assertThat(history).extracting(row -> row.get("version")).containsExactly("1", "2", "3", "4");
 
     Database.open(database.config().build()).close();
 
@@ -60,7 +60,7 @@ class MigrationTest {
     }
   }
 
-  /** Good rows, as SQL expressions. The parents exist: issuer BANK_A, and journal 1000. */
+  /** Good rows, as SQL expressions. The parents exist: issuer BANK_A, journal 1000 and 1001. */
   private static final Map<String, Map<String, String>> GOOD =
       Map.of(
           "issuer",
@@ -70,7 +70,24 @@ class MigrationTest {
           "journal",
           journalRow(),
           "journal_event",
-          Map.of("journal_id", "1000", "at", "now()", "event", "'received'"));
+          Map.of("journal_id", "1000", "at", "now()", "event", "'received'"),
+          "saf",
+          safRow());
+
+  private static Map<String, String> safRow() {
+    Map<String, String> row = new LinkedHashMap<>();
+    row.put("journal_id", "1000");
+    row.put("issuer_id", "'BANK_A'");
+    row.put("state", "'PENDING'");
+    row.put("reason", "'timeout'");
+    row.put("stan", "'000003'");
+    row.put("transmitted_at", "'2026-12-24 10:00:09Z'");
+    row.put("attempts", "0");
+    row.put("next_attempt_at", "now()");
+    row.put("created_at", "now()");
+    row.put("updated_at", "now()");
+    return row;
+  }
 
   private static Map<String, String> journalRow() {
     Map<String, String> row = new LinkedHashMap<>();
@@ -133,6 +150,19 @@ class MigrationTest {
             bad("journal_forwarded_has_issuer", "journal", "issuer_transmitted_at", "NULL"),
             answered("journal_forwarded_has_issuer", "APPROVED", "'00'", "'A1B2C3'", "NULL"),
             answered("journal_forwarded_has_issuer", "DECLINED", "'05'", "NULL", "NULL"),
+            answered("journal_forwarded_has_issuer", "TIMED_OUT", "'68'", "NULL", "NULL"),
+            answered("journal_forwarded_has_issuer", "REVERSING", "'00'", "'A1B2C3'", "NULL"),
+            answered("journal_forwarded_has_issuer", "REVERSED", "'68'", "NULL", "NULL"),
+            answered("journal_approved_has_code", "REVERSING", "'05'", "'A1B2C3'", "'000002'"),
+            answered("journal_approved_has_code", "REVERSING", "NULL", "'A1B2C3'", "'000002'"),
+            answered("journal_approved_has_code", "REVERSING", "'00'", "NULL", "'000002'"),
+            answered("journal_timed_out_has_code", "TIMED_OUT", "'05'", "NULL", "'000002'"),
+            answered("journal_timed_out_has_code", "TIMED_OUT", "NULL", "NULL", "'000002'"),
+            answered("journal_timed_out_has_code", "TIMED_OUT", "'68'", "'A1B2C3'", "'000002'"),
+            answered("journal_reversed_has_code", "REVERSED", "'05'", "NULL", "'000002'"),
+            answered("journal_reversed_has_code", "REVERSED", "NULL", "NULL", "'000002'"),
+            answered("journal_reversed_has_code", "REVERSED", "'68'", "'A1B2C3'", "'000002'"),
+            answered("journal_reversed_has_code", "REVERSED", "'00'", "NULL", "'000002'"),
             answered("journal_approved_has_code", "APPROVED", "'05'", "'A1B2C3'", "'000002'"),
             answered("journal_approved_has_code", "APPROVED", "NULL", "'A1B2C3'", "'000002'"),
             answered("journal_approved_has_code", "APPROVED", "'00'", "NULL", "'000002'"),
@@ -163,7 +193,23 @@ class MigrationTest {
             new Case("journal_event_pkey", "journal_event", Map.of("id", "5"), Map.of("id", "5")),
             bad("journal_event_journal_fkey", "journal_event", "journal_id", "999"),
             bad("journal_event_name_format", "journal_event", "event", "'Two words'"),
-            bad("journal_event_detail_length", "journal_event", "detail", "repeat('x', 201)"));
+            bad("journal_event_detail_length", "journal_event", "detail", "repeat('x', 201)"),
+            // Another authorization, so that only the id is the same.
+            new Case("saf_pkey", "saf", Map.of("id", "5", "journal_id", "1001"), Map.of("id", "5")),
+            new Case("saf_journal_key", "saf", Map.of(), Map.of("stan", "'000004'")),
+            bad("saf_journal_fkey", "saf", "journal_id", "999"),
+            bad("saf_issuer_fkey", "saf", "issuer_id", "'NOBODY'"),
+            bad("saf_state_known", "saf", "state", "'SENDING'"),
+            bad("saf_reason_known", "saf", "reason", "'boredom'"),
+            bad("saf_stan_format", "saf", "stan", "'3'"),
+            bad("saf_attempts_range", "saf", "attempts", "-1"),
+            bad("saf_pending_has_no_code", "saf", "response_code", "'00'"),
+            bad("saf_done_has_code", "saf", "state", "'DONE'"),
+            new Case(
+                "saf_done_has_code",
+                "saf",
+                null,
+                Map.of("state", "'DONE'", "response_code", "'05'")));
     return Stream.concat(refusals, notNullCases());
   }
 
@@ -215,6 +261,10 @@ class MigrationTest {
           connection,
           "journal",
           Map.of("id", "1000", "stan", "'000001'", "issuer_stan", "'000001'"));
+      insert(
+          connection,
+          "journal",
+          Map.of("id", "1001", "stan", "'000009'", "issuer_stan", "'000009'"));
       if (test.existing() != null) {
         insert(connection, test.table(), test.existing());
       }
@@ -243,7 +293,7 @@ class MigrationTest {
                 SELECT conname FROM pg_constraint
                 WHERE conrelid IN
                     ('issuer'::regclass, 'route'::regclass, 'journal'::regclass,
-                     'journal_event'::regclass)
+                     'journal_event'::regclass, 'saf'::regclass)
                   AND conname <> conrelid::regclass || '_id_not_null'
                 """)
             .stream()

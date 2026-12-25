@@ -41,8 +41,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Steps 4 to 9 of docs/design.md section 27, with a real acquirer connection, a real database and
- * an issuer that does what the test says. Each test has a request of its own.
+ * Steps 4 to 9 of docs/design.md section 27, and section 30, with a real acquirer connection, a
+ * real database and an issuer that does what the test says. Each test has a request of its own.
  */
 @Timeout(60)
 class AuthorizationHandlerTest {
@@ -118,6 +118,7 @@ class AuthorizationHandlerTest {
     links.close();
     issuer.close();
     server.run("DROP TRIGGER IF EXISTS refuse ON journal");
+    server.run("DROP TRIGGER IF EXISTS refuse ON saf");
     assertThat(free).as("free places at the end").isEqualTo(PLACES);
   }
 
@@ -142,7 +143,7 @@ class AuthorizationHandlerTest {
         new AuthorizationHandler(
             card -> route,
             id -> links.get(id).flatMap(IssuerLink::tryAcquire),
-            new Journal(database, CLOCK),
+            new Journal(database, CLOCK, answerTimeout),
             TestKeys.vault(),
             CLOCK,
             answerTimeout);
@@ -192,6 +193,43 @@ class AuthorizationHandlerTest {
         .stream()
         .map(event -> event.get("what"))
         .toList();
+  }
+
+  private static List<Map<String, String>> advices(IsoMessage request) {
+    return server.rows("SELECT * FROM saf WHERE journal_id = " + row(request).get("id"));
+  }
+
+  /**
+   * The acquirer gets a 68. Read over another connection right after it, the state and the advice
+   * are already there.
+   */
+  private void assertTimedOut(IsoMessage request, String reason) throws IOException {
+    IsoMessage answer = acquirer.receive().orElseThrow();
+    Map<String, String> row = row(request);
+    List<Map<String, String>> advices = advices(request);
+
+    assertEcho(answer, request);
+    assertThat(answer.responseCode()).contains(ResponseCode.RESPONSE_RECEIVED_LATE);
+    assertThat(answer.has(Field.AUTHORIZATION_CODE)).isFalse();
+    assertThat(row).containsEntry("state", "TIMED_OUT").containsEntry("response_code", "68");
+    assertThat(advices)
+        .singleElement()
+        .satisfies(advice ->
+            assertThat(advice)
+                .containsEntry("state", "PENDING")
+                .containsEntry("reason", reason)
+                .containsEntry("issuer_id", "BANK_A"));
+    assertThat(events(request))
+        .containsExactly("received:new>FORWARDED", "state_changed:FORWARDED>TIMED_OUT");
+  }
+
+  private String logLine(String event, IsoMessage request) {
+    return "event="
+        + event
+        + " conn=2 mti=0100 stan="
+        + stanIn(request)
+        + " id="
+        + row(request).get("id");
   }
 
   private static void assertEcho(IsoMessage answer, IsoMessage request) {
@@ -263,7 +301,7 @@ class AuthorizationHandlerTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"05", "14", "30", "51", "61", "68", "91", "94", "96"})
+  @ValueSource(strings = {"05", "14", "30", "51", "61", "91", "96"})
   void anyOtherCodeOfTheIssuer_isADecline_andIsPassedOn(String code) throws Exception {
     open(LONG);
     IsoMessage request = newRequest();
@@ -512,22 +550,15 @@ class AuthorizationHandlerTest {
   }
 
   @Test
-  void issuerThatDoesNotAnswer_leavesTheRowForwarded_andALateAnswerChangesNothing()
-      throws Exception {
+  void issuerThatDoesNotAnswer_gives68_andALateAnswerChangesNothing() throws Exception {
     open(Duration.ofMillis(200));
     IsoMessage request = newRequest();
     acquirer.send(request);
     IsoMessage sent = atIssuer.receive().orElseThrow();
-    awaitWorkDone();
-    assertThat(row(request))
-        .containsEntry("state", "FORWARDED")
-        .containsEntry("response_code", null);
-    assertThat(logs.all())
-        .containsExactly(
-            "event=issuer_timeout conn=2 mti=0100 stan="
-                + stanIn(request)
-                + " id="
-                + row(request).get("id"));
+
+    assertTimedOut(request, "timeout");
+    assertThat(logs.all()).containsExactly(logLine("issuer_timeout", request));
+    Map<String, String> before = row(request);
 
     try (Logs late = Logs.of(IssuerHandler.class)) {
       atIssuer.send(answerTo(sent));
@@ -536,25 +567,93 @@ class AuthorizationHandlerTest {
     }
 
     assertAcquirerGetsNothing();
-    assertThat(row(request)).containsEntry("state", "FORWARDED");
-    assertThat(events(request)).containsExactly("received:new>FORWARDED", "issuer_timeout");
+    assertThat(row(request)).isEqualTo(before);
+    assertThat(events(request)).hasSize(2);
+    assertThat(advices(request)).hasSize(1);
   }
 
   @Test
-  void linkThatBreaksAfterTheSend_leavesTheRowForwarded() throws Exception {
+  void linkThatBreaksAfterTheSend_gives68() throws Exception {
     open(LONG);
     IsoMessage request = newRequest();
     acquirer.send(request);
     assertThat(atIssuer.receive()).isPresent();
 
     atIssuer.hangUp();
+
+    assertTimedOut(request, "link_lost");
+    assertThat(logs.all()).containsExactly(logLine("issuer_link_lost", request));
+  }
+
+  /** Neither says whether the issuer has taken the money. */
+  @ParameterizedTest
+  @ValueSource(strings = {"68", "94"})
+  void codeThatSaysNothingAboutTheRequest_gives68(String code) throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+
+    atIssuer.send(refusal(answerTo(atIssuer.receive().orElseThrow()), code));
+
+    assertTimedOut(request, "unusable_answer");
+    assertThat(logs.all()).containsExactly(logLine("unusable_answer", request) + " rc=" + code);
+  }
+
+  /** The 68 promises a reversal. Without the advice in the database, it is not said. */
+  @Test
+  void adviceThatCantBeQueued_sendsNothing_andLeavesTheRowForwarded() throws Exception {
+    open(Duration.ofMillis(200));
+    server.run("CREATE TRIGGER refuse BEFORE INSERT ON saf FOR EACH ROW EXECUTE FUNCTION refuse()");
+    IsoMessage request = newRequest();
+    try (Logs journal = Logs.of(Journal.class)) {
+      acquirer.send(request);
+      Await.until("the failure", () -> !journal.all().isEmpty());
+    }
+
+    assertAcquirerGetsNothing();
+    assertThat(row(request)).containsEntry("state", "FORWARDED");
+    assertThat(advices(request)).isEmpty();
+  }
+
+  @Test
+  void whileTheTimeOutWaitsForItsCommit_theAcquirerGetsNothing() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    assertThat(atIssuer.receive()).isPresent();
+    try (Connection holder = server.connect()) {
+      holder.setAutoCommit(false);
+      // The statement needs this table too, so it can't commit before the lock is gone.
+      TestDatabase.run(holder, "LOCK TABLE saf IN EXCLUSIVE MODE");
+      atIssuer.hangUp();
+      Await.until("the statement to wait", () -> server.waitingForALock() == 1);
+
+      assertAcquirerGetsNothing();
+
+      holder.rollback();
+    }
+    assertTimedOut(request, "link_lost");
+  }
+
+  /** Somebody else has decided the row while the issuer was silent. */
+  @Test
+  void timeOutThatLosesTheRace_sendsNothing_andQueuesNothing() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    assertThat(atIssuer.receive()).isPresent();
+    server.run(
+        "UPDATE journal SET state = 'DECLINED', response_code = '05' WHERE stan = '"
+            + stanIn(request)
+            + "'");
+
+    atIssuer.hangUp();
     awaitWorkDone();
 
     assertAcquirerGetsNothing();
-    assertThat(row(request))
-        .containsEntry("state", "FORWARDED")
-        .containsEntry("response_code", null);
-    assertThat(events(request)).containsExactly("received:new>FORWARDED", "issuer_link_lost");
+    assertThat(row(request)).containsEntry("state", "DECLINED");
+    assertThat(advices(request)).isEmpty();
+    assertThat(events(request)).containsExactly("received:new>FORWARDED", "lost_race");
   }
 
   /** The link ends between the insert and the send: certain that the issuer has nothing. */

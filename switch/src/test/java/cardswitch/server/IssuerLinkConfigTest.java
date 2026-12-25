@@ -17,7 +17,10 @@ class IssuerLinkConfigTest {
     assertThat(config.connectTimeout()).isEqualTo(Duration.ofSeconds(3));
     assertThat(config.reconnectPause()).isEqualTo(Duration.ofSeconds(1));
     assertThat(config.echoAfter()).isEqualTo(Duration.ofSeconds(30));
+    assertThat(config.answerTimeout()).isEqualTo(Duration.ofSeconds(10));
     assertThat(config.maxInFlight()).isEqualTo(256);
+    assertThat(config.adviceLease()).isEqualTo(Duration.ofSeconds(30));
+    assertThat(config.adviceIdlePause()).isEqualTo(Duration.ofSeconds(1));
     assertThat(config.connectionLimits())
         .isEqualTo(ConnectionLimits.builder().outboundQueueFrames(320).build());
   }
@@ -27,11 +30,27 @@ class IssuerLinkConfigTest {
     IssuerLinkConfig.Builder config =
         IssuerLinkConfig.builder()
             .maxInFlight(256)
-            .connectionLimits(ConnectionLimits.builder().outboundQueueFrames(256).build());
+            // The 256 and one advice fill it, so an echo would not fit.
+            .connectionLimits(ConnectionLimits.builder().outboundQueueFrames(257).build());
 
     assertThatThrownBy(config::build)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("outboundQueueFrames");
+    config.connectionLimits(ConnectionLimits.builder().outboundQueueFrames(258).build());
+    assertThat(config.build().maxInFlight()).isEqualTo(256);
+  }
+
+  /** An advice would be due again while the first attempt still waits. */
+  @Test
+  void leaseThatIsNotLongerThanAnAttempt_isRefused() {
+    IssuerLinkConfig.Builder config =
+        IssuerLinkConfig.builder()
+            .answerTimeout(Duration.ofSeconds(10))
+            .adviceLease(Duration.ofSeconds(10));
+
+    assertThatThrownBy(config::build)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("adviceLease");
   }
 
   @ParameterizedTest

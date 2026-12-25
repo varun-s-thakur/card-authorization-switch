@@ -23,6 +23,7 @@ import java.util.Objects;
  * @param maxConnections open connections; one more is closed at once
  * @param maxWaiting answers waiting on one connection; one more closes it
  * @param keptDecisions how many decisions are remembered for tests
+ * @param keptRequests how many requests and reversals are remembered, to undo a request once
  * @param idleTimeout how long a connection may send nothing
  * @param frameLimits the limits of one message
  */
@@ -41,6 +42,7 @@ public record IssuerSimConfig(
     int maxConnections,
     int maxWaiting,
     int keptDecisions,
+    int keptRequests,
     Duration idleTimeout,
     FrameLimits frameLimits) {
 
@@ -66,6 +68,7 @@ public record IssuerSimConfig(
     check(maxConnections >= 1, "at least one connection is needed");
     check(maxWaiting >= 1, "at least one answer must be able to wait");
     check(keptDecisions >= 1, "at least one decision must be kept");
+    check(keptRequests >= 1, "at least one request must be kept");
     // Below 1 ms it would become a socket timeout of 0, which waits for ever.
     check(idleTimeout.compareTo(ONE_MILLI) >= 0, "the idle timeout is at least 1 ms");
   }
@@ -102,6 +105,7 @@ public record IssuerSimConfig(
     private int maxConnections = 8;
     private int maxWaiting = 1_024;
     private int keptDecisions = 10_000;
+    private int keptRequests = 100_000;
     private Duration idleTimeout = Duration.ofMinutes(2);
     private FrameLimits frameLimits = FrameLimits.DEFAULT;
 
@@ -174,6 +178,11 @@ public record IssuerSimConfig(
       return this;
     }
 
+    public Builder keptRequests(int value) {
+      this.keptRequests = value;
+      return this;
+    }
+
     public Builder idleTimeout(Duration value) {
       this.idleTimeout = value;
       return this;
@@ -200,6 +209,7 @@ public record IssuerSimConfig(
           maxConnections,
           maxWaiting,
           keptDecisions,
+          keptRequests,
           idleTimeout,
           frameLimits);
     }

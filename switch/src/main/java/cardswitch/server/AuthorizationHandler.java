@@ -16,6 +16,7 @@ import cardswitch.server.journal.IdempotencyKey;
 import cardswitch.server.journal.InsertResult;
 import cardswitch.server.journal.Journal;
 import cardswitch.server.journal.JournalState;
+import cardswitch.server.journal.ReversalReason;
 import cardswitch.server.journal.TransmissionTime;
 import java.time.Clock;
 import java.time.Duration;
@@ -29,6 +30,9 @@ import java.util.Optional;
  * <p>Two rules decide what every step does. A message goes out only after the commit that it
  * reflects. After a commit that failed, or whose outcome is unknown, nothing goes out at all. Both
  * are why a step returns an answer only from the branch of its result that says "committed".
+ *
+ * <p>A request that may have left the switch and got no usable answer ends with {@code 68}, and the
+ * commit before it also queues the reversal (section 30).
  *
  * <p>Holds no state of its own, so one serves all connections.
  */
@@ -155,28 +159,57 @@ final class AuthorizationHandler implements AcquirerHandler.Authorizer {
       throw e;
     }
     return switch (reply) {
-      case IssuerReply.Answered(IsoMessage answer) -> decided(request, forwarded, answer);
+      case IssuerReply.Answered(IsoMessage answer) ->
+          answered(connectionId, request, forwarded, answer);
       case IssuerReply.NotSent _ -> notSent(request, forwarded, ResponseCode.ISSUER_UNAVAILABLE);
       case IssuerReply.StanInUse _ -> notSent(request, forwarded, ResponseCode.SYSTEM_ERROR);
-      case IssuerReply.NoAnswer(IssuerReply.Reason reason) -> {
-        // The issuer may have approved, so there is no code that would be true.
-        String event =
-            switch (reason) {
-              case TIMEOUT -> "issuer_timeout";
-              case LINK_LOST -> "issuer_link_lost";
-            };
-        LOG.log(WARNING, unanswered(event, connectionId, request, forwarded));
-        journal.addEvent(forwarded.id(), event, "no usable answer, the acquirer was not told");
-        yield Optional.empty();
-      }
+      case IssuerReply.NoAnswer(IssuerReply.Reason reason) ->
+          switch (reason) {
+            case TIMEOUT -> {
+              LOG.log(WARNING, unanswered("issuer_timeout", connectionId, request, forwarded));
+              yield timedOut(request, forwarded, ReversalReason.TIMEOUT);
+            }
+            case LINK_LOST -> {
+              LOG.log(WARNING, unanswered("issuer_link_lost", connectionId, request, forwarded));
+              yield timedOut(request, forwarded, ReversalReason.LINK_LOST);
+            }
+          };
     };
   }
 
-  private Optional<IsoMessage> decided(IsoMessage request, Forwarded forwarded, IsoMessage answer) {
+  private Optional<IsoMessage> answered(
+      long connectionId, IsoMessage request, Forwarded forwarded, IsoMessage answer) {
     ResponseCode code = answer.responseCode().orElseThrow();
+    if (!saysWhatBecameOfTheRequest(code)) {
+      LOG.log(
+          WARNING,
+          unanswered("unusable_answer", connectionId, request, forwarded) + " rc=" + code.code());
+      return timedOut(request, forwarded, ReversalReason.UNUSABLE_ANSWER);
+    }
+    return decided(request, forwarded, code, answer.get(Field.AUTHORIZATION_CODE));
+  }
+
+  /**
+   * With {@code 68} the issuer itself does not know. With {@code 94} it has seen the request
+   * before, although the switch sends each one once. Either way it may hold the money.
+   */
+  private static boolean saysWhatBecameOfTheRequest(ResponseCode code) {
+    return code != ResponseCode.RESPONSE_RECEIVED_LATE && code != ResponseCode.DUPLICATE;
+  }
+
+  /** The {@code 68} promises a reversal, so it goes out only with the advice in the database. */
+  private Optional<IsoMessage> timedOut(
+      IsoMessage request, Forwarded forwarded, ReversalReason reason) {
+    return answerIfCommitted(
+        journal.timeOut(forwarded.id(), reason),
+        MessageChecks.reply(request, ResponseCode.RESPONSE_RECEIVED_LATE));
+  }
+
+  private Optional<IsoMessage> decided(
+      IsoMessage request, Forwarded forwarded, ResponseCode code, Optional<String> authCode) {
     JournalState state =
         code == ResponseCode.APPROVED ? JournalState.APPROVED : JournalState.DECLINED;
-    return change(request, forwarded, state, code, answer.get(Field.AUTHORIZATION_CODE));
+    return change(request, forwarded, state, code, authCode);
   }
 
   /** Certain: the request never left the switch, so there is nothing to reverse. */
@@ -184,15 +217,21 @@ final class AuthorizationHandler implements AcquirerHandler.Authorizer {
     return change(request, forwarded, JournalState.REFUSED, code, Optional.empty());
   }
 
-  /** The answer to the acquirer, if the new state is committed. */
   private Optional<IsoMessage> change(
       IsoMessage request,
       Forwarded forwarded,
       JournalState to,
       ResponseCode code,
       Optional<String> authCode) {
-    return switch (journal.change(forwarded.id(), JournalState.FORWARDED, to, code, authCode)) {
-      case ChangeResult.Changed _ -> Optional.of(MessageChecks.reply(request, code, authCode));
+    return answerIfCommitted(
+        journal.change(forwarded.id(), JournalState.FORWARDED, to, code, authCode),
+        MessageChecks.reply(request, code, authCode));
+  }
+
+  /** The answer to the acquirer, if the new state is committed. */
+  private static Optional<IsoMessage> answerIfCommitted(ChangeResult result, IsoMessage answer) {
+    return switch (result) {
+      case ChangeResult.Changed _ -> Optional.of(answer);
       case ChangeResult.LostRace _, ChangeResult.Failed _ -> Optional.empty();
     };
   }

@@ -11,6 +11,7 @@ import cardswitch.iso.IsoCodec;
 import cardswitch.iso.IsoMessage;
 import cardswitch.iso.Mti;
 import cardswitch.iso.Pan;
+import cardswitch.iso.ResponseCode;
 import cardswitch.iso.card.TestCards;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -31,8 +32,12 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.SplittableRandom;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.LockSupport;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
@@ -40,7 +45,7 @@ import org.junit.jupiter.api.Timeout;
 
 /**
  * No full card number in any log line of the three programs or in any column of any table, also
- * when messages are refused or dropped and when the database fails.
+ * when messages are refused or dropped, when an issuer does not answer and when the database fails.
  */
 @Timeout(180)
 class CardDataLeakTest {
@@ -72,6 +77,7 @@ class CardDataLeakTest {
     Pan invalid = card(16, 4);
     Pan reversed = card(16, 5);
     Pan atTheIssuer = card(16, 6);
+    Pan silent = TestCards.deck(Network.BIN_SILENT, 1, Network.SEED).getFirst();
     Pan insertFails = TestCards.deck(Network.BIN_A, 100, Network.SEED).get(90);
     Pan changeFails = TestCards.deck(Network.BIN_A, 100, Network.SEED).get(91);
     ByteArrayOutputStream command = new ByteArrayOutputStream();
@@ -84,6 +90,18 @@ class CardDataLeakTest {
     try (LogCapture log = LogCapture.start()) {
       try (Network network = Network.start()) {
         int port = network.server.port();
+        // Its issuer never answers. It waits for its 68 while the others go on.
+        Purchase unanswered =
+            new Purchase(
+                silent,
+                100,
+                ResponseCode.RESPONSE_RECEIVED_LATE,
+                "REVERSED",
+                Optional.of(Network.ISSUER_SILENT),
+                /* reachesIssuer= */ true);
+        CompletableFuture<List<Purchase.Sent>> timedOut =
+            CompletableFuture.supplyAsync(
+                () -> Purchase.send(port, List.of(unanswered), 900_100, out));
         // The mix, then the program as it is run. In this order: a card that the mix uses up in one
         // purchase must still be whole when the mix gets to it.
         Purchase.sendOverFourConnections(port, mix, SHUFFLE_SEED, out)
@@ -132,6 +150,18 @@ class CardDataLeakTest {
         send(port, IsoCodec.encode(purchase(changeFails, FAILS_AT_THE_CHANGE, "900006")));
         awaitLine(log, "event=journal_failed", "step=change");
 
+        assertThat(timedOut.get(60, SECONDS))
+            .singleElement()
+            .satisfies(
+                one -> assertThat(one.answer().responseCode()).contains(one.purchase().code()));
+        awaitLine(log, "event=advice_confirmed", "issuer=" + Network.ISSUER_SILENT);
+        awaitLine(log, "cardswitch.issuer", "event=reversal", "result=money_returned");
+        assertThat(network.issuerSilent.balance(silent))
+            .as("the money is back")
+            .isEqualTo(OptionalLong.of(Network.BALANCE));
+        assertThat(network.database.rows("SELECT state FROM saf"))
+            .containsExactly(Map.of("state", "DONE"));
+
         database = everyColumn(network);
       }
       // After the close, so that what the programs log while they stop is searched too.
@@ -140,6 +170,8 @@ class CardDataLeakTest {
     }
     journaled.add(changeFails);
     reachedAnIssuer.add(changeFails);
+    journaled.add(silent);
+    reachedAnIssuer.add(silent);
     TestCards.deck(Network.BIN_B, 2, Network.SEED).forEach(journaled::add);
 
     Set<Pan> all = new LinkedHashSet<>(journaled);
@@ -157,7 +189,12 @@ class CardDataLeakTest {
     // The premises: the fine levels were on, the database driver among them, and all was read.
     assertThat(fine).anyMatch(name -> name.startsWith("org.postgresql"));
     assertThat(database.columns())
-        .contains("journal.pan_ciphertext", "journal.rrn", "journal_event.detail", "route.bin_low");
+        .contains(
+            "journal.pan_ciphertext",
+            "journal.rrn",
+            "journal_event.detail",
+            "route.bin_low",
+            "saf.reason");
 
     List<String> texts = new ArrayList<>(lines);
     texts.addAll(command.toString(UTF_8).lines().toList());

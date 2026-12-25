@@ -29,14 +29,14 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 16  | Echo and the milestone 1 demo        | 657-703   | `EchoClient`, the `acquirer-sim echo` command and its exit codes                  |
 | 17  | Card numbers: masking and test cards | 705-740   | Anything that holds, prints or generates a card number                            |
 | 18  | Modules and public types             | 742-797   | Creating a class or package; module dependencies                                  |
-| 19  | Limits and timeouts                  | 799-876   | Adding or changing any limit, queue or timeout                                    |
-| 20  | Journal schema                       | 878-958   | T07; any migration, table or column; T12, T36                                     |
-| 21  | States of an authorization           | 960-1050  | T07, T09b, T12; any state change, what is sent after which commit, failed commits |
-| 22  | Card numbers at rest                 | 1052-1096 | T07; keys, encryption, HMAC, `.env.example`                                       |
-| 23  | Database access                      | 1098-1167 | T07; pool, time limits, new libraries of milestone 2, migrations at the start     |
-| 24  | Issuer links                         | 1169-1231 | T09a; connecting, what `send` reports, keep-alive echo, faults of an issuer; T18  |
-| 25  | Matching an answer                   | 1233-1289 | T09a; in-flight map, its cap, late and mismatched answers; T13                    |
-| 26  | Routing by card range                | 1291-1334 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                           |
-| 27  | Handling an authorization            | 1336-1409 | T09b; order of the steps, handler threads, half-close, shutdown order             |
-| 28  | The year of field 7                  | 1411-1438 | T07, T14; the idempotency key                                                     |
-| 29  | Issuer simulator and demo            | 1440-1504 | T08, T10; `issuer-sim`, `authorize`, `TestCards.deck`, `compose.yaml`             |
+| 19  | Limits and timeouts                  | 799-884   | Adding or changing any limit, queue or timeout                                    |
+| 20  | Journal schema                       | 886-966   | T07; any migration, table or column; T12, T36                                     |
+| 21  | States of an authorization           | 968-1059  | T07, T09b, T12; any state change, what is sent after which commit, failed commits |
+| 22  | Card numbers at rest                 | 1061-1105 | T07; keys, encryption, HMAC, `.env.example`                                       |
+| 23  | Database access                      | 1107-1180 | T07; pool, time limits, new libraries of milestone 2, migrations at the start     |
+| 24  | Issuer links                         | 1182-1246 | T09a; connecting, what `send` reports, keep-alive echo, faults of an issuer; T18  |
+| 25  | Matching an answer                   | 1248-1304 | T09a; in-flight map, its cap, late and mismatched answers; T13                    |
+| 26  | Routing by card range                | 1306-1349 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                           |
+| 27  | Handling an authorization            | 1351-1425 | T09b; order of the steps, handler threads, half-close, shutdown order             |
+| 28  | The year of field 7                  | 1427-1454 | T07, T14; the idempotency key                                                     |
+| 29  | Issuer simulator and demo            | 1456-1527 | T08, T10; `issuer-sim`, `authorize`, `TestCards.deck`, `compose.yaml`             |

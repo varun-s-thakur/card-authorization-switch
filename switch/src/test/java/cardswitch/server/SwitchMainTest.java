@@ -4,6 +4,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import cardswitch.iso.card.TestCards;
 import cardswitch.server.card.TestKeys;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -64,6 +65,20 @@ class SwitchMainTest {
   void wrongArguments_exitWith2AndShowTheUsage(String arguments) {
     assertThat(SwitchMain.run(arguments.split(" "), environment(), stream())).isEqualTo(2);
     assertThat(errors.toString(UTF_8)).contains("usage: switch ");
+  }
+
+  @Test
+  void aCardNumberTypedAsAnArgument_isNotRepeated() {
+    String digits = TestCards.deck("99000101", 1, 1).getFirst().digits();
+
+    // In brackets it is a bad IPv6 address, which is refused without asking the resolver.
+    for (String[] arguments :
+        new String[][] {{digits, "1"}, {"--port", digits}, {"--bind", "[" + digits + "]"}}) {
+      assertThat(SwitchMain.run(arguments, environment(), stream())).isEqualTo(2);
+    }
+
+    // A boolean, so that a failure can't print the number.
+    assertThat(errors.toString(UTF_8).contains(digits)).as("the full number is printed").isFalse();
   }
 
   @Test

@@ -37,6 +37,9 @@ final class SwitchServer implements AutoCloseable {
 
   private static final String READ_ISSUERS = "SELECT id, host, port FROM issuer ORDER BY id";
 
+  /** Each issuer costs threads and a connection. */
+  static final int MOST_ISSUERS = 64;
+
   /** For the links, the route listener and the pool together, after the acquirer port. */
   private static final Duration PARTS_WAIT = Duration.ofSeconds(2);
 
@@ -123,12 +126,17 @@ final class SwitchServer implements AutoCloseable {
   }
 
   /** Read once: a new issuer, or a new address of one, needs a restart. */
-  private static List<IssuerAddress> issuers(Database database) throws SQLException {
+  private static List<IssuerAddress> issuers(Database database)
+      throws SQLException, SwitchStartException {
     List<IssuerAddress> issuers = new ArrayList<>();
     try (Connection connection = database.connection();
         PreparedStatement select = connection.prepareStatement(READ_ISSUERS);
         ResultSet rows = select.executeQuery()) {
       while (rows.next()) {
+        if (issuers.size() == MOST_ISSUERS) {
+          throw new SwitchStartException(
+              "the issuer table has more than " + MOST_ISSUERS + " rows", null);
+        }
         issuers.add(
             new IssuerAddress(rows.getString("id"), rows.getString("host"), rows.getInt("port")));
       }

@@ -5,7 +5,7 @@ import java.util.Locale;
 /** The trace numbers of field 11: 000001 to 999999, then 000001 again. Not thread-safe. */
 final class StanCounter {
 
-  private static final int LAST = 999_999;
+  static final int LAST = 999_999;
 
   private int next;
 
@@ -13,7 +13,7 @@ final class StanCounter {
     this(1);
   }
 
-  /** Starts at a given number, so that a test can reach the wrap. */
+  /** Starts at a given number. */
   StanCounter(int first) {
     if (first < 1 || first > LAST) {
       throw new IllegalArgumentException("a STAN is 1 to " + LAST);

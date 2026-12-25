@@ -265,6 +265,20 @@ class SwitchServerTest {
   }
 
   @Test
+  void moreIssuersThanTheLimit_stopTheStart() throws Exception {
+    // Two are there already.
+    database.run(
+        "INSERT INTO issuer SELECT 'MORE_' || n, '127.0.0.1', 1 FROM generate_series(1, %d) n"
+            .formatted(SwitchServer.MOST_ISSUERS - 1));
+
+    assertThatExceptionOfType(SwitchStartException.class)
+        .isThrownBy(() -> start(Duration.ofSeconds(5)))
+        .withMessage("the issuer table has more than 64 rows");
+
+    Await.until("the sessions of the database to be gone", () -> sessions() == 0);
+  }
+
+  @Test
   void routesThatCantBeRead_stopTheStart_withTheSqlState() throws Exception {
     database.run("ALTER TABLE route RENAME TO elsewhere");
 

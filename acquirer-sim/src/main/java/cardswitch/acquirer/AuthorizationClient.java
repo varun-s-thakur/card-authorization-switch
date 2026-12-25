@@ -37,7 +37,6 @@ final class AuthorizationClient {
   private final SwitchClient connection;
   private final Clock clock;
   private final PrintStream out;
-  private final StanCounter stans = new StanCounter();
 
   /**
    * @param clock gives fields 7, 12 and 13
@@ -53,14 +52,20 @@ final class AuthorizationClient {
    * Sends {@code count} purchases, taking the cards in turn, and prints a summary. A request
    * without an answer in time, or a broken connection, ends the run.
    *
+   * <p>The retrieval references count from 1 in every run, because the issuer simulator makes its
+   * random choices from them. The trace numbers don't: see {@link #firstStan}.
+   *
    * @return true if every request was matched by an answer, whatever its code
    */
   boolean run(List<Pan> cards, int count, long amount, Duration answerTimeout) {
     int answered = 0;
     int approved = 0;
+    StanCounter stans = new StanCounter(firstStan(clock.instant()));
     for (int i = 0; i < count; i++) {
       String stan = stans.next();
-      IsoMessage request = request(cards.get(i % cards.size()), amount, stan, clock.instant());
+      String reference = String.format(Locale.ROOT, "SIM%09d", i + 1);
+      IsoMessage request =
+          request(cards.get(i % cards.size()), amount, stan, reference, clock.instant());
       try {
         if (exchange(request, answerTimeout) == ResponseCode.APPROVED) {
           approved++;
@@ -90,8 +95,22 @@ final class AuthorizationClient {
     return answered == count;
   }
 
-  /** A purchase as this simulator sends it. The retrieval reference is made from the STAN. */
-  static IsoMessage request(Pan card, long amount, String stan, Instant now) {
+  /**
+   * The first trace number of a run, from the milliseconds of its start. The switch takes two
+   * requests with one trace number in one second for copies, so runs must not all start at 1. A
+   * request takes longer than a millisecond, so a run that starts after another has ended also
+   * starts above the numbers that one used.
+   */
+  static int firstStan(Instant start) {
+    return (int) (start.toEpochMilli() % StanCounter.LAST) + 1;
+  }
+
+  /**
+   * A purchase as this simulator sends it.
+   *
+   * @param reference field 37, 12 characters
+   */
+  static IsoMessage request(Pan card, long amount, String stan, String reference, Instant now) {
     return IsoMessage.builder(Mti.AUTHORIZATION_REQUEST)
         .pan(card)
         .set(Field.PROCESSING_CODE, PURCHASE)
@@ -101,7 +120,7 @@ final class AuthorizationClient {
         .set(Field.LOCAL_TIME, FIELD_12.format(now))
         .set(Field.LOCAL_DATE, FIELD_13.format(now))
         .set(Field.ACQUIRER_ID, ACQUIRER_ID)
-        .set(Field.RETRIEVAL_REFERENCE, "SIM000" + stan)
+        .set(Field.RETRIEVAL_REFERENCE, reference)
         .set(Field.TERMINAL_ID, TERMINAL_ID)
         .set(Field.MERCHANT_ID, MERCHANT_ID)
         .set(Field.CURRENCY, CURRENCY)

@@ -266,7 +266,7 @@ class CardDataLeakTest {
   }
 
   private static IsoMessage purchase(Pan card, long amount, String stan) {
-    return AuthorizationClient.request(card, amount, stan, Instant.now());
+    return AuthorizationClient.request(card, amount, stan, "SIM000" + stan, Instant.now());
   }
 
   private static IsoMessage with(IsoMessage request, Field changed, String value) {

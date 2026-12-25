@@ -1,5 +1,6 @@
 package cardswitch.acquirer;
 
+import cardswitch.iso.Field;
 import cardswitch.iso.IsoMessage;
 import cardswitch.iso.Pan;
 import cardswitch.iso.ResponseCode;
@@ -36,12 +37,16 @@ record Purchase(
     Optional<String> routedTo,
     boolean reachesIssuer) {
 
-  /** A purchase that was sent, with its STAN and the answer it got. */
-  record Sent(Purchase purchase, String stan, IsoMessage answer) {
+  /** A purchase that was sent, with its request and the answer it got. */
+  record Sent(Purchase purchase, IsoMessage request, IsoMessage answer) {
+
+    String stan() {
+      return request.get(Field.STAN).orElseThrow();
+    }
 
     /** Field 37, which is what an issuer simulator remembers a decision by. */
     String rrn() {
-      return "SIM000" + stan;
+      return request.get(Field.RETRIEVAL_REFERENCE).orElseThrow();
     }
   }
 
@@ -161,9 +166,13 @@ record Purchase(
         String stan = stans.next();
         IsoMessage request =
             AuthorizationClient.request(
-                purchase.card(), purchase.amount(), stan, Clock.systemUTC().instant());
+                purchase.card(),
+                purchase.amount(),
+                stan,
+                "SIM000" + stan,
+                Clock.systemUTC().instant());
         long at = connection.send(request);
-        sent.add(new Sent(purchase, stan, connection.receive(request, at, ANSWER_WAIT)));
+        sent.add(new Sent(purchase, request, connection.receive(request, at, ANSWER_WAIT)));
       }
       return sent;
     } catch (IOException e) {

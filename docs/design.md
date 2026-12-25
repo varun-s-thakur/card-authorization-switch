@@ -821,16 +821,16 @@ which hides how they fit together.
 | Shutdown's wait beyond the drain         | 1 s         | Log `event=bug`, close what is left                      | 15      |
 | Wait for the watchdog to stop            | 1 s         | Log `event=bug` and go on                                | 15      |
 | Shutdown's wait for a start under way    | 5 s         | Log `event=bug` and exit                                 | 15      |
-| Echo client: connect                     | 3 s         | Exit code 2                                              | 16      |
-| Echo client: wait for an answer          | 5 s         | Exit code 1                                              | 16      |
-| Echo client: echoes in one run           | 1,000,000   | Exit code 2                                              | 16      |
+| `acquirer-sim`: connect                  | 3 s         | Exit code 2                                              | 16, 29  |
+| `echo`: wait for an answer               | 5 s         | Exit code 1                                              | 16      |
+| `acquirer-sim`: requests in one run      | 1,000,000   | Exit code 2                                              | 16, 29  |
 
 Added in milestone 2:
 
 | Limit                                          | Value               | When it is hit                                          | Section |
 | ---------------------------------------------- | ------------------- | ------------------------------------------------------- | ------- |
 | Messages in hand per connection (`maxInHand`)  | 64                  | The reader stops reading until one is done              | 27      |
-| Their answers in the outbound queue            | The same 64         | Can't be hit: each holds its permit until it is written | 15, 27  |
+| Their answers in the outbound queue            | The same 64         | Can't be hit: each has a permit until the writer has it | 15, 27  |
 | Wait for one of those 64 (`inHandWait`)        | 1 s, 30 s in all    | Look whether the connection closes; after 30 s close it | 27      |
 | Requests in flight per issuer                  | 256                 | `91` at once                                            | 25      |
 | Wait for an issuer's answer (`answerTimeout`)  | 10 s                | No answer to the acquirer until T13                     | 21, 25  |
@@ -845,26 +845,34 @@ Added in milestone 2:
 | Database socket read; connect                  | 5 s; 3 s            | Connection closed; send nothing                         | 23      |
 | Migration socket read                          | 60 s                | Exit code 2                                             | 23      |
 | Age of a database connection                   | 30 min              | Replaced                                                | 23      |
+| Issuers (rows of the table)                    | 64                  | Exit code 2                                             | 24      |
 | Age of the route table                         | 30 s                | Read again                                              | 26      |
+| Route listener: pause after a failure          | 1 s                 | Try again                                               | 26      |
 | Route listener's wait for a notification       | 1 s                 | Look whether to stop, then wait again                   | 26      |
 | Links: wait for their threads to end           | 1 s, within the 2 s | Log `event=bug` and go on                               | 24      |
 | Stopping links, route listener and pool        | 2 s in all          | Log it and go on; the same after a failed start         | 27      |
 | Route listener: wait for its thread to end     | 1 s, within the 2 s | Log `event=bug` and go on                               | 26      |
 | `issuer-sim`: connections; waiting answers     | 8; 1,024 each       | Close the connection                                    | 29      |
+| `issuer-sim`: pause after a failed `accept`    | 100 ms              | Try again                                               | 29      |
+| `issuer-sim`: close; a start under way         | 2 s; 5 s            | Log `event=bug` and exit                                | 29      |
 | `authorize`: wait for an answer                | 20 s                | Exit code 1                                             | 29      |
 
 They fit together like this: an acquirer's client waits 20 s, longer than the 16 s a handler can normally take,
-which is longer than the 10 s an issuer gets. All acquirer connections together have at most 64 × 64 messages in
+which is longer than the 10 s an issuer gets. If the replies of the database are slow on their way, the socket
+read of 5 s counts and not the 2 s of a statement. A handler can then take about 22 s, and its answer may come
+after the client has gone. That is still below the 30 s after which a connection without a free permit closes. All acquirer connections together have at most 64 × 64 messages in
 hand, because a connection keeps its place until its work has ended.
 
-The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `IssuerLinkConfig` and
-`DatabaseConfig`, with these defaults, so tests can use small ones. The last three waits of the shutdown and the echo client's three are constants or option limits.
+The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `IssuerLinkConfig`,
+`DatabaseConfig`, `RouteListener.Timing` and `IssuerSimConfig`, with these defaults, so tests can use small ones.
+The waits for something to stop, the 64 issuers and the limits of `acquirer-sim` are constants or option limits.
 The configs refuse a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
 count of 0. `IssuerLinkConfig` also refuses a queue that is not longer than the requests in flight.
 Only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
-listener. The lookup of an issuer's host name has only the system's limit (section 24).
+listener. The lookup of an issuer's host name has only the system's limit (section 24). The number of routes has no
+limit: the operator writes them, a row costs a few dozen bytes, and a read that takes over 2 s is cancelled.
 
 **Failure modes.** The idle timeout must be longer than the time between a peer's echoes, or a healthy
 quiet link closes. The switch sends echoes on its issuer links from T09a. On the acquirer port no peer does yet.
@@ -914,7 +922,7 @@ exclusion constraint on the range makes two overlapping routes impossible, so a 
 | `local_time`, `local_date`              | `text`        | Fields 12 and 13 as sent: the terminal's zone is not known            |
 | `rrn`, `terminal_id`, `merchant_id`     | `text`        | Fields 37, 41 and 42, padding included                                |
 | `issuer_id`                             | `text`        | Foreign key. Null if the card has no route or fails the Luhn check    |
-| `issuer_stan`, `issuer_transmitted_at`  | text, instant | Fields 11 and 7 of the switch's own `0100`; null if never forwarded   |
+| `issuer_stan`, `issuer_transmitted_at`  | text, instant | Fields 11 and 7 of the switch's own `0100`; null if never `FORWARDED` |
 | `response_code`, `auth_code`            | `text`        | Fields 39 and 38 of the answer                                        |
 | `received_at`, `updated_at`             | `timestamptz` | From the injected `Clock`                                             |
 
@@ -985,6 +993,7 @@ each step, which takes more round trips and can fail between the statement and t
 | (new row)   | `REFUSED`   | No route, link down, or no free place in flight              | `0110` with `91`              |
 | (new row)   | `FORWARDED` | Route found, link up, place in flight taken                  | `0100` to the issuer          |
 | `FORWARDED` | `REFUSED`   | The link **certainly** did not take the message (section 24) | `0110` with `91`              |
+| `FORWARDED` | `REFUSED`   | The switch's STAN is still in use, so not sent (section 25)  | `0110` with `96`              |
 | `FORWARDED` | `APPROVED`  | A matching `0110` with `00`                                  | `0110` with `00` and field 38 |
 | `FORWARDED` | `DECLINED`  | A matching `0110` with another code                          | `0110` with that code         |
 
@@ -997,7 +1006,7 @@ WITH changed AS (
   WHERE id = ? AND state = ?
   RETURNING id, old.state AS from_state, new.state AS to_state)
 INSERT INTO journal_event (journal_id, at, event, from_state, to_state)
-SELECT id, ?, ?, from_state, to_state FROM changed
+SELECT id, ?, 'state_changed', from_state, to_state FROM changed
 ```
 
 The count it returns is 1 or 0. The first insert has the same shape, with `ON CONFLICT DO NOTHING` on the
@@ -1146,6 +1155,9 @@ New libraries, all in `switch` only, and why plain Java is not enough:
 - `DB_URL`, `DB_USER` and `DB_PASSWORD` come from the environment. If one is missing, the database can't be
   reached or a migration fails, the start ends with exit code 2. `Database.open` throws `DatabaseException`, whose
   message holds the SQLState but no setting; its cause may hold one.
+- The driver logs a `DB_URL` that has no `/` after the host or a second one after it, and what it takes for a port, which
+  is the password in `//user:password@host/db` (found in T11). So `DatabaseConfig` checks the shape first, and refuses
+  all of these.
 - Every statement runs with `autoCommit` on: one statement is one transaction (section 21).
 
 **Failure modes.**
@@ -1161,7 +1173,8 @@ New libraries, all in `switch` only, and why plain Java is not enough:
 
 **Tests.** `DatabaseTest` (T07): the session has the two server limits, UTC and `synchronous_commit` on; a slow
 statement is cancelled; an empty pool fails after its wait; limits in the URL and another zone of the JVM change
-nothing, nor does `synchronous_commit` off in the database; a blocked migration is given up by the server too. `SwitchMainTest` (T09b): exit code 2 for each bad
+nothing, nor does `synchronous_commit` off in the database; a blocked migration is given up by the server too. `DatabaseConfigTest` (T07, T11): a bad URL is
+refused, and nothing of it is printed or logged. `SwitchMainTest` (T09b): exit code 2 for each bad
 setting. `RouteListenerTest` (T09b) checks the connection outside the pool.
 
 **Open questions.** Pool size after measuring: T28.
@@ -1181,7 +1194,8 @@ acquirers can use the same one at the same time.
 
 - **Connecting.** One virtual thread per issuer: connect (3 s at most), run the connection until it ends, wait
   1 s, start again. The start of the switch does not wait for the links. Host and port are read once, at the
-  start; a new issuer needs a restart. A host name is looked up again for each connect.
+  start; a new issuer needs a restart. More than 64 issuers stop the start with exit code 2, as each one costs
+  threads and a connection. A host name is looked up again for each connect.
 - **Events.** `link_up` at `INFO`. `link_connect_failed` is a `WARNING` for the first failure and `DEBUG` for
   those that follow it, as an issuer that is away is tried every second. The links share one counter for the
   numbers of their connections with the acquirer port, so a `conn` names one connection.
@@ -1205,7 +1219,8 @@ acquirers can use the same one at the same time.
   close a healthy link. A peer that stops reading is caught by the 5 s write limit.
 - `Connection` takes its limits from a record, `ConnectionLimits`, so the two sides can differ.
 - **An issuer that ends its output** can't answer any more, but may still read and approve. So the link closes at
-  once and not in order, and the requests that still wait for the writer are not sent.
+  once and not in order, and the requests that still wait for the writer are not sent. The writer may still take
+  one in that moment; it was reported as `MAYBE_SENT`, so its row stays `FORWARDED`.
   After the 10th fault it is different: requests that are queued then still go out before the last `12` or `30`,
   and nobody waits for their answers. Their rows stay `FORWARDED`, as after a lost link.
 - **Closing.** At shutdown the links close at once and not in order: nothing is left to say, and an issuer that
@@ -1353,7 +1368,7 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
 | 3    | Reader        | Take one of the connection's 64 permits                                  | Wait                                                      |
 | 4    | Handler       | Luhn, route, link up, place in flight                                    | Insert `REFUSED`, then answer `14` or `91`                |
 | 5    | Handler       | Insert `FORWARDED`                                                       | Give the place back, send nothing                         |
-| 6    | Handler       | Entry in the map, send to the issuer                                     | `NOT_SENT`: change to `REFUSED`, then answer `91`         |
+| 6    | Handler       | Entry in the map, send to the issuer                                     | Not sent: change to `REFUSED`, then `91`, or `96` (25)    |
 | 7    | Handler       | Wait for the answer                                                      | Send nothing until T13                                    |
 | 8    | Handler       | Change to `APPROVED` or `DECLINED`                                       | Send nothing                                              |
 | 9    | Handler       | Queue the answer                                                         | Connection gone: `event=answer_dropped`. The row is right |
@@ -1369,7 +1384,8 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
 - **The place in flight** is held until the change of step 8 has ended, so a slow database also slows down what is
   sent to an issuer.
 - **The wait for a permit** is 1 s at a time, looking each time whether the connection is closing. Handlers end
-  within about 16 s (1 + 2 s database, 10 s issuer, 1 + 2 s database). After 30 s without a permit something is
+  within about 16 s (1 + 2 s database, 10 s issuer, 1 + 2 s database), or 22 s if the database's replies are slow
+  (section 19). After 30 s without a permit something is
   broken: `event=bug error=handlers_stuck` and the connection closes.
 - **A close during that wait** drops the message, also if a permit comes free: `event=request_dropped`. Nothing was
   stored or sent, so the acquirer may send it again.
@@ -1474,12 +1490,17 @@ not know, which could not show the code `14`.
 - `acquirer-sim authorize --bin 99000101 [--host 127.0.0.1] [--port 8583] [--cards 100] [--seed 1] [--count 1]
 [--amount 1000] [--timeout-ms 20000]` sends one at a time and prints a line for each, with the card masked.
   It takes the cards of the deck in turn. 20 s, because the switch can take 16 s. Exit code 0 if every request got a matching answer, whatever its
-  code; 1 and 2 as in section 16. An argument it does not know is named by its position only.
+  code; 1 and 2 as in section 16.
+- **STAN and RRN.** The first STAN of a run comes from the clock: the milliseconds since 1970 modulo 999,999, plus 1.
+  A request takes longer than 1 ms, so a run that follows another never repeats a STAN within the same second. The RRN
+  counts from `SIM000000001` in every run, so that the issuer's random choices are the same each time.
+- None of the three programs repeats an argument that it does not know or can't read, as it could be a card number.
+  An unknown one is named by its position. `--host` is printed, so it is refused if it holds 12 or more digits in a row.
 
 ```
 connected 127.0.0.1:8583
-sent 0100 stan=000001 card=990001******4443 amount=1000
-recv 0110 stan=000001 rc=00 matched (139 ms)
+sent 0100 stan=495021 card=990001******4443 amount=1000
+recv 0110 stan=495021 rc=00 matched (139 ms)
 authorize ok: 1/1 answered, 1 approved
 ```
 
@@ -1490,14 +1511,15 @@ authorize ok: 1/1 answered, 1 approved
   simulators, start the switch, then `authorize` with `--bin 99000101` and with `--bin 99000201`.
 
 **Failure modes.** The simulator does not notice a request it has already seen, so a double send would lower a
-balance twice. That is wanted: T16 finds double sends that way. `authorize` counts its STANs from `000001` on every
-run, so two runs within the same second build the same idempotency key. The second gets no answer (section 21) and
-ends with a timeout.
+balance twice. That is wanted: T16 finds double sends that way. Two `authorize` runs **at the same time** can still
+meet on one STAN within a second; the later request then gets no answer (section 21) and ends with a timeout. Until T11
+every run started at `000001`, and 17 of 20 pairs of runs, one right after the other, lost the second.
 
-**Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizeEndToEndTest` and
-`AuthorizationClientTest`, `AuthorizeEndToEndTest` and `CardDataLeakTest` (T10).
+**Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizationClientTest`,
+`AuthorizeEndToEndTest` and `CardDataLeakTest` (T10).
 The end-to-end test sends 100 mixed transactions over four connections through the real switch, database and
-simulators, all in one JVM, and checks the answers, the journal and the issuers against each other. The leak test
+simulators, all in one JVM, and checks the answers, every column of the journal that comes from a message, and the
+issuers against each other. The leak test
 runs the same mix, refused and dropped messages and two database errors, with every logger at its finest level, and
 searches the log and every column for each card, its Base64 and its hex. The database driver logs query parameters
 at that level, so a card number passed to a query shows up in the log even if no column keeps it.

@@ -114,8 +114,7 @@ final class InFlight {
 
     // The last echo sent. One slot, as nothing waits for its answer: the next echo replaces it.
     // The link thread sets it. The reader clears it only if it is still the one it compared with,
-    // or
-    // a late answer would make it forget an echo sent meanwhile.
+    // or a late answer would make it forget an echo sent meanwhile.
     private final AtomicReference<Optional<IsoMessage>> echo =
         new AtomicReference<>(Optional.empty());
 

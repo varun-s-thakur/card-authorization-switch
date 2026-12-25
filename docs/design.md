@@ -128,8 +128,8 @@ interfaces and loopback sockets are enough.
   the property on to the test JVM. In PowerShell, quote it: `"-Dfuzz.seed=<n>"`.
 - Tests assert on results, messages and states, never on elapsed time.
 - Card numbers in tests come from `TestCards` (section 17). None is typed into a file.
-- Tests that need Docker are in the source set `integrationTest` of `switch`, so that `:switch:test` runs without
-  it. `build` runs both. They start one container for the test JVM and make a new database for each class.
+- Tests that need Docker are in the source set `integrationTest` of `switch` and, from T10, of `acquirer-sim`, so that `test` runs
+  without it. `build` runs both. They start one container for the test JVM and make a new database for each class.
 
 **Failure modes.** Socket buffers differ between Windows and Linux, so a test that relies on a write
 blocking can pass on one and hang on the other. Such a test sets small buffers and keeps sending until
@@ -143,7 +143,8 @@ change in the catalog, and the user decides.
 ## 7. Build: Gradle with four modules
 
 **Decision.** The Gradle wrapper (9.x), Kotlin DSL and a version catalog. Modules: `iso`, `switch`,
-`issuer-sim`, `acquirer-sim`. Shared build settings live in one convention plugin in `build-logic`.
+`issuer-sim`, `acquirer-sim`. Shared build settings live in two convention plugins in `build-logic`: one for every
+module, one for the modules whose tests need Docker.
 
 **Why.** The three programs share message code but run as separate processes, as they would in real life.
 Rejected: Maven, which is more verbose for shared settings; a single module, which would let the switch
@@ -164,6 +165,9 @@ reach into simulator code.
     Its own CI at that release runs on JDK 25.
 - Line endings are LF on every system (`.gitattributes`); only `.bat` files are CRLF.
 - The programs and the tests start with `-Duser.timezone=UTC`.
+- `switch` and `acquirer-sim` have a source set `integrationTest` (section 6) through the plugin
+  `cardswitch.integration-test`, added in T10. `switch` has test fixtures with a database, card keys and a running
+  switch, which both of them use.
 - The build never downloads a JDK: JDK 25 must be installed.
 - CI runs `./gradlew build` and the hook tests on Linux, on every branch push and pull request.
 
@@ -767,9 +771,10 @@ Added in milestone 2. A type is public only if another package needs it:
 | `switch`       | `cardswitch.server`         | `ConnectionLimits`, `IssuerLink`, `IssuerLinks`, `IssuerLinkConfig`, `IssuerAddress`, `IssuerHandler`, `MessageChecks`, `InFlight`, `IssuerReply`                   | T09a |
 | `switch`       | `cardswitch.server`         | `AuthorizationHandler`, `SwitchServer` (starts and stops all parts in order), `SwitchStartException`                                                                | T09b |
 | `switch`       | `cardswitch.server.routing` | `RouteTable`, `RouteListener`                                                                                                                                       | T09b |
-| `acquirer-sim` | `cardswitch.acquirer`       | `AuthorizationClient`                                                                                                                                               | T10  |
+| `acquirer-sim` | `cardswitch.acquirer`       | `AuthorizationClient`, `SwitchClient` (what both commands share); neither is public                                                                                 | T10  |
 
-`SwitchServer` and `AuthorizationHandler` are package-private: only `SwitchMain` and tests beside them use them.
+`SwitchServer` and `AuthorizationHandler` are package-private: only `SwitchMain` and tests beside them use them. A test
+in another module starts the switch through `SwitchUnderTest`, a public test fixture in the same package.
 
 The link classes stay in `cardswitch.server` because they use `Connection`, which is package-private. Of
 them only `ConnectionLimits` is public, as a part of `SwitchConfig`.
@@ -782,7 +787,7 @@ them only `ConnectionLimits` is public, as a part of `SwitchConfig`.
 - `iso` also has test fixtures, used by the tests of other modules: `SampleMessages`, one valid message per
   MTI, and `Wire`, which builds bytes that the encoder refuses to.
 - The one use of a program module by another is in tests: `acquirer-sim` uses `switch` (section 16), and from
-  T10 `issuer-sim` too. Tests of `switch` use a scripted issuer of their own, not `issuer-sim`.
+  T10 `issuer-sim` and the test fixtures of `switch` too. Tests of `switch` use a scripted issuer of their own, not `issuer-sim`.
 
 **Failure modes.** A simulator that shares the switch's message code also shares its mistakes, so two of
 our programs agreeing proves little. The golden frame in section 12 is the independent check.
@@ -1468,15 +1473,33 @@ not know, which could not show the code `14`.
   masked card, not the RRN, which is free text from the sender.
 - `acquirer-sim authorize --bin 99000101 [--host 127.0.0.1] [--port 8583] [--cards 100] [--seed 1] [--count 1]
 [--amount 1000] [--timeout-ms 20000]` sends one at a time and prints a line for each, with the card masked.
-  20 s, because the switch can take 16 s. Exit code 0 if every request got a matching answer, whatever its
-  code; 1 and 2 as in section 16.
+  It takes the cards of the deck in turn. 20 s, because the switch can take 16 s. Exit code 0 if every request got a matching answer, whatever its
+  code; 1 and 2 as in section 16. An argument it does not know is named by its position only.
+
+```
+connected 127.0.0.1:8583
+sent 0100 stan=000001 card=990001******4443 amount=1000
+recv 0110 stan=000001 rc=00 matched (139 ms)
+authorize ok: 1/1 answered, 1 approved
+```
+
 - `compose.yaml` starts only PostgreSQL 18, on host port 5433. `demo/routes.sql` sets up two issuers: `99000100` to
   `99000199` go to `ISSUER_A` on port 9001, `99000200` to `99000299` to `ISSUER_B` on port 9002.
+- **The demo.** The switch makes the tables when it starts, and reads the issuers only then. So: `compose.yaml` up,
+  start and stop the switch once, run `demo/routes.sql` (running it again changes nothing), start the two
+  simulators, start the switch, then `authorize` with `--bin 99000101` and with `--bin 99000201`.
 
 **Failure modes.** The simulator does not notice a request it has already seen, so a double send would lower a
-balance twice. That is wanted: T16 finds double sends that way.
+balance twice. That is wanted: T16 finds double sends that way. `authorize` counts its STANs from `000001` on every
+run, so two runs within the same second build the same idempotency key. The second gets no answer (section 21) and
+ends with a timeout.
 
 **Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizeEndToEndTest` and
-`CardDataLeakTest` (T10): 100 mixed transactions over two issuers through the real programs.
+`AuthorizationClientTest`, `AuthorizeEndToEndTest` and `CardDataLeakTest` (T10).
+The end-to-end test sends 100 mixed transactions over four connections through the real switch, database and
+simulators, all in one JVM, and checks the answers, the journal and the issuers against each other. The leak test
+runs the same mix, refused and dropped messages and two database errors, with every logger at its finest level, and
+searches the log and every column for each card, its Base64 and its hex. The database driver logs query parameters
+at that level, so a card number passed to a query shows up in the log even if no column keeps it.
 
 **Open questions.** None.

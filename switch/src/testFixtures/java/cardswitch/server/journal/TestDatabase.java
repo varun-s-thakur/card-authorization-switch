@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -61,7 +62,13 @@ public final class TestDatabase {
 
   /** A connection of the test's own, outside the pool and without its limits. */
   public Connection connect() throws SQLException {
-    return DriverManager.getConnection(url, server.getUsername(), server.getPassword());
+    Properties properties = new Properties();
+    properties.setProperty("user", server.getUsername());
+    properties.setProperty("password", server.getPassword());
+    // In seconds. Longer than any test waits on purpose, so that only a hang reaches them.
+    properties.setProperty("connectTimeout", "10");
+    properties.setProperty("socketTimeout", "60");
+    return DriverManager.getConnection(url, properties);
   }
 
   public void run(String sql) throws SQLException {

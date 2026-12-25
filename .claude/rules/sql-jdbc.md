@@ -28,6 +28,8 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
 
 - **One step, one statement, `autoCommit` on:** a state change and its event row go in one `WITH` statement
   (design section 21).
+- **`ON CONFLICT DO NOTHING` undoes nothing else.** In a `WITH` statement the other parts still commit. Leave it out where
+  they must fail together, and handle `23505`, which rolls the whole statement back (design section 32).
 - **Never log a database error's text:** it can quote the row. Log the SQLState and the exception class.
 - **Short transactions.** No network call, sleep or wait inside one. Persist first, commit, then send.
 - If a commit fails or its outcome is unknown, send nothing (see `CLAUDE.md` rule 1).

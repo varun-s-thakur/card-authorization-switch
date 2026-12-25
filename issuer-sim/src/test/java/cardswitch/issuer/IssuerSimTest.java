@@ -112,14 +112,127 @@ class IssuerSimTest {
         .orElseThrow();
   }
 
+  /** The advice as the switch sends it, for a request it has sent before. */
+  private static IsoMessage advice(Mti type, IsoMessage original, String stan) {
+    SortedMap<Integer, String> fields = Wire.fields(original);
+    fields.put(
+        Field.ORIGINAL_DATA_ELEMENTS.number(),
+        "0100"
+            + fields.get(Field.STAN.number())
+            + fields.get(Field.TRANSMISSION_DATE_TIME.number())
+            + "0".repeat(11 - fields.get(Field.ACQUIRER_ID.number()).length())
+            + fields.get(Field.ACQUIRER_ID.number())
+            + "0".repeat(11));
+    fields.put(Field.STAN.number(), stan);
+    IsoMessage.Builder advice = IsoMessage.builder(type).pan(original.pan().orElseThrow());
+    for (Field field : Field.values()) {
+      if (field != Field.PAN && fields.containsKey(field.number())) {
+        advice.set(field, fields.get(field.number()));
+      }
+    }
+    return advice.build();
+  }
+
+  private static void assertConfirms(IsoMessage answer, IsoMessage advice) {
+    assertThat(answer.mti()).isEqualTo(Mti.REVERSAL_ADVICE_RESPONSE);
+    assertThat(answer.responseCode()).contains(ResponseCode.APPROVED);
+    for (Field field : Mti.REVERSAL_ADVICE_RESPONSE.echoedFields()) {
+      assertThat(answer.get(field)).as("field %s", field.number()).isEqualTo(advice.get(field));
+    }
+  }
+
   @Test
-  void aReversalAdvice_gets12() throws IOException {
+  void anAdviceAndItsRepeat_areConfirmed_andGiveTheMoneyBackOnce() throws IOException {
+    try (IssuerSim sim = open(config().balance(1_000));
+        TestClient client = new TestClient(sim.port())) {
+      IsoMessage request = TestClient.authorization(CARD, 400, "RRN000000001");
+      client.send(request);
+      client.receive();
+      assertThat(sim.balance(CARD)).isEqualTo(OptionalLong.of(600));
+
+      for (Mti type : List.of(Mti.REVERSAL_ADVICE, Mti.REVERSAL_ADVICE_REPEAT)) {
+        IsoMessage advice = advice(type, request, "000900");
+        client.send(advice);
+
+        assertConfirms(client.receive(), advice);
+        assertThat(sim.balance(CARD)).isEqualTo(OptionalLong.of(1_000));
+      }
+      assertThat(sim.requestsSeenBefore()).isZero();
+    }
+  }
+
+  /** The race of the two is in {@link IssuerRulesTest}; here they may also come one by one. */
+  @Test
+  void anAdviceAndItsRepeatOverTwoConnections_giveTheMoneyBackOnce() throws IOException {
+    try (IssuerSim sim = open(config().balance(1_000));
+        TestClient one = new TestClient(sim.port());
+        TestClient other = new TestClient(sim.port())) {
+      IsoMessage request = TestClient.authorization(CARD, 400, "RRN000000001");
+      one.send(request);
+      one.receive();
+
+      IsoMessage first = advice(Mti.REVERSAL_ADVICE, request, "000900");
+      IsoMessage second = advice(Mti.REVERSAL_ADVICE_REPEAT, request, "000900");
+      one.send(first);
+      other.send(second);
+
+      assertConfirms(one.receive(), first);
+      assertConfirms(other.receive(), second);
+      assertThat(sim.balance(CARD)).isEqualTo(OptionalLong.of(1_000));
+    }
+  }
+
+  @Test
+  void anAdviceForAnUnknownRequest_isConfirmed_andTheRequestThenGets05() throws IOException {
+    try (IssuerSim sim = open(config().balance(1_000));
+        TestClient client = new TestClient(sim.port())) {
+      IsoMessage request = TestClient.authorization(CARD, 400, "RRN000000001");
+      IsoMessage advice = advice(Mti.REVERSAL_ADVICE, request, "000900");
+      client.send(advice);
+      assertConfirms(client.receive(), advice);
+
+      client.send(request);
+
+      assertThat(client.receive().responseCode()).contains(ResponseCode.DO_NOT_HONOUR);
+      assertThat(sim.balance(CARD)).isEqualTo(OptionalLong.of(1_000));
+    }
+  }
+
+  @Test
+  void aRequestThatComesTwice_isCounted() throws IOException {
+    try (IssuerSim sim = open(config().balance(1_000));
+        TestClient client = new TestClient(sim.port())) {
+      for (int i = 0; i < 2; i++) {
+        client.send(TestClient.authorization(CARD, 400, "RRN000000001"));
+        assertThat(client.receive().responseCode()).contains(ResponseCode.APPROVED);
+      }
+
+      assertThat(sim.requestsSeenBefore()).isEqualTo(1);
+      assertThat(sim.balance(CARD)).isEqualTo(OptionalLong.of(200));
+    }
+  }
+
+  @Test
+  void anAdviceWithAMissingField_gets30() throws IOException {
+    SortedMap<Integer, String> fields = Wire.fields(SampleMessages.of(Mti.REVERSAL_ADVICE));
+    fields.remove(Field.ORIGINAL_DATA_ELEMENTS.number());
     try (IssuerSim sim = open(config());
         TestClient client = new TestClient(sim.port())) {
-      client.send(SampleMessages.of(Mti.REVERSAL_ADVICE));
+      client.send(Wire.message(Mti.REVERSAL_ADVICE.code(), fields));
+
+      assertThat(client.receive().responseCode()).contains(ResponseCode.FORMAT_ERROR);
+    }
+  }
+
+  /** The switch sends none of these: it answers an acquirer's reversal by itself. */
+  @Test
+  void aReversalRequest_gets12() throws IOException {
+    try (IssuerSim sim = open(config());
+        TestClient client = new TestClient(sim.port())) {
+      client.send(SampleMessages.of(Mti.REVERSAL_REQUEST));
       IsoMessage answer = client.receive();
 
-      assertThat(answer.mti()).isEqualTo(Mti.REVERSAL_ADVICE_RESPONSE);
+      assertThat(answer.mti()).isEqualTo(Mti.REVERSAL_RESPONSE);
       assertThat(answer.responseCode()).contains(ResponseCode.INVALID_TRANSACTION);
     }
   }
@@ -297,14 +410,19 @@ class IssuerSimTest {
       fields.remove(Field.AMOUNT.number());
       client.send(Wire.message(Mti.AUTHORIZATION_REQUEST.code(), fields));
       client.receive();
+      IsoMessage request = TestClient.authorization(CARDS.get(1), 1, "RRN000000003");
+      client.send(advice(Mti.REVERSAL_ADVICE, request, "000900"));
+      client.receive();
     } finally {
       logger.removeHandler(handler);
       logger.setLevel(level);
     }
 
-    // Premise: the card was logged, masked.
-    assertThat(lines.stream().anyMatch(line -> line.contains(CARD.masked()))).isTrue();
-    // A boolean, so that a failure does not print the number.
-    assertThat(lines.stream().anyMatch(line -> line.contains(CARD.digits()))).isFalse();
+    for (Pan card : CARDS.subList(0, 2)) {
+      // Premise: the card was logged, masked.
+      assertThat(lines.stream().anyMatch(line -> line.contains(card.masked()))).isTrue();
+      // A boolean, so that a failure does not print the number.
+      assertThat(lines.stream().anyMatch(line -> line.contains(card.digits()))).isFalse();
+    }
   }
 }

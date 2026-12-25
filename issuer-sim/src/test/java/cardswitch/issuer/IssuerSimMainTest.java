@@ -41,6 +41,7 @@ class IssuerSimMainTest {
     assertThat(config.maxConnections()).isEqualTo(8);
     assertThat(config.maxWaiting()).isEqualTo(1_024);
     assertThat(config.keptDecisions()).isEqualTo(10_000);
+    assertThat(config.keptRequests()).isEqualTo(100_000);
     assertThat(config.idleTimeout()).isEqualTo(Duration.ofMinutes(2));
   }
 

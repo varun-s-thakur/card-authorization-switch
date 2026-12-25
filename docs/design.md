@@ -273,12 +273,12 @@ happens to anything else.
 | `30` | Format error           | A field is malformed, missing or not allowed                    | Also: no year fits field 7; card number in field 37 or 42  |
 | `51` | Insufficient funds     | Not sent                                                        | From an issuer                                             |
 | `61` | Over the card's limit  | Not sent                                                        | From an issuer                                             |
-| `68` | Response received late | Not sent                                                        | Not sent until T13                                         |
+| `68` | Response received late | Not sent                                                        | The switch: no usable answer came (section 30)             |
 | `91` | Issuer unavailable     | Every valid `0100` and `0400`, because there are no issuers yet | No route, link down, 256 in flight; every `0400` until T15 |
 | `94` | Duplicate              | Not sent                                                        | Not sent                                                   |
 | `96` | System error           | Not sent                                                        | The switch's STAN is still in use (section 25)             |
 
-Milestone 3 changes the last column: `68` when no usable answer came (section 30), `94` for a used key with other
+The rest of milestone 3 changes the last column: `94` for a used key with other
 content (sections 32 and 33), `12` also for an `0400` that does not fit its original, and `00` to an `0400` (section 32).
 
 The `91` to an `0400`, until T15, is an honest placeholder: the reversal never left the switch and changed nothing, so
@@ -777,6 +777,14 @@ Added in milestone 2. A type is public only if another package needs it:
 | `switch`       | `cardswitch.server.routing` | `RouteTable`, `RouteListener`                                                                                                                                       | T09b |
 | `acquirer-sim` | `cardswitch.acquirer`       | `AuthorizationClient`, `SwitchClient` (what both commands share); neither is public                                                                                 | T10  |
 
+Added in milestone 3:
+
+| Module       | Package                     | Main types                                            | Task |
+| ------------ | --------------------------- | ----------------------------------------------------- | ---- |
+| `switch`     | `cardswitch.server.journal` | `SafStore`, `ClaimResult`, `Advice`, `ReversalReason` | T13  |
+| `switch`     | `cardswitch.server`         | `SafWorker`, `SafWorkers`; neither is public          | T13  |
+| `issuer-sim` | `cardswitch.issuer`         | `RequestKey`                                          | T13  |
+
 `SwitchServer` and `AuthorizationHandler` are package-private: only `SwitchMain` and tests beside them use them. A test
 in another module starts the switch through `SwitchUnderTest`, a public test fixture in the same package.
 
@@ -837,7 +845,7 @@ Added in milestone 2:
 | Their answers in the outbound queue            | The same 64         | Can't be hit: each has a permit until the writer has it | 15, 27  |
 | Wait for one of those 64 (`inHandWait`)        | 1 s, 30 s in all    | Look whether the connection closes; after 30 s close it | 27      |
 | Requests in flight per issuer                  | 256                 | `91` at once                                            | 25      |
-| Wait for an issuer's answer (`answerTimeout`)  | 10 s                | No answer to the acquirer until T13                     | 21, 25  |
+| Wait for an issuer's answer (`answerTimeout`)  | 10 s                | `68` to the acquirer, and an advice (section 30)        | 21, 25  |
 | Connect to an issuer                           | 3 s                 | Try again after the pause                               | 24      |
 | Pause between connects                         | 1 s                 | Try again                                               | 24      |
 | Issuer link: silence before an echo            | 30 s                | Send an echo                                            | 24      |
@@ -854,7 +862,7 @@ Added in milestone 2:
 | Route listener: pause after a failure          | 1 s                 | Try again                                               | 26      |
 | Route listener's wait for a notification       | 1 s                 | Look whether to stop, then wait again                   | 26      |
 | Links: wait for their threads to end           | 1 s, within the 2 s | Log `event=bug` and go on                               | 24      |
-| Stopping links, route listener and pool        | 2 s in all          | Log it and go on; the same after a failed start         | 27      |
+| Stopping workers, links, route listener, pool  | 2 s in all          | Log it and go on; the same after a failed start         | 27      |
 | Route listener: wait for its thread to end     | 1 s, within the 2 s | Log `event=bug` and go on                               | 26      |
 | `issuer-sim`: connections; waiting answers     | 8; 1,024 each       | Close the connection                                    | 29      |
 | `issuer-sim`: pause after a failed `accept`    | 100 ms              | Try again                                               | 29      |
@@ -870,6 +878,7 @@ Added in milestone 3:
 | SAF worker: pause when the link is down or nothing is due | 1 s                              | Look again                                         | 31      |
 | Wait for an `0430`                                        | 10 s, as for an `0110`           | Again when the next attempt is due                 | 31      |
 | Time between two attempts (also the lease of a claim)     | 30 s                             | Send again as `0421`, without a limit until T21    | 31      |
+| SAF workers: wait for their threads to end                | 500 ms in all, within the 2 s    | Log `event=bug` and go on                          | 31      |
 | Earliest advice after an `0100` without an answer         | 10 s after its field 7           | Stays in the table                                 | 31      |
 | Advices waiting (rows of `saf`)                           | No cap                           | Section 31 says why                                | 31      |
 | Working on an `0400`                                      | 5 rounds; none starts after 10 s | Send nothing, `event=reversal_given_up`            | 32      |
@@ -892,7 +901,8 @@ The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `Iss
 `DatabaseConfig`, `RouteListener.Timing` and `IssuerSimConfig`, with these defaults, so tests can use small ones.
 The waits for something to stop, the 64 issuers and the limits of `acquirer-sim` are constants or option limits.
 The configs refuse a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
-count of 0. `IssuerLinkConfig` also refuses a queue that is not longer than the requests in flight.
+count of 0. `IssuerLinkConfig` also refuses a queue that is not longer than the requests in flight and one advice, and a
+lease that is not longer than the wait for an answer.
 Only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
@@ -906,7 +916,9 @@ quiet link closes. The switch sends echoes on its issuer links from T09a. On the
 
 **Open questions.** All values are first estimates. Milestone 5 measures. Two to look at there: whether the
 answer step should wait longer for a database connection than the first step, since losing an answer costs
-more than losing a request; and whether 64 messages in hand hold back a busy acquirer link.
+more than losing a request; and whether 64 messages in hand hold back a busy acquirer link. The first matters most when
+several full issuer links break at once: every waiting request then wants a connection in the same second. One that gets
+none sends nothing and stays `FORWARDED` until the sweep of section 34 (T15).
 
 ## 20. Journal schema
 
@@ -956,7 +968,8 @@ exclusion constraint on the range makes two overlapping routes impossible, so a 
 `journal_event`: `id`, `journal_id` (foreign key), `at`, `event`, `from_state`, `to_state`, `detail`. The two
 states are null for an event that changed nothing. They have no `CHECK` of their own: they are copied from
 `journal.state`, which has one, and a new state then means replacing one constraint and not three. The journal writes `received` for a new row, `state_changed` and
-`lost_race`; the handler adds `issuer_timeout` and `issuer_link_lost`. `detail` has at most 200 characters.
+`lost_race`; the SAF worker adds `advice_refused`. A `state_changed` to `TIMED_OUT` or `REVERSED` has its reason in `detail`,
+which has at most 200 characters.
 
 - **Idempotency key:** the unique index `journal_idempotency_key` on `(acquirer_id, stan, transmitted_at)`.
   `transmitted_at` holds both the transmission date and time and the inferred year of `CLAUDE.md` rule 3.
@@ -966,14 +979,15 @@ states are null for an event that changed nothing. They have no `CHECK` of their
 - **The switch's own STANs** come from the sequence `issuer_stan_seq`, 1 to 999999 and round again, shared by
   all issuers. It survives a restart. A second unique index covers `(issuer_id, issuer_stan,
 issuer_transmitted_at)`.
-- `CHECK`s tie the state to the columns: `FORWARDED`, `APPROVED` and `DECLINED` need the three issuer columns;
-  `APPROVED` needs `00` and an authorization code; `DECLINED` and `REFUSED` need another code. A `CHECK` passes when
+- `CHECK`s tie the state to the columns: every state but `REFUSED` needs the three issuer columns;
+  `APPROVED` and `REVERSING` need `00` and an authorization code; `DECLINED` and `REFUSED` need another code;
+  `TIMED_OUT` needs `68` and no authorization code; `REVERSED` needs what one of the two before it had. A `CHECK` passes when
   its result is null, so these name null themselves.
 - More `CHECK`s hold each column to the length or digits of its field, and the two card columns to the lengths of
   section 22. Every constraint has a name, so that an error says which rule was broken.
 - An issuer that has journal rows can't be deleted, because of the foreign key.
 
-**Milestone 3** replaces the `CHECK`s on the states and adds two tables, `saf` (section 31) and `reversal`
+**Milestone 3** adds two tables, `saf` (section 31) and `reversal`
 (section 32). An `0420` can be built from a journal row alone: the card number is stored encrypted, and field 90 takes its
 STAN and field 7 from the two issuer columns. A row that went from `FORWARDED` to `REFUSED` keeps those two
 columns although nothing was sent. So the state says whether there is something to reverse, never the columns.
@@ -995,7 +1009,7 @@ fails it. `CardDataLeakTest` (T10) reads every column of every table.
 
 ## 21. States of an authorization
 
-**Decision.** Four states in milestone 2; section 30 adds three. A row is inserted in its first state, once the
+**Decision.** Four states in milestone 2; section 30 adds three (T13). A row is inserted in its first state, once the
 route is known. Every later change is a compare-and-set, and every step is one SQL statement that commits by itself.
 
 **Why.** Whether a request may have reached an issuer is the one thing that decides between `91` and `68`, so
@@ -1023,9 +1037,9 @@ each step, which takes more round trips and can fail between the statement and t
 | `FORWARDED` | `REFUSED`   | The link **certainly** did not take the message (section 24) | `0110` with `91`              |
 | `FORWARDED` | `REFUSED`   | The switch's STAN is still in use, so not sent (section 25)  | `0110` with `96`              |
 | `FORWARDED` | `APPROVED`  | A matching `0110` with `00`                                  | `0110` with `00` and field 38 |
-| `FORWARDED` | `DECLINED`  | A matching `0110` with another code                          | `0110` with that code         |
+| `FORWARDED` | `DECLINED`  | A matching `0110` with another code, but not `68` or `94`    | `0110` with that code         |
 
-No other change is allowed. The `UPDATE` names the state it expects, and writes the event row in the same
+The changes of section 30 join these. No other is allowed. The `UPDATE` names the state it expects, and writes the event row in the same
 statement:
 
 ```sql
@@ -1057,11 +1071,9 @@ A failure to get a database connection is certain, not unknown, but the switch s
 answered `96`, a copy sent a moment earlier could still be journaled and approved, and the acquirer would have
 been told that it failed. For the same reason every answer to a valid `0100` is journaled, `14` and `91` too.
 
-**No answer from the issuer, until T13.** The wait ends after 10 s, or at once if the link is lost. The row
-stays `FORWARDED`, the switch logs `event=issuer_timeout` or `event=issuer_link_lost`, and the acquirer gets
-**no answer**. The switch does not say `91`, because the issuer may have approved, and does not say `68`,
-because it can't yet send the reversal that `68` promises. The acquirer's own timeout covers it. T13 replaces this
-paragraph with section 30. A late `0110` matches nothing and is dropped.
+**No usable answer from the issuer.** The wait ends after 10 s, or at once if the link is lost. The switch does not say
+`91`, because the issuer may have approved. It says `68` and queues the reversal that `68` promises (section 30). A late
+`0110` matches nothing and is dropped.
 
 **Failure modes.**
 
@@ -1084,8 +1096,7 @@ session holds the lock until both threads wait for it. An interrupted change giv
 commits it later. `AuthorizationHandlerTest`
 (T09b): each row of the three tables above, and "nothing is sent" for each failure.
 
-**Open questions.** None. `68` and `94` **from an issuer** are not usable answers (section 30). Until T13 any valid code
-but `00` is a decline and is passed on.
+**Open questions.** None.
 
 ## 22. Card numbers at rest
 
@@ -1288,14 +1299,14 @@ old request could meet a new one with the same STAN.
 **Behaviour.**
 
 1. Before the journal insert, the handler takes one of 256 **places** of that issuer (a semaphore, no
-   waiting). None free: `REFUSED` with `91`.
+   waiting). None free: `REFUSED` with `91`. The SAF worker has one place apart from these (section 31).
 2. After the insert has committed, it puts its entry in the map, then sends.
 3. The link's reader thread takes the entry **out** of the map when an answer matches, and hands the answer
    over. It never touches the database.
 4. The handler waits for the answer until its deadline, 10 s after the send. In a `finally` it removes its
    entry, if it is still there, and gives the place back.
 
-In code: `link.tryAcquire()` gives a `Place`, and `place.exchange(request, timeout)` does steps 2 to 4. It returns
+In code: `link.tryAcquire()` gives a `Place`, and `link.tryAcquireAdvice()` the one of the worker; `place.exchange(request, timeout)` does steps 2 to 4. It returns
 `Answered`, `NotSent`, `StanInUse` or `NoAnswer` (`TIMEOUT` or `LINK_LOST`). A place belongs to the connection it
 was taken on: if that ends before the exchange, the result is `NotSent`, also if the link is up again.
 
@@ -1399,7 +1410,7 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
 | 4    | Handler       | Luhn, route, link up, place in flight                                    | Insert `REFUSED`, then answer `14` or `91`                |
 | 5    | Handler       | Insert `FORWARDED`                                                       | Give the place back, send nothing                         |
 | 6    | Handler       | Entry in the map, send to the issuer                                     | Not sent: change to `REFUSED`, then `91`, or `96` (25)    |
-| 7    | Handler       | Wait for the answer                                                      | Send nothing until T13                                    |
+| 7    | Handler       | Wait for the answer                                                      | Change to `TIMED_OUT` with an advice, then `68` (30)      |
 | 8    | Handler       | Change to `APPROVED` or `DECLINED`                                       | Send nothing                                              |
 | 9    | Handler       | Queue the answer                                                         | Connection gone: `event=answer_dropped`. The row is right |
 
@@ -1420,7 +1431,8 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
 - **A close during that wait** drops the message, also if a permit comes free: `event=request_dropped`. Nothing was
   stored or sent, so the acquirer may send it again.
 - **Events.** `invalid_card_number`, `no_route`, `issuer_unavailable` (with the issuer), `duplicate_request`, and
-  with the row's `id`: `issuer_timeout`, `issuer_link_lost` and `authorization_interrupted`. All are a `WARNING`.
+  with the row's `id`: `issuer_timeout`, `issuer_link_lost`, `unusable_answer` (with the code) and
+  `authorization_interrupted`. All are a `WARNING`.
 - **Answers can overtake each other** on a connection. The acquirer matches them by STAN.
 - **An acquirer's `0400`** still gets `91`, on the reader thread and without a row, with
   `event=reversal_not_forwarded`. It never left the switch and changed nothing. T15 replaces it (section 32).
@@ -1433,7 +1445,8 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
   1. The listener closes; every connection stops reading and has 5 s to finish what is in hand.
   2. Handlers still waiting are interrupted and send nothing. Their rows stay `FORWARDED`, or have the
      new state if the interrupt came during the update (section 21).
-  3. The issuer links close, then the route listener, then the pool. 2 s for the three together.
+  3. The SAF workers are interrupted (section 31), then the issuer links close, then the route listener, then the pool.
+     2 s for the four together.
 
   Waiting the full 10 s for issuers was rejected: Windows ends the program after about 5 s when its window is
   closed, and a crash can leave the same rows anyway, so section 34 has to handle them.
@@ -1501,17 +1514,17 @@ not know, which could not show the code `14`.
   minor units. Exit code 2 for wrong arguments or a port that is taken.
 - **Rules for an `0100`, first match:** card not in the set, `14`; amount above the limit for one purchase, `61`;
   above the balance, `51`; picked by `--decline-percent`, `05`; else `00` with an authorization code, and the
-  balance goes down. Check and change of a balance happen under that card's lock.
+  balance goes down. Check and change of a balance happen under one lock, which the reversals share.
 - **Random choices** (`05`, slow answers) depend on the seed and the RRN, not on the order of arrival, so a run
   can be repeated although requests arrive in any order.
 - An `0800` with field 70 = `301` gets `00`. Other requests get `12`. Outages come in T19.
-- **Reversals (T13).** An `0420` or `0421` always gets `00`. The simulator remembers its last 100,000 requests by
+- **Reversals.** An `0420` or `0421` always gets `00`. The simulator remembers its last 100,000 requests by
   fields 11, 7 and 32, and finds the one to undo by field 90. An approved one gives its amount back to the card, **once**,
   however often the advice comes. A declined one changes nothing. An unknown one is remembered as reversed, and an
   `0100` with that key that comes later gets `05`. Finding and changing happen under one lock, since the two
   can come over two connections. An `0400` still gets `12`: the switch sends none.
-- Bad input is handled as in section 14: an unreadable message or a response is dropped, a bad `0800` or `0100`
-  gets `30`. There is no count of faults; a bad frame length closes the connection.
+- Bad input is handled as in section 14: an unreadable message or a response is dropped, a bad `0800`, `0100`, `0420` or
+  `0421` gets `30`. There is no count of faults; a bad frame length closes the connection.
 - **Delays.** Every answer waits `--latency-ms`. An authorization picked by `--slow-percent` waits `--slow-ms`
   instead. A latency or slow delay is at most 10 minutes, a deck at most 100,000 cards.
 - **Threads.** One virtual reader for each connection, and one platform thread that sends every answer when its
@@ -1546,7 +1559,7 @@ authorize ok: 1/1 answered, 1 approved
   simulators, start the switch, then `authorize` with `--bin 99000101` and with `--bin 99000201`.
 
 **Failure modes.** A request that is sent twice lowers the balance twice. That is wanted: T16 finds double sends that way.
-From T13 the simulator notices it, logs `event=request_seen_before` and counts it for tests, but decides it as before.
+The simulator notices it, logs `event=request_seen_before` and counts it for tests, but decides it as before.
 Two `authorize` runs **at the same time** can still meet on one STAN within a second. The later request then gets no
 answer (section 21) and ends with a timeout; from T14 it gets `94` if its content differs (section 33). Until T11 every run started at `000001`, and 17 of 20 pairs of runs, one right after the other, lost the second.
 
@@ -1669,14 +1682,15 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
   an `0420`.
 - **The worker** is a virtual thread, `issuer-<id>-saf`. It takes a place at the link, claims, sends, waits up to 10 s
   for the `0430` and starts again. If the link is down, or nothing is due, it waits 1 s. While the link is down it claims
-  nothing, so no attempt is counted.
+  nothing, so no attempt is counted. A link that is just closing can take one attempt for nothing; the worker then
+  waits 1 s too.
 - **A place of its own.** Each issuer has one place in flight for its worker, beside the 256 for purchases. If they shared
   them, an issuer that answers nothing would be full of purchases, and its reversals would never get in.
 - **What ends an advice:**
 
 | Result                                      | What the switch does                                                                        |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| A matching `0430` with `00` or `94`         | One statement: `saf` to `DONE`, journal to `REVERSED`, history row                          |
+| A matching `0430` with `00` or `94`         | One statement, all or nothing: `saf` to `DONE`, journal to `REVERSED`, history row          |
 | A matching `0430` with another code         | `event=advice_refused` with the code, in the log and the history. Again after 30 s          |
 | No answer, link lost, not sent, STAN in use | `event=advice_unanswered`. Again after 30 s                                                 |
 | The commit fails or is unknown              | `event=journal_failed`. Again after 30 s if it is still `PENDING`; the issuer sees a repeat |
@@ -1694,6 +1708,11 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
   between its commit and the send. So an issuer has to confirm an advice for a request it does not know with `00`,
   **remember it, and decline that request if it comes later**. `issuer-sim` does (section 29).
 - **Shutdown.** The workers are interrupted before the links close. An advice in hand stays `PENDING`.
+- **A lost race** at the end (the authorization changed after the claim) changes neither row and adds a `lost_race`
+  event. The advice stays `PENDING` and is claimed again with the new state.
+- **A fault in the worker** ends the attempt and not the thread: `event=bug`, a pause, and on to the next advice.
+- **Log.** A confirmed advice is one `INFO` line, `event=advice_confirmed`. Each line names the `saf` row, the journal row, the
+  trace number of the advice and the attempt.
 
 **Failure modes.**
 
@@ -1711,7 +1730,8 @@ field of the `0420`; no `0430`, then an `0421` with the same fields; a restart b
 the table above; a full issuer still gets its advice; nothing is sent before the 10 s; two issuers, one silent.
 `InFlightTest` (T13): the place for the worker is apart from the 256.
 
-**Open questions.** Back-off, the retry cap, dead letters, and when an issuer counts as down: T18.
+**Open questions.** Back-off, the retry cap, dead letters, and when an issuer counts as down: T18. While the database is
+down, each worker logs a failed claim every 1 to 2 s, up to 64 lines a round: T18 decides on fewer.
 
 ## 32. An acquirer's `0400`
 

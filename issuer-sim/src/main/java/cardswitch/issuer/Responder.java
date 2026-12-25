@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 /**
@@ -93,6 +94,9 @@ final class Responder {
     if (request.mti() == Mti.AUTHORIZATION_REQUEST) {
       return Optional.of(authorize(connection, type, request));
     }
+    if (isAdvice(request.mti())) {
+      return Optional.of(reverse(connection, type, request));
+    }
     if (request.mti() == Mti.NETWORK_REQUEST
         && request.get(Field.NETWORK_MANAGEMENT_CODE).equals(Optional.of(ECHO_TEST))) {
       LOG.log(DEBUG, "event=echo conn=" + connection);
@@ -105,7 +109,8 @@ final class Responder {
   private Answer authorize(long connection, Mti type, IsoMessage request) {
     Pan card = request.pan().orElseThrow();
     String rrn = request.get(Field.RETRIEVAL_REFERENCE).orElseThrow();
-    Decision decision = rules.decide(card, request.amount().orElseThrow(), rrn);
+    Decision decision =
+        rules.decide(RequestKey.of(request), card, request.amount().orElseThrow(), rrn);
     remember(new IssuerSim.Answered(rrn, decision.code()));
     IsoMessage.Builder answer = echoing(type, request).responseCode(decision.code());
     if (decision instanceof Decision.Approved approved) {
@@ -125,6 +130,25 @@ final class Responder {
             + " slow="
             + slow);
     return new Answer(answer.build(), slow ? config.slowDelay() : config.latency());
+  }
+
+  /** An advice is always accepted: the issuer is told, not asked. */
+  private Answer reverse(long connection, Mti type, IsoMessage advice) {
+    IssuerRules.Reversal reversal = rules.reverse(RequestKey.ofOriginal(advice));
+    LOG.log(
+        DEBUG,
+        "event=reversal conn="
+            + connection
+            + " mti="
+            + advice.mti().code()
+            + " stan="
+            + advice.get(Field.STAN).orElseThrow()
+            + " card="
+            + advice.pan().orElseThrow().masked()
+            + " result="
+            + reversal.name().toLowerCase(Locale.ROOT));
+    IsoMessage answer = echoing(type, advice).responseCode(ResponseCode.APPROVED).build();
+    return new Answer(answer, config.latency());
   }
 
   private Optional<Answer> refuse(
@@ -151,7 +175,11 @@ final class Responder {
   }
 
   private static boolean accepted(Mti mti) {
-    return mti == Mti.NETWORK_REQUEST || mti == Mti.AUTHORIZATION_REQUEST;
+    return mti == Mti.NETWORK_REQUEST || mti == Mti.AUTHORIZATION_REQUEST || isAdvice(mti);
+  }
+
+  private static boolean isAdvice(Mti mti) {
+    return mti == Mti.REVERSAL_ADVICE || mti == Mti.REVERSAL_ADVICE_REPEAT;
   }
 
   private void remember(IssuerSim.Answered answered) {

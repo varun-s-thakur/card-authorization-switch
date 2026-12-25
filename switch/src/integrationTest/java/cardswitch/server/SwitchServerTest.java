@@ -18,10 +18,8 @@ import cardswitch.server.journal.TestDatabase;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.SortedMap;
@@ -38,13 +36,16 @@ import org.junit.jupiter.api.Timeout;
 @Timeout(60)
 class SwitchServerTest {
 
-  private static final Clock CLOCK =
-      Clock.fixed(Instant.parse("2026-12-24T10:00:00Z"), ZoneOffset.UTC);
+  private static final Instant NOW = Instant.parse("2026-12-24T10:00:00Z");
 
   private static final long CARD_SEED = 1;
   private static final Pan CARD_OF_A = card("99000101");
   private static final Pan CARD_OF_B = card("99000201");
 
+  private final TestClock clock = new TestClock(NOW);
+  // The same at every start of a test: what one stored, the next has to read.
+  private final PanKeys keys = PanKeys.fromEnvironment(TestKeys.environment(1));
+  private IssuerLinkConfig linkConfig = IssuerLinkConfig.defaults();
   private TestDatabase database;
   private ScriptedIssuer issuerA;
   private ScriptedIssuer issuerB;
@@ -86,9 +87,9 @@ class SwitchServerTest {
         config,
         // 50 inserts at once on a slow machine may wait longer than the default for a connection.
         database.config().connectionWait(Duration.ofSeconds(20)).build(),
-        PanKeys.fromEnvironment(TestKeys.environment(1)),
-        IssuerLinkConfig.defaults(),
-        CLOCK);
+        keys,
+        linkConfig,
+        clock);
   }
 
   /** Starts the switch and waits until both links are up. */
@@ -229,6 +230,69 @@ class SwitchServerTest {
     assertThat(acquirer.receive()).as("no answer, only the end").isEmpty();
     assertThat(stateOf(1)).isEqualTo("FORWARDED");
     Await.until("the sessions of the database to be gone", () -> sessions() == 0);
+  }
+
+  private String adviceOf(int stan, String column) {
+    return database
+        .rows(
+            "SELECT saf.* FROM saf JOIN journal ON journal.id = journal_id WHERE journal.stan = '"
+                + Authorizations.stan(stan)
+                + "'")
+        .getFirst()
+        .get(column);
+  }
+
+  /** The advice survives the stop, and the next start sends it again. */
+  @Test
+  void stopWithAnAdviceInHand_endsInTime_andTheNextStartSendsItAsARepeat() throws Exception {
+    linkConfig =
+        IssuerLinkConfig.builder()
+            .answerTimeout(Duration.ofMillis(300))
+            .adviceIdlePause(Duration.ofMillis(10))
+            .build();
+    open(Duration.ofMillis(300));
+    acquirer.send(request(1, CARD_OF_A));
+    assertThat(atA.receive()).isPresent();
+    assertThat(acquirer.receive().orElseThrow().responseCode())
+        .contains(ResponseCode.RESPONSE_RECEIVED_LATE);
+    // Then the switch has to stop while its worker waits, so that wait must be a long one.
+    server.close();
+    atA.close();
+    atB.close();
+    acquirer.close();
+    linkConfig =
+        IssuerLinkConfig.builder()
+            .answerTimeout(Duration.ofSeconds(29))
+            .adviceIdlePause(Duration.ofMillis(10))
+            .build();
+    clock.advance(Duration.ofSeconds(1));
+    open(Duration.ofMillis(300));
+    IsoMessage first = atA.receive().orElseThrow();
+    assertThat(first.mti()).isEqualTo(Mti.REVERSAL_ADVICE);
+
+    try (Logs parts = Logs.of(SwitchServer.class);
+        Logs workers = Logs.of(SafWorkers.class);
+        Logs worker = Logs.of(SafWorker.class)) {
+      CompletableFuture.runAsync(server::close).get(30, SECONDS);
+
+      assertThat(parts.all()).as("stopped within its limits").isEmpty();
+      assertThat(workers.all()).as("every worker ended").isEmpty();
+      assertThat(worker.all()).as("a stop is not an unanswered advice").isEmpty();
+    }
+    assertThat(server.isTerminated()).as("no thread is left").isTrue();
+    assertThat(stateOf(1)).isEqualTo("TIMED_OUT");
+    assertThat(adviceOf(1, "state")).isEqualTo("PENDING");
+
+    clock.advance(Duration.ofSeconds(30));
+    open(Duration.ofMillis(300));
+    IsoMessage repeat = atA.receive().orElseThrow();
+    assertThat(repeat.mti()).isEqualTo(Mti.REVERSAL_ADVICE_REPEAT);
+    // A boolean, so that a failure can't print the card number.
+    assertThat(Wire.fields(repeat).equals(Wire.fields(first))).as("the same fields").isTrue();
+    atA.send(answerTo(repeat));
+
+    Await.until("the reversal", () -> stateOf(1).equals("REVERSED"));
+    assertThat(adviceOf(1, "state")).isEqualTo("DONE");
   }
 
   @Test

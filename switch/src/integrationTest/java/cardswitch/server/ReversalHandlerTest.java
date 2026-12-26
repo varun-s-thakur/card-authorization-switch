@@ -824,7 +824,13 @@ class ReversalHandlerTest {
     assertStoredFor(reversal, request);
     boolean needsAnAdvice = state == Original.APPROVED || state == Original.FORWARDED;
     assertThat(advices(request)).hasSize(needsAnAdvice ? 1 : 0);
-    assertThat(logs.all()).endsWith(line("duplicate_request", reversal));
+    // Each copy has a thread of its own. The commit of the first lets the second go on, so the
+    // second can write its line before the first does.
+    List<String> lines = new ArrayList<>(List.of(line("duplicate_request", reversal)));
+    if (state == Original.NOT_THERE) {
+      lines.add(line("reversed_before_request", reversal));
+    }
+    assertThat(logs.all()).containsExactlyInAnyOrderElementsOf(lines);
   }
 
   @Test

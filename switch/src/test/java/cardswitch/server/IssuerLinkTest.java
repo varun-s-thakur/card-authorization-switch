@@ -36,6 +36,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -482,14 +483,32 @@ class IssuerLinkTest {
         }
       }
       int last = 999_999;
-      Future<IssuerReply> waiting = exchange(request(last), LONG);
-      Await.until("the last request to wait", () -> link.freePlaces() == 255);
+      Place taken = place();
+      AtomicReference<Thread> asking = new AtomicReference<>();
+      Future<IssuerReply> waiting =
+          handlers.submit(() -> {
+            asking.set(Thread.currentThread());
+            try (taken) {
+              return taken.exchange(request(last), LONG);
+            }
+          });
+      // Its place is taken before it is sent, so a free place less would not show that it was.
+      Await.until("the last request to wait", () -> awaitsItsAnswer(asking.get()));
 
       peer.shutdownOutput();
 
       assertThat(result(waiting)).isEqualTo(new NoAnswer(Reason.LINK_LOST));
       assertThat(stansUntilTheEnd(peer)).isNotEmpty().doesNotContain(stan(last));
     }
+  }
+
+  /** True once the request has been given to the writer. */
+  private static boolean awaitsItsAnswer(Thread asking) {
+    return asking != null
+        && Arrays.stream(asking.getStackTrace())
+            .anyMatch(frame ->
+                frame.getClassName().equals(Place.class.getName())
+                    && frame.getMethodName().equals("await"));
   }
 
   private static List<String> stansUntilTheEnd(Peer peer) {

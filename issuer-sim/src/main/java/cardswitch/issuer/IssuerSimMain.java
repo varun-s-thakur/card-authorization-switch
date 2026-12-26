@@ -4,6 +4,7 @@ import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -19,7 +20,8 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * Entry point of the issuer simulator (docs/design.md section 29). It runs until Ctrl+C or a kill
- * signal.
+ * signal. A line on its standard input takes it down or brings it back: {@code refuse}, {@code
+ * hang-up}, {@code silent} and {@code up}.
  */
 public final class IssuerSimMain {
 
@@ -27,7 +29,8 @@ public final class IssuerSimMain {
       """
       usage: issuer-sim --port 9001 --bin 99000101 [--bind 127.0.0.1] [--cards 100] [--seed 1]
         [--balance 1000000] [--limit 50000] [--decline-percent 0] [--latency-ms 20]
-        [--slow-percent 0] [--slow-ms 15000]\
+        [--slow-percent 0] [--slow-ms 15000] [--drop-percent 0]
+      while it runs, type: refuse, hang-up, silent, up\
       """;
 
   private static final Set<String> OPTIONS =
@@ -42,7 +45,8 @@ public final class IssuerSimMain {
           "--decline-percent",
           "--latency-ms",
           "--slow-percent",
-          "--slow-ms");
+          "--slow-ms",
+          "--drop-percent");
 
   /** The exit code for wrong arguments and for an address that can't be listened on. */
   static final int CANNOT_START = 2;
@@ -62,14 +66,14 @@ public final class IssuerSimMain {
     if (System.getProperty("java.util.logging.SimpleFormatter.format") == null) {
       System.setProperty("java.util.logging.SimpleFormatter.format", LOG_LINE);
     }
-    int code = run(args, System.err);
+    int code = run(args, System.in, System.err);
     if (code != 0) {
       System.exit(code);
     }
   }
 
   /** Blocks until the simulator has stopped. Returns at once if it can't start. */
-  static int run(String[] args, PrintStream err) {
+  static int run(String[] args, InputStream in, PrintStream err) {
     IssuerSimConfig config;
     try {
       config = parse(args);
@@ -100,6 +104,7 @@ public final class IssuerSimMain {
     } finally {
       opened.complete(sim);
     }
+    new Commands(in, sim.orElseThrow()).start();
     awaitStop(sim.orElseThrow(), stopped);
     return 0;
   }
@@ -142,6 +147,7 @@ public final class IssuerSimMain {
       case "--latency-ms" -> config.latency(Duration.ofMillis(number(option, value)));
       case "--slow-percent" -> config.slowPercent(smallNumber(option, value));
       case "--slow-ms" -> config.slowDelay(Duration.ofMillis(number(option, value)));
+      case "--drop-percent" -> config.dropPercent(smallNumber(option, value));
       default -> throw new IllegalStateException("an option without a meaning: " + option);
     }
   }

@@ -53,6 +53,9 @@ public final class IssuerRules {
   // Guarded by the lock.
   private long requestsSeenBefore;
 
+  // Guarded by the lock.
+  private long advicesSeenBefore;
+
   private final long limit;
   private final int declinePercent;
   private final long seed;
@@ -134,6 +137,9 @@ public final class IssuerRules {
     synchronized (lock) {
       Remembered request = requests.get(original);
       boolean seen = request != null && request.seen();
+      if (request != null && request.reversed()) {
+        advicesSeenBefore++;
+      }
       Optional<Taken> taken = request == null ? Optional.empty() : request.taken();
       requests.put(original, new Remembered(seen, true, Optional.empty()));
       taken.ifPresent(back -> balances.merge(back.card(), back.amount(), Long::sum));
@@ -156,6 +162,13 @@ public final class IssuerRules {
   public long requestsSeenBefore() {
     synchronized (lock) {
       return requestsSeenBefore;
+    }
+  }
+
+  /** How many advices came for a request that an advice had reversed before. */
+  public long advicesSeenBefore() {
+    synchronized (lock) {
+      return advicesSeenBefore;
     }
   }
 

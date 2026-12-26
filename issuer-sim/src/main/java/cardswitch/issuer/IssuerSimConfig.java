@@ -20,6 +20,8 @@ import java.util.Objects;
  * @param latency how long an answer waits before it is sent
  * @param slowPercent how many of 100 authorizations are answered slowly
  * @param slowDelay how long a slow answer waits, in place of the latency
+ * @param dropPercent how many of 100 authorizations, and of 100 advices, lose their answer
+ * @param reopenWait how long a port that is taken is tried again after {@link Outage#REFUSE}
  * @param maxConnections open connections; one more is closed at once
  * @param maxWaiting answers waiting on one connection; one more closes it
  * @param keptDecisions how many decisions are remembered for tests
@@ -39,6 +41,8 @@ public record IssuerSimConfig(
     Duration latency,
     int slowPercent,
     Duration slowDelay,
+    int dropPercent,
+    Duration reopenWait,
     int maxConnections,
     int maxWaiting,
     int keptDecisions,
@@ -63,6 +67,8 @@ public record IssuerSimConfig(
     check(limit >= 0 && limit <= LARGEST_AMOUNT, "the limit is 0 to " + LARGEST_AMOUNT);
     check(declinePercent >= 0 && declinePercent <= 100, "the decline percentage is 0 to 100");
     check(slowPercent >= 0 && slowPercent <= 100, "the slow percentage is 0 to 100");
+    check(dropPercent >= 0 && dropPercent <= 100, "the drop percentage is 0 to 100");
+    check(isWait(reopenWait), "the reopen wait is 0 to " + LONGEST_WAIT.toMillis() + " ms");
     check(isWait(latency), "the latency is 0 to " + LONGEST_WAIT.toMillis() + " ms");
     check(isWait(slowDelay), "the slow delay is 0 to " + LONGEST_WAIT.toMillis() + " ms");
     check(maxConnections >= 1, "at least one connection is needed");
@@ -102,6 +108,8 @@ public record IssuerSimConfig(
     private Duration latency = Duration.ofMillis(20);
     private int slowPercent;
     private Duration slowDelay = Duration.ofSeconds(15);
+    private int dropPercent;
+    private Duration reopenWait = Duration.ofSeconds(5);
     private int maxConnections = 8;
     private int maxWaiting = 1_024;
     private int keptDecisions = 10_000;
@@ -163,6 +171,16 @@ public record IssuerSimConfig(
       return this;
     }
 
+    public Builder dropPercent(int value) {
+      this.dropPercent = value;
+      return this;
+    }
+
+    public Builder reopenWait(Duration value) {
+      this.reopenWait = value;
+      return this;
+    }
+
     public Builder maxConnections(int value) {
       this.maxConnections = value;
       return this;
@@ -206,6 +224,8 @@ public record IssuerSimConfig(
           latency,
           slowPercent,
           slowDelay,
+          dropPercent,
+          reopenWait,
           maxConnections,
           maxWaiting,
           keptDecisions,

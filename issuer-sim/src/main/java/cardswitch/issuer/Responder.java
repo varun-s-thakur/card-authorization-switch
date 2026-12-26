@@ -15,6 +15,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * From a decoded message to the answer and how long it waits (docs/design.md sections 14 and 29).
@@ -33,13 +34,14 @@ final class Responder {
   private final IssuerRules rules;
   // Holds the last config.keptDecisions() of them, the oldest dropped first. Guarded by itself.
   private final Deque<IssuerSim.Answered> decisions = new ArrayDeque<>();
+  private final AtomicLong answersDropped = new AtomicLong();
 
   Responder(IssuerSimConfig config, IssuerRules rules) {
     this.config = config;
     this.rules = rules;
   }
 
-  /** The answer, or empty if the message is to be dropped. */
+  /** The answer, or empty if the message is to be dropped or its answer is to be lost. */
   Optional<Answer> answer(long connection, DecodeResult decoded) {
     return switch (decoded) {
       case DecodeResult.Unreadable unreadable -> {
@@ -69,6 +71,11 @@ final class Responder {
     }
   }
 
+  /** How many answers the drop percentage has lost. */
+  long answersDropped() {
+    return answersDropped.get();
+  }
+
   private Optional<Answer> invalid(long connection, DecodeResult.Invalid invalid) {
     Optional<Mti> response = invalid.mti().response();
     if (response.isEmpty()) {
@@ -92,9 +99,18 @@ final class Responder {
     }
     Mti type = response.orElseThrow();
     if (request.mti() == Mti.AUTHORIZATION_REQUEST) {
-      return Optional.of(authorize(connection, type, request));
+      return unlessLost(
+          connection,
+          request,
+          Chance.Choice.LOSE_AUTHORIZATION,
+          authorize(connection, type, request));
     }
-    if (isAdvice(request.mti())) {
+    if (request.mti() == Mti.REVERSAL_ADVICE) {
+      return unlessLost(
+          connection, request, Chance.Choice.LOSE_ADVICE, reverse(connection, type, request));
+    }
+    if (request.mti() == Mti.REVERSAL_ADVICE_REPEAT) {
+      // Never lost: the choice would be the same each time, and the advice would have no end.
       return Optional.of(reverse(connection, type, request));
     }
     if (request.mti() == Mti.NETWORK_REQUEST
@@ -104,6 +120,25 @@ final class Responder {
       return Optional.of(new Answer(echo, config.latency()));
     }
     return refuse(connection, type, request, ResponseCode.INVALID_TRANSACTION);
+  }
+
+  /** Empty if this answer is one that gets lost. The request has been decided all the same. */
+  private Optional<Answer> unlessLost(
+      long connection, IsoMessage request, Chance.Choice choice, Answer answer) {
+    String rrn = request.get(Field.RETRIEVAL_REFERENCE).orElseThrow();
+    if (!Chance.picks(config.seed(), rrn, choice, config.dropPercent())) {
+      return Optional.of(answer);
+    }
+    answersDropped.incrementAndGet();
+    LOG.log(
+        DEBUG,
+        "event=answer_dropped conn="
+            + connection
+            + " mti="
+            + request.mti().code()
+            + " stan="
+            + request.get(Field.STAN).orElseThrow());
+    return Optional.empty();
   }
 
   private Answer authorize(long connection, Mti type, IsoMessage request) {

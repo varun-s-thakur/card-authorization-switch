@@ -13,7 +13,11 @@ final class Chance {
   enum Choice {
     DECLINE(0x2545F4914F6CDD1DL),
     SLOW(0x9E3779B97F4A7C15L),
-    AUTHORIZATION_CODE(0xD6E8FEB86659FD93L);
+    AUTHORIZATION_CODE(0xD6E8FEB86659FD93L),
+    /** Whether the answer to an authorization is lost. */
+    LOSE_AUTHORIZATION(0xA0761D6478BD642FL),
+    /** Whether the answer to the first advice, an {@code 0420}, is lost. */
+    LOSE_ADVICE(0xE7037ED1A0B428DBL);
 
     private final long salt;
 

@@ -26,6 +26,14 @@ final class ScriptedIssuer implements AutoCloseable {
         id, InetAddress.getLoopbackAddress().getHostAddress(), server.getLocalPort());
   }
 
+  /**
+   * Fixes the receive buffer of the connections made from now on. Without it the system may make
+   * room for more, long after the link seemed to be stuck.
+   */
+  void receiveBuffer(int bytes) throws IOException {
+    server.setReceiveBufferSize(bytes);
+  }
+
   /** The next connection the link makes. Fails after ten seconds without one. */
   Peer accept() throws IOException {
     return new Peer(server.accept());

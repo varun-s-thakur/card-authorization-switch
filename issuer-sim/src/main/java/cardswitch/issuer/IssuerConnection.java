@@ -17,6 +17,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
@@ -28,29 +29,43 @@ final class IssuerConnection {
 
   private static final System.Logger LOG = System.getLogger(IssuerConnection.class.getName());
 
+  /** Far more than {@link #awaitSent} holds the lock, which is for a moment. */
+  private static final Duration SENDING_WAIT = Duration.ofSeconds(10);
+
   private final long id;
   private final Socket socket;
   private final IssuerSimConfig config;
   private final Responder responder;
-  private final Consumer<IssuerConnection> onClosed;
+  private final Silence silence;
+  private final Consumer<IssuerConnection> onEnded;
   private final ScheduledExecutorService sender;
   private final Thread reader;
   // Answers scheduled and not yet sent, at most config.maxWaiting(): one more closes the
   // connection. This is what bounds the sender's queue.
   private final AtomicInteger waiting = new AtomicInteger();
   private final AtomicBoolean closed = new AtomicBoolean();
+  // Held from the look at the silence to the end of the write, so that whoever starts a silence can
+  // wait for an answer that is on its way. It is held over a socket write (docs/design.md section
+  // 29): only that waiting takes it otherwise, with a timeout, and closing the socket ends a write.
+  private final ReentrantLock sending = new ReentrantLock();
 
+  /**
+   * @param onEnded called once when the connection is closed and its reader decides nothing more;
+   *     never if it was not started
+   */
   IssuerConnection(
       long id,
       Socket socket,
       IssuerSimConfig config,
       Responder responder,
-      Consumer<IssuerConnection> onClosed) {
+      Silence silence,
+      Consumer<IssuerConnection> onEnded) {
     this.id = id;
     this.socket = socket;
     this.config = config;
     this.responder = responder;
-    this.onClosed = onClosed;
+    this.silence = silence;
+    this.onEnded = onEnded;
     this.sender =
         new ScheduledThreadPoolExecutor(
             1, Thread.ofPlatform().name("issuer-sender-" + id).daemon().factory());
@@ -77,7 +92,6 @@ final class IssuerConnection {
     }
     sender.shutdownNow();
     LOG.log(INFO, "event=disconnect conn=" + id + " reason=" + reason);
-    onClosed.accept(this);
   }
 
   /** Waits at most {@code wait} for both threads to end. */
@@ -86,6 +100,18 @@ final class IssuerConnection {
     boolean readerEnded = reader.join(wait);
     return sender.awaitTermination(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
         && readerEnded;
+  }
+
+  /**
+   * Waits at most {@code wait} for the answer that is being sent, if there is one. After it, no
+   * answer to a request from before the silence goes out.
+   */
+  boolean awaitSent(Duration wait) throws InterruptedException {
+    if (!sending.tryLock(wait.toNanos(), TimeUnit.NANOSECONDS)) {
+      return false;
+    }
+    sending.unlock();
+    return true;
   }
 
   private void read() {
@@ -99,9 +125,11 @@ final class IssuerConnection {
           reason = "peer_closed";
           return;
         }
+        // Before the decision: a silence that starts from here on loses the answer.
+        long mark = silence.mark();
         Optional<Responder.Answer> answer =
             responder.answer(id, IsoCodec.decode(frame.orElseThrow()));
-        if (answer.isPresent() && !schedule(writer, answer.orElseThrow())) {
+        if (answer.isPresent() && !schedule(writer, answer.orElseThrow(), mark)) {
           reason = "too_many_waiting";
           return;
         }
@@ -114,11 +142,13 @@ final class IssuerConnection {
       LOG.log(ERROR, "event=bug conn=" + id + " error=" + e.getClass().getName());
     } finally {
       close(reason);
+      // Not in close: the sender can close while this thread is still deciding a request.
+      onEnded.accept(this);
     }
   }
 
   /** False if too many answers are waiting. */
-  private boolean schedule(FrameWriter writer, Responder.Answer answer) {
+  private boolean schedule(FrameWriter writer, Responder.Answer answer, long mark) {
     if (waiting.get() >= config.maxWaiting()) {
       LOG.log(WARNING, "event=too_many_waiting conn=" + id);
       return false;
@@ -129,7 +159,7 @@ final class IssuerConnection {
     try {
       var _ =
           sender.schedule(
-              () -> send(writer, bytes), answer.delay().toNanos(), TimeUnit.NANOSECONDS);
+              () -> send(writer, bytes, mark), answer.delay().toNanos(), TimeUnit.NANOSECONDS);
     } catch (RejectedExecutionException e) {
       // Closed in the meantime: there is nobody left to answer.
       waiting.decrementAndGet();
@@ -137,9 +167,19 @@ final class IssuerConnection {
     return true;
   }
 
-  private void send(FrameWriter writer, byte[] bytes) {
+  private void send(FrameWriter writer, byte[] bytes, long mark) {
+    boolean locked = false;
     try {
-      writer.write(bytes);
+      locked = sending.tryLock(SENDING_WAIT.toNanos(), TimeUnit.NANOSECONDS);
+      if (!locked) {
+        throw new IllegalStateException("the sending lock was not given back");
+      }
+      if (!silence.hasBeenSince(mark)) {
+        writer.write(bytes);
+      }
+    } catch (InterruptedException e) {
+      // The connection was closed.
+      Thread.currentThread().interrupt();
     } catch (IOException e) {
       close("write_failed");
     } catch (RuntimeException e) {
@@ -147,6 +187,9 @@ final class IssuerConnection {
       LOG.log(ERROR, "event=bug conn=" + id + " error=" + e.getClass().getName());
       close("bug");
     } finally {
+      if (locked) {
+        sending.unlock();
+      }
       waiting.decrementAndGet();
     }
   }

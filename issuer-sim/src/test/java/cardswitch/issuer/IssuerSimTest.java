@@ -112,27 +112,6 @@ class IssuerSimTest {
         .orElseThrow();
   }
 
-  /** The advice as the switch sends it, for a request it has sent before. */
-  private static IsoMessage advice(Mti type, IsoMessage original, String stan) {
-    SortedMap<Integer, String> fields = Wire.fields(original);
-    fields.put(
-        Field.ORIGINAL_DATA_ELEMENTS.number(),
-        "0100"
-            + fields.get(Field.STAN.number())
-            + fields.get(Field.TRANSMISSION_DATE_TIME.number())
-            + "0".repeat(11 - fields.get(Field.ACQUIRER_ID.number()).length())
-            + fields.get(Field.ACQUIRER_ID.number())
-            + "0".repeat(11));
-    fields.put(Field.STAN.number(), stan);
-    IsoMessage.Builder advice = IsoMessage.builder(type).pan(original.pan().orElseThrow());
-    for (Field field : Field.values()) {
-      if (field != Field.PAN && fields.containsKey(field.number())) {
-        advice.set(field, fields.get(field.number()));
-      }
-    }
-    return advice.build();
-  }
-
   private static void assertConfirms(IsoMessage answer, IsoMessage advice) {
     assertThat(answer.mti()).isEqualTo(Mti.REVERSAL_ADVICE_RESPONSE);
     assertThat(answer.responseCode()).contains(ResponseCode.APPROVED);
@@ -151,7 +130,7 @@ class IssuerSimTest {
       assertThat(sim.balance(CARD)).isEqualTo(OptionalLong.of(600));
 
       for (Mti type : List.of(Mti.REVERSAL_ADVICE, Mti.REVERSAL_ADVICE_REPEAT)) {
-        IsoMessage advice = advice(type, request, "000900");
+        IsoMessage advice = TestClient.advice(type, request, "000900");
         client.send(advice);
 
         assertConfirms(client.receive(), advice);
@@ -171,8 +150,8 @@ class IssuerSimTest {
       one.send(request);
       one.receive();
 
-      IsoMessage first = advice(Mti.REVERSAL_ADVICE, request, "000900");
-      IsoMessage second = advice(Mti.REVERSAL_ADVICE_REPEAT, request, "000900");
+      IsoMessage first = TestClient.advice(Mti.REVERSAL_ADVICE, request, "000900");
+      IsoMessage second = TestClient.advice(Mti.REVERSAL_ADVICE_REPEAT, request, "000900");
       one.send(first);
       other.send(second);
 
@@ -187,7 +166,7 @@ class IssuerSimTest {
     try (IssuerSim sim = open(config().balance(1_000));
         TestClient client = new TestClient(sim.port())) {
       IsoMessage request = TestClient.authorization(CARD, 400, "RRN000000001");
-      IsoMessage advice = advice(Mti.REVERSAL_ADVICE, request, "000900");
+      IsoMessage advice = TestClient.advice(Mti.REVERSAL_ADVICE, request, "000900");
       client.send(advice);
       assertConfirms(client.receive(), advice);
 
@@ -411,7 +390,7 @@ class IssuerSimTest {
       client.send(Wire.message(Mti.AUTHORIZATION_REQUEST.code(), fields));
       client.receive();
       IsoMessage request = TestClient.authorization(CARDS.get(1), 1, "RRN000000003");
-      client.send(advice(Mti.REVERSAL_ADVICE, request, "000900"));
+      client.send(TestClient.advice(Mti.REVERSAL_ADVICE, request, "000900"));
       client.receive();
     } finally {
       logger.removeHandler(handler);

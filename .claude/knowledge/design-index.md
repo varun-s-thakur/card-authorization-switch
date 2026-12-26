@@ -39,12 +39,12 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 26  | Routing by card range                | 1375-1418 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                                              |
 | 27  | Handling an authorization            | 1420-1499 | T09b; order of the steps, handler threads, half-close, shutdown order                                |
 | 28  | The year of field 7                  | 1501-1528 | T07, T14; the idempotency key                                                                        |
-| 29  | Issuer simulator and demo            | 1530-1638 | T08, T10, T19, T22; `issuer-sim`, its outages, `authorize`, `TestCards.deck`, `compose.yaml`         |
-| 30  | No usable answer: `68`               | 1640-1698 | T13; `TIMED_OUT`, `REVERSING`, `REVERSED`; `68` and `94` from an issuer; late answers                |
-| 31  | Reversal advice and the SAF worker   | 1700-1803 | T13, T20, T21; `saf`, claim and lease, `0420`/`0421`/`0430`, can an `0420` overtake its `0100`       |
-| 32  | An acquirer's `0400`                 | 1805-1889 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`                    |
-| 33  | Copies of a request                  | 1891-1953 | T14; a copy in flight, a copy after the end, a reused key with other content                         |
-| 34  | Unfinished rows                      | 1955-2007 | T15; crash, failed commit, the sweep and its index                                                   |
-| 35  | When an issuer is up or down         | 2009-2078 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects      |
-| 36  | Back-off and dead letters            | 2080-2188 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down |
-| 37  | `requeue`                            | 2190-2239 | T21; the command, its statement, exit codes                                                          |
+| 29  | Issuer simulator and demo            | 1530-1650 | T08, T10, T19, T22; `issuer-sim`, its outages, `authorize`, `TestCards.deck`, `compose.yaml`         |
+| 30  | No usable answer: `68`               | 1652-1710 | T13; `TIMED_OUT`, `REVERSING`, `REVERSED`; `68` and `94` from an issuer; late answers                |
+| 31  | Reversal advice and the SAF worker   | 1712-1815 | T13, T20, T21; `saf`, claim and lease, `0420`/`0421`/`0430`, can an `0420` overtake its `0100`       |
+| 32  | An acquirer's `0400`                 | 1817-1901 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`                    |
+| 33  | Copies of a request                  | 1903-1965 | T14; a copy in flight, a copy after the end, a reused key with other content                         |
+| 34  | Unfinished rows                      | 1967-2019 | T15; crash, failed commit, the sweep and its index                                                   |
+| 35  | When an issuer is up or down         | 2021-2090 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects      |
+| 36  | Back-off and dead letters            | 2092-2200 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down |
+| 37  | `requeue`                            | 2202-2251 | T21; the command, its statement, exit codes                                                          |

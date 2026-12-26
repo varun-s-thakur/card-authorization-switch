@@ -10,7 +10,8 @@ worker for each issuer sends as `0420` and then `0421` until the issuer confirms
 answer of the first, and a used key with other content gets `94` (T14). An acquirer's `0400` undoes its `0100` in any state,
 also if it comes first, and gets `00` once that is stored; a sweep finishes rows left `FORWARDED` (T15). `ChaosTest` mixes
 all of this at random and compares the balances (T16). Milestones 1 to 3 are done and reviewed (milestone 3: design sections
-30 to 34). Milestone 4, outages, is designed (sections 35 to 37) and gets built in T19 to T22. Current task:
+30 to 34). Milestone 4, outages, is designed (sections 35 to 37) and gets built in T19 to T22; `issuer-sim` can be
+taken down and brought back since T19. Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -103,7 +104,7 @@ not what you want.
 | `.\gradlew.bat installDist`                                                                              | Build the runnable programs                                |
 | `.\switch\build\install\switch\bin\switch.bat`                                                           | Run the switch on 127.0.0.1:8583 until Ctrl+C              |
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                    | Send an echo to the running switch                         |
-| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                    | Run one simulated issuer until Ctrl+C                      |
+| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                    | One simulated issuer until Ctrl+C; type an outage (below)  |
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                | Send a purchase for a test card (design 29)                |
 | `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch` | Demo issuers and routes, after the switch has started once |
 | `node --test .claude/hooks/test/`                                                                        | Hook tests (about 10 s)                                    |
@@ -112,8 +113,9 @@ not what you want.
 Compose takes `DB_USER` and `DB_PASSWORD` from the environment. The switch needs those two and `DB_URL`,
 `PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`), and rows in the tables `issuer`
 (read at the start) and `route` (a change counts at once). It takes `--bind` and `--port`; `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
-(design sections 15 and 16); `issuer-sim` also takes settings for cards, declines and delays (section 29). Later
-tasks add more.
+(design sections 15 and 16); `issuer-sim` also takes settings for cards, declines, delays and lost answers
+(`--drop-percent`), and reads `refuse`, `hang-up`, `silent` and `up` from its standard input while it runs (section 29).
+Later tasks add more.
 
 ## Safety
 

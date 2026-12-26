@@ -203,6 +203,23 @@ class IssuerRulesTest {
   }
 
   @Test
+  void anAdviceForARequestThatWasReversedBefore_isCounted() {
+    IssuerRules rules = rules(1_000, 500, 0);
+    RequestKey approved = newKey();
+    RequestKey neverSeen = newKey();
+    rules.decide(approved, CARD, 300, "RRN1");
+    rules.reverse(approved);
+    rules.reverse(neverSeen);
+    assertThat(rules.advicesSeenBefore()).as("each was the first").isZero();
+
+    rules.reverse(approved);
+    rules.reverse(neverSeen);
+    rules.reverse(neverSeen);
+
+    assertThat(rules.advicesSeenBefore()).isEqualTo(3);
+  }
+
+  @Test
   void anAdviceForAnotherRequest_leavesTheMoneyTaken() {
     IssuerRules rules = rules(1_000, 500, 0);
     RequestKey key = newKey();

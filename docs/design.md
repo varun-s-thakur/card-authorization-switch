@@ -1541,7 +1541,8 @@ not know, which could not show the code `14`.
 - `TestCards.deck(bin, count, seed)` in `iso` gives `count` different 16-digit cards, always the same for the same
   arguments (`java.util.Random`, whose algorithm is part of its documentation).
 - `issuer-sim --port 9001 --bin 99000101 [--bind 127.0.0.1] [--cards 100] [--seed 1] [--balance 1000000]
-[--limit 50000] [--decline-percent 0] [--latency-ms 20] [--slow-percent 0] [--slow-ms 15000]`. T19 adds `[--drop-percent 0]`.
+[--limit 50000] [--decline-percent 0] [--latency-ms 20] [--slow-percent 0] [--slow-ms 15000]
+[--drop-percent 0]`.
   Amounts are in minor units. Exit code 2 for wrong arguments or a port that is taken.
 - **Rules for an `0100`, first match:** card not in the set, `14`; amount above the limit for one purchase, `61`;
   above the balance, `51`; picked by `--decline-percent`, `05`; else `00` with an authorization code, and the
@@ -1549,7 +1550,7 @@ not know, which could not show the code `14`.
 - **Random choices** (`05`, slow answers) depend on the seed and the RRN, not on the order of arrival, so a run
   can be repeated although requests arrive in any order.
 - An `0800` with field 70 = `301` gets `00`. Other requests get `12`.
-- **Outages (T19)** are switched while the simulator runs, because its balances and its memory of requests are lost when it ends. A
+- **Outages** are switched while the simulator runs, because its balances and its memory of requests are lost when it ends. A
   test calls `IssuerSim.outage(...)`; a person types a line into its console:
 
 | Line      | `Outage`  | What the simulator does                                                                                        |
@@ -1559,12 +1560,21 @@ not know, which could not show the code `14`.
 | `silent`  | `SILENT`  | Keeps and accepts connections, reads and **decides** every request, changes balances, and answers nothing      |
 | `up`      | `NONE`    | Works again. After `refuse` it opens the same port, and tries for 5 s if somebody has taken it in the meantime |
 
-`silent` also drops the answers that were waiting, and answers no echo. It approves purchases that nobody hears of, which is the
-case that reversals exist for. An unknown line is not repeated, as it could be a card number. The end of the input changes nothing, so
-the simulator also runs without a console. Rejected: options with a start time and a length, which can't follow a test or
+`silent` also drops the answers that were waiting, and answers no echo. Each request is marked with the silence at the moment it is
+read, and its answer goes out only if there was none since. So a slow answer is lost too if its time comes after `up`. It approves
+purchases that nobody hears of, which is the case that reversals exist for. An unknown line is not repeated, as it could be a card number. The end of the input changes nothing, so
+the simulator also runs without a console. A line with only spaces is ignored. A change is logged as `event=outage kind=` with
+`refuse`, `hang_up`, `silent` or `none`. If the port is still taken after 5 s, `event=listen_failed` is logged, it stays closed, and
+`up` can be typed again. Rejected: options with a start time and a length, which can't follow a test or
 a demo; a port for commands, which needs a protocol; ending the program, which loses the balances.
 
-- **Lost answers (T19).** `--drop-percent` loses the answer to that share of the authorizations, and to the first `0420` of a share of
+- **When `outage` returns, the new kind holds:** the port is closed or open, closed connections have no thread left that decides a
+  request, and in a silence no answer from before is still on its way. Each wait for that ends after 2 s.
+- **Locks for this.** One lock makes the changes follow each other. It is held while the port and connections close and open, up to 5 s
+  for a port that is taken; no connection and no request takes it. `close` ends that wait and then lets a running change finish. A
+  second one guards the kind and the step from looking at it to adding a connection, so a hang-up misses none; it is held for a moment
+  only. Each connection has a third, held over the write of an answer. Only the start of a silence waits for it, for 2 s at most.
+- **Lost answers.** `--drop-percent` loses the answer to that share of the authorizations, and to the first `0420` of a share of
   the advices, picked apart from each other by the seed and the RRN. The request is decided all the same. An `0421` always gets
   its answer, or a chosen advice would never end.
 - **Reversals.** An `0420` or `0421` always gets `00`. The simulator remembers its last 100,000 requests by
@@ -1616,7 +1626,8 @@ its card or amount differs (section 33), and otherwise the answer of the first. 
 
 **Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizationClientTest`,
 `AuthorizeEndToEndTest` and `CardDataLeakTest` (T10). `ChaosPlanTest` and `ChaosTest` (T16). `OutageSwitchTest` (T19): each kind of
-outage and the way back; lost answers. `OutageTest` (T22).
+outage and the way back; lost answers. `IssuerConnectionTest` (T19): a silence waits for the answer that is on its way.
+`OutageTest` (T22).
 The end-to-end test sends 100 mixed transactions over four connections through the real switch, database and
 simulators, all in one JVM, and checks the answers, every column of the journal that comes from a message, and the
 issuers against each other. The leak test

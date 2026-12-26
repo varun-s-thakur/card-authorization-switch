@@ -28,7 +28,11 @@ final class TestClient implements AutoCloseable {
   private final FrameWriter writer;
 
   TestClient(int port) throws IOException {
-    socket = new Socket(InetAddress.getLoopbackAddress(), port);
+    this(new Socket(InetAddress.getLoopbackAddress(), port));
+  }
+
+  TestClient(Socket socket) throws IOException {
+    this.socket = socket;
     reader = FrameReader.of(socket, FrameLimits.DEFAULT);
     writer = new FrameWriter(socket.getOutputStream(), FrameLimits.DEFAULT);
   }
@@ -49,6 +53,27 @@ final class TestClient implements AutoCloseable {
     return request.amount(amount).set(Field.RETRIEVAL_REFERENCE, rrn).build();
   }
 
+  /** The advice as the switch sends it, for a request it has sent before. */
+  static IsoMessage advice(Mti type, IsoMessage original, String stan) {
+    SortedMap<Integer, String> fields = Wire.fields(original);
+    fields.put(
+        Field.ORIGINAL_DATA_ELEMENTS.number(),
+        "0100"
+            + fields.get(Field.STAN.number())
+            + fields.get(Field.TRANSMISSION_DATE_TIME.number())
+            + "0".repeat(11 - fields.get(Field.ACQUIRER_ID.number()).length())
+            + fields.get(Field.ACQUIRER_ID.number())
+            + "0".repeat(11));
+    fields.put(Field.STAN.number(), stan);
+    IsoMessage.Builder advice = IsoMessage.builder(type).pan(original.pan().orElseThrow());
+    for (Field field : Field.values()) {
+      if (field != Field.PAN && fields.containsKey(field.number())) {
+        advice.set(field, fields.get(field.number()));
+      }
+    }
+    return advice.build();
+  }
+
   void send(IsoMessage message) throws IOException {
     send(IsoCodec.encode(message));
   }
@@ -59,6 +84,11 @@ final class TestClient implements AutoCloseable {
 
   void sendRaw(byte... bytes) throws IOException {
     socket.getOutputStream().write(bytes);
+  }
+
+  /** Sends nothing more. The simulator then closes the connection. */
+  void endOutput() throws IOException {
+    socket.shutdownOutput();
   }
 
   /** The next answer. */

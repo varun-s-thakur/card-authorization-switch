@@ -29,6 +29,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -338,6 +339,58 @@ class JournalTest {
     Map<String, String> lost = event("2026-12-24 10:00:01.5+00", "lost_race", null, null);
     lost.put("detail", "wanted FORWARDED to TIMED_OUT");
     assertThat(events(id)).last().isEqualTo(lost);
+  }
+
+  private static Reversal reversalOf(long id) {
+    Map<String, String> row = row(id);
+    return new Reversal(
+        StoredRequests.next().key(),
+        new IdempotencyKey(row.get("acquirer_id"), row.get("stan"), StoredRequests.SENT));
+  }
+
+  private static List<Map<String, String>> reversals(long id) {
+    return server.rows("SELECT * FROM reversal WHERE journal_id = " + id);
+  }
+
+  /** The caller has looked at the row before, and may be wrong by now. */
+  @ParameterizedTest
+  @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "APPROVED")
+  void reversalOfAnApproval_thatIsNoneAnyMore_storesNothing(JournalState actual) {
+    long id = inState(actual);
+
+    assertLosesTheRace(id, "APPROVED to REVERSING", later::reverseApproved);
+  }
+
+  @ParameterizedTest
+  @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "FORWARDED")
+  void reversalOfAWaitingRequest_thatWaitsNoMore_storesNothing(JournalState actual) {
+    long id = inState(actual);
+
+    assertLosesTheRace(id, "FORWARDED to TIMED_OUT", later::reverseForwarded);
+  }
+
+  private static void assertLosesTheRace(
+      long id, String wanted, BiFunction<Long, Reversal, ReversalResult> reverse) {
+    Map<String, String> before = row(id);
+    List<Map<String, String>> advicesBefore = advices(id);
+
+    assertThat(reverse.apply(id, reversalOf(id))).isEqualTo(new ReversalResult.LostRace());
+
+    assertThat(row(id)).isEqualTo(before);
+    assertThat(advices(id)).isEqualTo(advicesBefore);
+    assertThat(reversals(id)).isEmpty();
+    Map<String, String> lost = event("2026-12-24 10:00:01.5+00", "lost_race", null, null);
+    lost.put("detail", "wanted " + wanted);
+    assertThat(events(id)).last().isEqualTo(lost);
+  }
+
+  /** Another row would get a history that is not its own. */
+  @Test
+  void reversalOfAnotherRequest_thanTheOneToStore_isABug() {
+    Reversal reversal = new Reversal(StoredRequests.next().key(), StoredRequests.next().key());
+
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> journal.insertReversed(StoredRequests.next(), reversal));
   }
 
   /** The promise of the 68: no state without its advice. */

@@ -25,6 +25,8 @@ class SwitchConfigTest {
     assertThat(config.connectionLimits().maxFaultsInARow()).isEqualTo(10);
     assertThat(config.connectionLimits().frameLimits())
         .isEqualTo(new FrameLimits(12, 512, Duration.ofSeconds(5)));
+    assertThat(config.sweepLimits())
+        .isEqualTo(new JournalSweep.Limits(Duration.ofSeconds(10), Duration.ofSeconds(60), 100));
   }
 
   @Test
@@ -51,6 +53,18 @@ class SwitchConfigTest {
     assertRefused(SwitchConfig.builder().maxConnections(0), "maxConnections");
     assertRefused(SwitchConfig.builder().outboundQueueFrames(0), "outboundQueueFrames");
     assertRefused(SwitchConfig.builder().maxFaultsInARow(0), "maxFaultsInARow");
+  }
+
+  @Test
+  void aSweepWithoutALimit_isRefused() {
+    Duration second = Duration.ofSeconds(1);
+
+    assertThatThrownBy(() -> new JournalSweep.Limits(Duration.ZERO, second, 1))
+        .hasMessageContaining("pause");
+    assertThatThrownBy(() -> new JournalSweep.Limits(second, Duration.ZERO, 1))
+        .hasMessageContaining("age");
+    assertThatThrownBy(() -> new JournalSweep.Limits(second, second, 0))
+        .hasMessage("mostRows must be at least 1");
   }
 
   private static void assertRefused(SwitchConfig.Builder config, String name) {

@@ -34,10 +34,18 @@ class MigrationTest {
   void emptyDatabase_getsEveryTable_andASecondStartChangesNothing() throws Exception {
     assertThat(tables())
         .containsExactlyInAnyOrder(
-            "flyway_schema_history", "issuer", "route", "journal", "journal_event", "saf");
+            "flyway_schema_history",
+            "issuer",
+            "route",
+            "journal",
+            "journal_event",
+            "saf",
+            "reversal");
     List<Map<String, String>> history =
         database.rows("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
-    assertThat(history).extracting(row -> row.get("version")).containsExactly("1", "2", "3", "4");
+    assertThat(history)
+        .extracting(row -> row.get("version"))
+        .containsExactly("1", "2", "3", "4", "5");
 
     Database.open(database.config().build()).close();
 
@@ -72,7 +80,14 @@ class MigrationTest {
           "journal_event",
           Map.of("journal_id", "1000", "at", "now()", "event", "'received'"),
           "saf",
-          safRow());
+          safRow(),
+          "reversal",
+          Map.of(
+              "acquirer_id", "'00000123456'",
+              "stan", "'000005'",
+              "transmitted_at", "'2026-12-24 10:00:09Z'",
+              "journal_id", "1000",
+              "received_at", "now()"));
 
   private static Map<String, String> safRow() {
     Map<String, String> row = new LinkedHashMap<>();
@@ -209,7 +224,18 @@ class MigrationTest {
                 "saf_done_has_code",
                 "saf",
                 null,
-                Map.of("state", "'DONE'", "response_code", "'05'")));
+                Map.of("state", "'DONE'", "response_code", "'05'")),
+            new Case(
+                "reversal_pkey",
+                "reversal",
+                Map.of("id", "5"),
+                Map.of("id", "5", "stan", "'000006'")),
+            // Another original, so that only the key of the 0400 is the same.
+            new Case(
+                "reversal_idempotency_key", "reversal", Map.of(), Map.of("journal_id", "1001")),
+            bad("reversal_journal_fkey", "reversal", "journal_id", "999"),
+            bad("reversal_acquirer_id_format", "reversal", "acquirer_id", "'123456'"),
+            bad("reversal_stan_format", "reversal", "stan", "'5'"));
     return Stream.concat(refusals, notNullCases());
   }
 
@@ -293,7 +319,7 @@ class MigrationTest {
                 SELECT conname FROM pg_constraint
                 WHERE conrelid IN
                     ('issuer'::regclass, 'route'::regclass, 'journal'::regclass,
-                     'journal_event'::regclass, 'saf'::regclass)
+                     'journal_event'::regclass, 'saf'::regclass, 'reversal'::regclass)
                   AND conname <> conrelid::regclass || '_id_not_null'
                 """)
             .stream()

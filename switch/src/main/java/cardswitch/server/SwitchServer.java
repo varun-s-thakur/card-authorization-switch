@@ -28,9 +28,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The whole switch: database, routes, issuer links, SAF workers and acquirer port, started in this
- * order and stopped in the opposite one (docs/design.md section 27). The port opens last, so no
- * request arrives before everything it needs is there.
+ * The whole switch: database, routes, issuer links, SAF workers, sweep and acquirer port, started
+ * in this order and stopped in the opposite one (docs/design.md section 27). The port opens last,
+ * so no request arrives before everything it needs is there.
  */
 final class SwitchServer implements AutoCloseable {
 
@@ -41,13 +41,17 @@ final class SwitchServer implements AutoCloseable {
   /** Each issuer costs threads and a connection. */
   static final int MOST_ISSUERS = 64;
 
-  /** For the workers, the links, the route listener and the pool, after the acquirer port. */
+  /**
+   * For the sweep, the workers, the links, the route listener and the pool, after the acquirer
+   * port.
+   */
   private static final Duration PARTS_WAIT = Duration.ofSeconds(2);
 
   private final Database database;
   private final RouteListener routes;
   private final IssuerLinks links;
   private final SafWorkers safWorkers;
+  private final JournalSweep sweep;
   private final AcquirerListener listener;
   private final AtomicBoolean closing = new AtomicBoolean();
   private final CountDownLatch closed = new CountDownLatch(1);
@@ -57,11 +61,13 @@ final class SwitchServer implements AutoCloseable {
       RouteListener routes,
       IssuerLinks links,
       SafWorkers safWorkers,
+      JournalSweep sweep,
       AcquirerListener listener) {
     this.database = database;
     this.routes = routes;
     this.links = links;
     this.safWorkers = safWorkers;
+    this.sweep = sweep;
     this.listener = listener;
   }
 
@@ -107,6 +113,8 @@ final class SwitchServer implements AutoCloseable {
                           linkConfig))
                   .toList());
       started.push(safWorkers::close);
+      JournalSweep sweep = JournalSweep.start(journal, config.sweepLimits());
+      started.push(sweep::close);
       AuthorizationHandler authorizations =
           new AuthorizationHandler(
               routes::issuerFor,
@@ -119,11 +127,14 @@ final class SwitchServer implements AutoCloseable {
       AcquirerListener listener =
           AcquirerListener.open(
               config,
-              new AcquirerHandler(clock, authorizations),
+              new AcquirerHandler(
+                  clock,
+                  authorizations,
+                  new ReversalHandler(journal, vault, ReversalHandler.TIME_FOR_ROUNDS)),
               connectionIds::incrementAndGet,
               socket -> {});
       complete = true;
-      return new SwitchServer(database, routes, links, safWorkers, listener);
+      return new SwitchServer(database, routes, links, safWorkers, sweep, listener);
     } catch (DatabaseException e) {
       throw new SwitchStartException(e.getMessage(), e);
     } catch (SQLException e) {
@@ -195,15 +206,20 @@ final class SwitchServer implements AutoCloseable {
     }
   }
 
-  /** True once no thread of the acquirer port, the workers, the links or the listener is left. */
+  /**
+   * True once no thread of the acquirer port, the sweep, the workers, the links or the listener is
+   * left.
+   */
   boolean isTerminated() {
     return listener.isTerminated()
+        && sweep.isTerminated()
         && safWorkers.isTerminated()
         && links.isTerminated()
         && routes.isTerminated();
   }
 
   private void closeParts() {
+    sweep.close();
     // Before the links: a worker that sees its link go would only log an advice as unanswered.
     safWorkers.close();
     links.close();

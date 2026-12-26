@@ -56,7 +56,11 @@ class EchoEndToEndTest {
   void threeEchoesAgainstTheSwitch_areAllMatched() throws IOException {
     SwitchConfig config = SwitchConfig.builder().port(0).build();
     // An echo needs no journal and no issuer, so there is nothing to decide an authorization.
-    AcquirerHandler handler = new AcquirerHandler(CLOCK, (conn, request, at) -> Optional.empty());
+    AcquirerHandler handler =
+        new AcquirerHandler(
+            CLOCK,
+            (conn, request, at) -> Optional.empty(),
+            (conn, request, reversal) -> Optional.empty());
     try (AcquirerListener listener = AcquirerListener.open(config, handler)) {
       assertThat(echo(listener.port(), "--count", "3")).isZero();
 

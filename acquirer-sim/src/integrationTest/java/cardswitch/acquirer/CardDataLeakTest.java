@@ -80,6 +80,7 @@ class CardDataLeakTest {
     Pan silent = TestCards.deck(Network.BIN_SILENT, 1, Network.SEED).getFirst();
     Pan insertFails = TestCards.deck(Network.BIN_A, 100, Network.SEED).get(90);
     Pan changeFails = TestCards.deck(Network.BIN_A, 100, Network.SEED).get(91);
+    Pan boughtAndReversed = TestCards.deck(Network.BIN_A, 100, Network.SEED).get(92);
     ByteArrayOutputStream command = new ByteArrayOutputStream();
 
     List<String> lines;
@@ -134,8 +135,16 @@ class CardDataLeakTest {
         awaitLine(log, "event=unreadable_message");
         send(port, withABadProcessingCode(purchase(invalid, "900003")));
         awaitLine(log, "event=request_refused", "stan=900003");
-        send(port, IsoCodec.encode(reversal(reversed, "900004")));
-        awaitLine(log, "event=reversal_not_forwarded", "stan=900004");
+        // An 0400 for a request that never came, and one for an approval. Both are stored.
+        send(port, IsoCodec.encode(reversal(purchase(reversed, "900004"))));
+        awaitLine(log, "event=reversed_before_request", "stan=900004");
+        IsoMessage bought = purchase(boughtAndReversed, "900007");
+        send(port, IsoCodec.encode(bought));
+        send(port, IsoCodec.encode(reversal(bought)));
+        awaitLine(log, "event=advice_confirmed", "issuer=" + Purchase.ISSUER_A);
+        assertThat(network.issuerA.balance(boughtAndReversed))
+            .as("the money is back")
+            .isEqualTo(OptionalLong.of(Network.BALANCE));
         send(network.issuerA.port(), ("0100" + atTheIssuer.digits()).getBytes(US_ASCII));
         awaitLine(log, "cardswitch.issuer", "event=unreadable_message");
 
@@ -160,7 +169,8 @@ class CardDataLeakTest {
             .as("the money is back")
             .isEqualTo(OptionalLong.of(Network.BALANCE));
         assertThat(network.database.rows("SELECT state FROM saf"))
-            .containsExactly(Map.of("state", "DONE"));
+            .containsExactly(Map.of("state", "DONE"), Map.of("state", "DONE"));
+        assertThat(network.database.rows("SELECT stan FROM reversal")).hasSize(2);
 
         database = everyColumn(network);
       }
@@ -170,6 +180,9 @@ class CardDataLeakTest {
     }
     journaled.add(changeFails);
     reachedAnIssuer.add(changeFails);
+    journaled.add(reversed);
+    journaled.add(boughtAndReversed);
+    reachedAnIssuer.add(boughtAndReversed);
     journaled.add(silent);
     reachedAnIssuer.add(silent);
     TestCards.deck(Network.BIN_B, 2, Network.SEED).forEach(journaled::add);
@@ -177,14 +190,7 @@ class CardDataLeakTest {
     Set<Pan> all = new LinkedHashSet<>(journaled);
     all.addAll(
         List.of(
-            inReference,
-            inMerchant,
-            unreadable,
-            invalid,
-            reversed,
-            atTheIssuer,
-            insertFails,
-            changeFails));
+            inReference, inMerchant, unreadable, invalid, atTheIssuer, insertFails, changeFails));
 
     // The premises: the fine levels were on, the database driver among them, and all was read.
     assertThat(fine).anyMatch(name -> name.startsWith("org.postgresql"));
@@ -193,6 +199,7 @@ class CardDataLeakTest {
             "journal.pan_ciphertext",
             "journal.rrn",
             "journal_event.detail",
+            "reversal.stan",
             "route.bin_low",
             "saf.reason");
 
@@ -316,9 +323,9 @@ class CardDataLeakTest {
     return copy.set(changed, value).build();
   }
 
-  private static IsoMessage reversal(Pan card, String stan) {
-    IsoMessage original = purchase(card, stan);
-    IsoMessage.Builder reversal = IsoMessage.builder(Mti.REVERSAL_REQUEST).pan(card);
+  private static IsoMessage reversal(IsoMessage original) {
+    IsoMessage.Builder reversal =
+        IsoMessage.builder(Mti.REVERSAL_REQUEST).pan(original.pan().orElseThrow());
     for (Field field : original.fields()) {
       if (field != Field.PAN) {
         reversal.set(field, original.get(field).orElseThrow());
@@ -326,7 +333,7 @@ class CardDataLeakTest {
     }
     String data =
         "0100"
-            + stan
+            + original.get(Field.STAN).orElseThrow()
             + original.get(Field.TRANSMISSION_DATE_TIME).orElseThrow()
             + "00000123456"
             + "0".repeat(11);

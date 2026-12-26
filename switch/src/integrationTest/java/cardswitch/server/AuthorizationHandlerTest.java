@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,6 +32,7 @@ import java.util.SortedMap;
 import java.util.SplittableRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Level;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -38,11 +40,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Steps 4 to 9 of docs/design.md section 27, and section 30, with a real acquirer connection, a
- * real database and an issuer that does what the test says. Each test has a request of its own.
+ * Steps 4 to 9 of docs/design.md section 27, and sections 30 and 33, with a real acquirer
+ * connection, a real database and an issuer that does what the test says. Each test has a request
+ * of its own.
  */
 @Timeout(60)
 class AuthorizationHandlerTest {
@@ -68,7 +72,8 @@ class AuthorizationHandlerTest {
   private final AtomicLong linkIds = new AtomicLong(100);
   private final AtomicLong connectionIds = new AtomicLong(1);
   private final Logs logs = Logs.of(AuthorizationHandler.class);
-  private Optional<String> route = Optional.of("BANK_A");
+  private final RequestsInHand inHand = new RequestsInHand(LONG);
+  private volatile Optional<String> route = Optional.of("BANK_A");
   private ScriptedIssuer issuer;
   private IssuerLinks links;
   private AcquirerListener listener;
@@ -145,6 +150,7 @@ class AuthorizationHandlerTest {
             id -> links.get(id).flatMap(IssuerLink::tryAcquire),
             new Journal(database, CLOCK, answerTimeout),
             TestKeys.vault(),
+            inHand,
             CLOCK,
             answerTimeout);
     listener =
@@ -711,45 +717,552 @@ class AuthorizationHandlerTest {
     assertThat(acquirer.receiveStans(1)).containsExactly(stanIn(first));
   }
 
+  private String duplicateLine(int connection, IsoMessage request) {
+    return "event=duplicate_request conn=" + connection + " mti=0100 stan=" + stanIn(request);
+  }
+
+  private String reusedLine(int connection, IsoMessage request) {
+    return "event=key_reused conn=" + connection + " mti=0100 stan=" + stanIn(request);
+  }
+
+  /** Once it is in the log, the copy has found the first at work and will not go further. */
+  private void awaitCopies(int count) {
+    Await.until(
+        "the copies to be noticed",
+        () -> logs.lines(Level.WARNING, "event=duplicate_request ").size() == count);
+  }
+
+  /** Until the switch knows that a peer is gone. */
+  private void awaitAConnectionToClose() {
+    Await.until(
+        "the switch to see the close",
+        () -> listener.connections().stream().anyMatch(c -> c.closeReason().isPresent()));
+  }
+
+  private static void assertApproved(IsoMessage answer, IsoMessage request, String authCode) {
+    assertEcho(answer, request);
+    assertThat(answer.responseCode()).contains(ResponseCode.APPROVED);
+    assertThat(answer.get(Field.AUTHORIZATION_CODE)).contains(authCode);
+  }
+
+  private static void assertCode(IsoMessage answer, IsoMessage request, String code) {
+    assertEcho(answer, request);
+    assertThat(answer.get(Field.RESPONSE_CODE)).contains(code);
+    assertThat(answer.has(Field.AUTHORIZATION_CODE)).isFalse();
+  }
+
+  /** Sends the request, and leaves its row FORWARDED with nobody working on it. */
+  private void leaveForwarded(IsoMessage request) throws Exception {
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    refuse("UPDATE");
+    try (Logs journal = Logs.of(Journal.class)) {
+      atIssuer.send(answerTo(sent));
+      Await.until("the failure", () -> !journal.all().isEmpty());
+    }
+    awaitWorkDone();
+    server.run("DROP TRIGGER refuse ON journal");
+    assertThat(row(request)).containsEntry("state", "FORWARDED");
+    assertThat(inHand.size()).as("requests in hand").isZero();
+  }
+
+  /** Each differs from the first in one of the fields that make it the same purchase. */
+  private static IsoMessage withOtherContent(IsoMessage request, Field field) {
+    return switch (field) {
+      case PAN ->
+          with(request, field, TestCards.generate("999999", 16, new SplittableRandom(14)).digits());
+      case AMOUNT -> with(request, field, "000000000777");
+      case CURRENCY -> with(request, field, "978");
+      case PROCESSING_CODE -> with(request, field, "010000");
+      default -> throw new IllegalArgumentException("not compared: " + field);
+    };
+  }
+
   @Test
-  void sameRequestAgain_isNotForwarded_andGetsNoAnswer() throws Exception {
+  void copyInFlight_getsTheAnswerOfTheFirst_andTheIssuerOneRequest() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request, request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    awaitCopies(1);
+    assertAcquirerGetsNothing();
+
+    atIssuer.send(with(answerTo(sent), Field.AUTHORIZATION_CODE, "ZX81QL"));
+
+    assertApproved(acquirer.receive().orElseThrow(), request, "ZX81QL");
+    assertApproved(acquirer.receive().orElseThrow(), request, "ZX81QL");
+    assertIssuerGotNothing();
+    assertThat(logs.all()).containsExactly(duplicateLine(2, request));
+    assertThat(events(request))
+        .containsExactly("received:new>FORWARDED", "state_changed:FORWARDED>APPROVED");
+  }
+
+  /** The usual reason for a copy: the acquirer has lost its connection. */
+  @Test
+  void copyOnAnotherConnection_getsItsAnswer_whenTheFirstConnectionIsGone() throws Exception {
     open(LONG);
     IsoMessage request = newRequest();
     acquirer.send(request);
-    approve(atIssuer.receive().orElseThrow());
-    assertThat(acquirer.receive()).isPresent();
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    try (Peer second = Peer.connect(listener.port())) {
+      second.send(request);
+      awaitCopies(1);
+      acquirer.hangUp();
+      awaitAConnectionToClose();
+      approve(sent);
 
-    acquirer.send(request);
-    Await.until("the copy to be noticed", () -> !logs.all().isEmpty());
-
-    assertThat(logs.all())
-        .containsExactly("event=duplicate_request conn=2 mti=0100 stan=" + stanIn(request));
+      assertApproved(second.receive().orElseThrow(), request, authCodeOf(sent));
+    }
     assertIssuerGotNothing();
-    assertAcquirerGetsNothing();
     assertThat(row(request)).containsEntry("state", "APPROVED");
   }
 
-  /** Rule 3: both copies are past every check in memory before either row exists. */
   @Test
-  void sameRequestTwiceAtTheSameTime_reachesTheIssuerOnce() throws Exception {
+  void firstGetsItsAnswer_whenTheConnectionOfTheCopyIsGone() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    try (Peer second = Peer.connect(listener.port())) {
+      second.send(request);
+      awaitCopies(1);
+    }
+    awaitAConnectionToClose();
+    approve(sent);
+
+    assertApproved(acquirer.receive().orElseThrow(), request, authCodeOf(sent));
+    assertIssuerGotNothing();
+  }
+
+  private static String authCodeOf(IsoMessage sent) {
+    return answerTo(sent).get(Field.AUTHORIZATION_CODE).orElseThrow();
+  }
+
+  /** The key is entered before the first database call, so only the first gets to the insert. */
+  @Test
+  void sameRequestTwiceAtTheSameTime_reachesTheIssuerOnce_andBothAreAnswered() throws Exception {
     open(LONG);
     IsoMessage request = newRequest();
     try (Connection holder = server.connect()) {
       holder.setAutoCommit(false);
       TestDatabase.run(holder, "LOCK TABLE journal IN EXCLUSIVE MODE");
       acquirer.send(request, request);
-      Await.until("both inserts to wait", () -> server.waitingForALock() == 2);
+      awaitCopies(1);
+      Await.until("the insert to wait", () -> server.waitingForALock() == 1);
       holder.rollback();
     }
 
     approve(atIssuer.receive().orElseThrow());
 
-    assertThat(acquirer.receiveStans(1)).containsExactly(stanIn(request));
+    assertThat(acquirer.receiveStans(2)).containsExactly(stanIn(request), stanIn(request));
     assertIssuerGotNothing();
     assertAcquirerGetsNothing();
     assertThat(row(request)).containsEntry("state", "APPROVED");
+    assertThat(logs.all()).containsExactly(duplicateLine(2, request));
+  }
+
+  /** Rule 1 holds for the copy too. */
+  @Test
+  void whileTheUpdateWaits_theCopyGetsNothing() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    try (Peer second = Peer.connect(listener.port());
+        Connection holder = server.connect()) {
+      second.send(request);
+      awaitCopies(1);
+      holder.setAutoCommit(false);
+      TestDatabase.run(
+          holder, "SELECT id FROM journal WHERE stan = '" + stanIn(request) + "' FOR UPDATE");
+      approve(sent);
+      Await.until("the update to wait", () -> server.waitingForALock() == 1);
+
+      second.assertNothingArrivesFor(QUIET);
+
+      holder.rollback();
+      assertApproved(second.receive().orElseThrow(), request, authCodeOf(sent));
+    }
+    assertThat(acquirer.receive()).isPresent();
+  }
+
+  @Test
+  void commitThatFails_givesNothingToTheCopyEither() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request, request, withOtherContent(request, Field.AMOUNT));
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    awaitCopies(2);
+    refuse("UPDATE");
+    approve(sent);
+    awaitWorkDone();
+
+    assertAcquirerGetsNothing();
+    assertThat(row(request)).containsEntry("state", "FORWARDED");
+    assertThat(inHand.size()).as("requests in hand").isZero();
+  }
+
+  @Test
+  void raceThatTheFirstLoses_givesNothingToTheCopyEither() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request, request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    awaitCopies(1);
+    server.run(
+        "UPDATE journal SET state = 'DECLINED', response_code = '05' WHERE stan = '"
+            + stanIn(request)
+            + "'");
+    approve(sent);
+    awaitWorkDone();
+
+    assertAcquirerGetsNothing();
+    // The next one finds the row at its end.
+    acquirer.send(request);
+    assertCode(acquirer.receive().orElseThrow(), request, "05");
+  }
+
+  @Test
+  void copyInFlight_ofARequestThatTimesOut_gets68_andThereIsOneAdvice() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request, request);
+    assertThat(atIssuer.receive()).isPresent();
+    awaitCopies(1);
+
+    atIssuer.hangUp();
+
+    assertCode(acquirer.receive().orElseThrow(), request, "68");
+    assertCode(acquirer.receive().orElseThrow(), request, "68");
+    assertThat(advices(request)).hasSize(1);
+  }
+
+  /** Nothing of the row changes, whatever the state. */
+  private void assertCopyAfterTheEnd_gets(IsoMessage request, String code) throws IOException {
+    Map<String, String> before = row(request);
+    List<String> events = events(request);
+
+    acquirer.send(request);
+    IsoMessage answer = acquirer.receive().orElseThrow();
+
+    assertCode(answer, request, code);
+    assertIssuerGotNothing();
+    assertThat(row(request)).isEqualTo(before);
+    assertThat(events(request)).isEqualTo(events);
+    assertThat(logs.all()).endsWith(duplicateLine(2, request));
+  }
+
+  @Test
+  void copyOfAnApprovedRequest_getsTheSameAnswer_withTheAuthorizationCode() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    atIssuer.send(with(answerTo(sent), Field.AUTHORIZATION_CODE, "ZX81QL"));
+    IsoMessage first = acquirer.receive().orElseThrow();
+    Map<String, String> before = row(request);
+
+    acquirer.send(request);
+    IsoMessage second = acquirer.receive().orElseThrow();
+
+    assertApproved(first, request, "ZX81QL");
+    assertApproved(second, request, "ZX81QL");
+    assertIssuerGotNothing();
+    assertThat(row(request)).isEqualTo(before);
+    assertThat(logs.all()).containsExactly(duplicateLine(2, request));
+  }
+
+  @Test
+  void copyOfADeclinedRequest_getsTheCodeOfTheIssuer() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    atIssuer.send(refusal(answerTo(atIssuer.receive().orElseThrow()), "51"));
+    assertCode(acquirer.receive().orElseThrow(), request, "51");
+
+    assertCopyAfterTheEnd_gets(request, "51");
+  }
+
+  /** Also when there is a route by now: the request was refused, and stays so. */
+  @Test
+  void copyOfARefusedRequest_getsTheSameCode_andIsNotForwarded() throws Exception {
+    open(LONG);
+    route = Optional.empty();
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    assertCode(acquirer.receive().orElseThrow(), request, "91");
+    route = Optional.of("BANK_A");
+
+    assertCopyAfterTheEnd_gets(request, "91");
+  }
+
+  @Test
+  void copyOfATimedOutRequest_gets68_andQueuesNothing() throws Exception {
+    open(Duration.ofMillis(200));
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    assertThat(atIssuer.receive()).isPresent();
+    assertCode(acquirer.receive().orElseThrow(), request, "68");
+
+    assertCopyAfterTheEnd_gets(request, "68");
+
+    assertThat(advices(request)).hasSize(1);
+  }
+
+  /** The row keeps the 00 and the authorization code, but the money has been given back. */
+  @ParameterizedTest
+  @ValueSource(strings = {"REVERSING", "REVERSED"})
+  void copyOfAReversedRequest_gets68_andNever00(String state) throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    approve(atIssuer.receive().orElseThrow());
+    assertThat(acquirer.receive()).isPresent();
+    server.run("UPDATE journal SET state = '" + state + "' WHERE stan = '" + stanIn(request) + "'");
+    assertThat(row(request)).containsEntry("response_code", "00");
+
+    assertCopyAfterTheEnd_gets(request, "68");
+  }
+
+  @Test
+  void copyOfARequestThatWasLeftForwarded_gets68_andQueuesItsReversal() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    leaveForwarded(request);
+
+    acquirer.send(request);
+
+    assertTimedOut(request, "recovered");
+    assertIssuerGotNothing();
     assertThat(logs.all())
-        .containsExactly("event=duplicate_request conn=2 mti=0100 stan=" + stanIn(request));
+        .containsExactly(duplicateLine(2, request), logLine("recovered", request));
+  }
+
+  /** The 68 promises a reversal, so without the advice the copy gets nothing. */
+  @Test
+  void leftoverWhoseAdviceCantBeQueued_givesTheCopyNothing() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    leaveForwarded(request);
+    server.run("CREATE TRIGGER refuse BEFORE INSERT ON saf FOR EACH ROW EXECUTE FUNCTION refuse()");
+
+    acquirer.send(request);
+    awaitCopies(1);
+    awaitWorkDone();
+
+    assertAcquirerGetsNothing();
+    assertThat(row(request)).containsEntry("state", "FORWARDED");
+    assertThat(advices(request)).isEmpty();
+  }
+
+  /**
+   * The update that the switch had given up commits after all, while the copy times the row out.
+   */
+  @Test
+  void leftoverThatSomebodyElseEnds_givesTheCopyThatEnd() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    leaveForwarded(request);
+    try (Connection holder = server.connect()) {
+      holder.setAutoCommit(false);
+      // Only a lock: an update that has not committed would already stop the insert of the copy.
+      TestDatabase.run(
+          holder, "SELECT id FROM journal WHERE stan = '" + stanIn(request) + "' FOR UPDATE");
+      acquirer.send(request);
+      Await.until("the time-out to wait", () -> server.waitingForALock() == 1);
+      assertAcquirerGetsNothing();
+      TestDatabase.run(
+          holder,
+          "UPDATE journal SET state = 'APPROVED', response_code = '00', auth_code = 'ZX81QL'"
+              + " WHERE stan = '"
+              + stanIn(request)
+              + "'");
+      holder.commit();
+    }
+
+    assertApproved(acquirer.receive().orElseThrow(), request, "ZX81QL");
+    assertThat(advices(request)).isEmpty();
+    assertThat(events(request)).containsExactly("received:new>FORWARDED", "lost_race");
+  }
+
+  @Test
+  void copyWhenTheJournalCantBeRead_getsNothing() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    leaveForwarded(request);
+    // The insert finds its duplicate without this column; reading the row needs it.
+    server.run("ALTER TABLE journal RENAME COLUMN pan_key_version TO hidden");
+    try (Logs journal = Logs.of(Journal.class)) {
+      acquirer.send(request);
+      Await.until("the failure", () -> !journal.all().isEmpty());
+      awaitWorkDone();
+    } finally {
+      server.run("ALTER TABLE journal RENAME COLUMN hidden TO pan_key_version");
+    }
+
+    assertAcquirerGetsNothing();
+    assertThat(row(request)).containsEntry("state", "FORWARDED");
+  }
+
+  @ParameterizedTest
+  @EnumSource(names = {"PAN", "AMOUNT", "CURRENCY", "PROCESSING_CODE"})
+  void otherContentInFlight_gets94_afterTheFirstIsCommitted(Field field) throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    IsoMessage other = withOtherContent(request, field);
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    try (Peer second = Peer.connect(listener.port())) {
+      second.send(other);
+      awaitCopies(1);
+      second.assertNothingArrivesFor(QUIET);
+      approve(sent);
+
+      assertCode(second.receive().orElseThrow(), other, "94");
+    }
+    assertApproved(acquirer.receive().orElseThrow(), request, authCodeOf(sent));
+    assertIssuerGotNothing();
+    assertThat(logs.all()).containsExactly(duplicateLine(3, request), reusedLine(3, request));
+  }
+
+  @ParameterizedTest
+  @EnumSource(names = {"PAN", "AMOUNT", "CURRENCY", "PROCESSING_CODE"})
+  void otherContentAfterTheEnd_gets94_andLeavesTheRow(Field field) throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    approve(atIssuer.receive().orElseThrow());
+    assertThat(acquirer.receive()).isPresent();
+    Map<String, String> before = row(request);
+    IsoMessage other = withOtherContent(request, field);
+
+    acquirer.send(other);
+
+    assertCode(acquirer.receive().orElseThrow(), other, "94");
+    assertIssuerGotNothing();
+    assertThat(row(request)).isEqualTo(before);
+    assertThat(logs.all()).containsExactly(duplicateLine(2, request), reusedLine(2, request));
+  }
+
+  /**
+   * The one at work need not be the first of its key. Here it is another purchase with a used key,
+   * and the copy that waits for it belongs to the row.
+   */
+  @Test
+  void copyThatMeetsAReusedKeyAtWork_stillGetsTheAnswerOfTheFirst() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    approve(sent);
+    assertThat(acquirer.receive()).isPresent();
+    IsoMessage other = withOtherContent(request, Field.PAN);
+    try (Peer second = Peer.connect(listener.port());
+        Connection holder = server.connect()) {
+      holder.setAutoCommit(false);
+      TestDatabase.run(holder, "LOCK TABLE journal IN EXCLUSIVE MODE");
+      second.send(other);
+      Await.until("the insert to wait", () -> server.waitingForALock() == 1);
+      acquirer.send(request);
+      awaitCopies(1);
+      holder.rollback();
+
+      assertCode(second.receive().orElseThrow(), other, "94");
+      assertApproved(acquirer.receive().orElseThrow(), request, authCodeOf(sent));
+    }
+    assertIssuerGotNothing();
+  }
+
+  /** The row needs its reversal whoever finds it, and 94 is true for this one. */
+  @Test
+  void otherContentThatFindsALeftover_gets94_andTheRowItsReversal() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    leaveForwarded(request);
+    IsoMessage other = withOtherContent(request, Field.AMOUNT);
+
+    acquirer.send(other);
+
+    assertCode(acquirer.receive().orElseThrow(), other, "94");
+    assertThat(row(request)).containsEntry("state", "TIMED_OUT").containsEntry("amount", "12345");
+    assertThat(advices(request)).hasSize(1);
+  }
+
+  /** The hash of the same card is another one then, so nobody can say whether it is a copy. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void rowMadeWithOtherCardKeys_givesTheCopyNothing(boolean leftover) throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    if (leftover) {
+      leaveForwarded(request);
+    } else {
+      acquirer.send(request);
+      approve(atIssuer.receive().orElseThrow());
+      assertThat(acquirer.receive()).isPresent();
+    }
+    server.run("UPDATE journal SET pan_key_version = 2 WHERE stan = '" + stanIn(request) + "'");
+    Map<String, String> before = row(request);
+
+    acquirer.send(request);
+    awaitCopies(1);
+    awaitWorkDone();
+
+    assertAcquirerGetsNothing();
+    assertIssuerGotNothing();
+    assertThat(row(request)).isEqualTo(before);
+    assertThat(logs.all())
+        .containsExactly(duplicateLine(2, request), logLine("card_key_changed", request));
+  }
+
+  /** They take permits of their connection only: no place in flight and no database connection. */
+  @Test
+  void connectionFullOfCopies_holdsUpNobodyElse_andGetsEveryPermitBack() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    try (Peer full = Peer.connect(listener.port());
+        Peer other = Peer.connect(listener.port())) {
+      full.send(Collections.nCopies(64, request).toArray(IsoMessage[]::new));
+      awaitCopies(64);
+      assertThat(listener.connections()).as("premise").anyMatch(c -> c.freePermits() == 0);
+      // More than the pool has connections, and all places but one are free.
+      assertThat(links.get("BANK_A").orElseThrow().freePlaces()).isEqualTo(PLACES - 1);
+
+      other.send(SampleMessages.of(Mti.NETWORK_REQUEST));
+      assertThat(other.receive().orElseThrow().mti()).isEqualTo(Mti.NETWORK_RESPONSE);
+      IsoMessage another = newRequest();
+      other.send(another);
+      approve(atIssuer.receive().orElseThrow());
+      assertThat(other.receiveStans(1)).containsExactly(stanIn(another));
+
+      approve(sent);
+      for (int i = 0; i < 64; i++) {
+        assertApproved(full.receive().orElseThrow(), request, authCodeOf(sent));
+      }
+      assertThat(acquirer.receiveStans(1)).containsExactly(stanIn(request));
+      Await.until(
+          "the permits to be back",
+          () -> listener.connections().stream().allMatch(c -> c.freePermits() == 64));
+    }
+    assertIssuerGotNothing();
+    assertThat(inHand.size()).as("requests in hand").isZero();
+  }
+
+  @Test
+  void copyInFlightAtShutdown_getsNothing() throws Exception {
+    open(LONG);
+    IsoMessage request = newRequest();
+    acquirer.send(request, request);
+    assertThat(atIssuer.receive()).isPresent();
+    awaitCopies(1);
+
+    listener.close();
+
+    assertThat(acquirer.receive()).as("the end of the stream").isEmpty();
+    assertThat(row(request)).containsEntry("state", "FORWARDED");
+    assertThat(inHand.size()).as("requests in hand").isZero();
   }
 
   /** The two faults that are found before the journal. */

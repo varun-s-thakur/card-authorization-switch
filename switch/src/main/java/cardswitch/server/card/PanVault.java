@@ -6,6 +6,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import cardswitch.iso.Pan;
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Objects;
@@ -68,6 +69,29 @@ public final class PanVault {
       return new Pan(new String(digits, US_ASCII));
     } catch (GeneralSecurityException e) {
       throw new UnreadablePanException("changed, from another row or made with other keys", e);
+    }
+  }
+
+  /** Whether {@link #matches} can compare with this hash: it needs the keys that made it. */
+  public boolean canCompare(PanHash stored) {
+    return stored.keyVersion() == keys.version();
+  }
+
+  /**
+   * Whether the hash is that of this card.
+   *
+   * @throws IllegalArgumentException if the hash was made with other keys. The answer would be no
+   *     for the same card too
+   */
+  public boolean matches(Pan pan, PanHash stored) {
+    if (!canCompare(stored)) {
+      throw new IllegalArgumentException(
+          "made with key version " + stored.keyVersion() + ", loaded is " + keys.version());
+    }
+    try {
+      return MessageDigest.isEqual(hash(pan.digits().getBytes(US_ASCII)), stored.value());
+    } catch (GeneralSecurityException e) {
+      throw new IllegalStateException("the JDK can't make an HMAC-SHA-256", e);
     }
   }
 

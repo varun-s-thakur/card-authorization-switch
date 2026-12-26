@@ -177,6 +177,50 @@ class JournalTest {
             event("2026-12-24 10:00:01.5+00", "state_changed", "FORWARDED", to.name()));
   }
 
+  @ParameterizedTest
+  @EnumSource(JournalState.class)
+  void find_givesWhatACopyNeeds_inEveryState(JournalState state) {
+    long id = inState(state);
+    Map<String, String> row = row(id);
+    IdempotencyKey key = new IdempotencyKey("123456", row.get("stan"), StoredRequests.SENT);
+
+    StoredAuthorization found = ((FindResult.Found) journal.find(key)).row();
+
+    assertThat(found.id()).isEqualTo(id);
+    assertThat(found.state()).isEqualTo(state);
+    assertThat(found.code().map(ResponseCode::code))
+        .isEqualTo(Optional.ofNullable(row.get("response_code")));
+    assertThat(found.authCode()).isEqualTo(Optional.ofNullable(row.get("auth_code")));
+    assertThat(VAULT.matches(CARD, found.pan())).as("the card is the one stored").isTrue();
+    assertThat(found.amount()).isEqualTo(12_345);
+    assertThat(found.currency()).isEqualTo("840");
+    assertThat(found.processingCode()).isEqualTo("000000");
+  }
+
+  /** Each part of the key counts. */
+  @Test
+  void find_ofAnotherKey_findsNothing() {
+    IdempotencyKey stored = StoredRequests.next().key();
+    assertThat(journal.find(stored)).isEqualTo(new FindResult.NotFound());
+    String stan = row(inState(JournalState.APPROVED)).get("stan");
+
+    for (IdempotencyKey other :
+        List.of(
+            new IdempotencyKey("123457", stan, StoredRequests.SENT),
+            new IdempotencyKey("123456", stan, StoredRequests.SENT.plusSeconds(1)))) {
+      assertThat(journal.find(other)).isEqualTo(new FindResult.NotFound());
+    }
+  }
+
+  @Test
+  void find_withoutADatabase_fails() throws Exception {
+    Database closed = Database.open(server.config().build());
+    closed.close();
+    Journal broken = new Journal(closed, Clock.fixed(INSERTED_AT, ZoneOffset.UTC), ANSWER_TIMEOUT);
+
+    assertThat(broken.find(StoredRequests.next().key())).isEqualTo(new FindResult.Failed());
+  }
+
   private static final Set<JournalState> NEED_AN_ADVICE =
       Set.of(JournalState.TIMED_OUT, JournalState.REVERSING, JournalState.REVERSED);
 
@@ -233,6 +277,7 @@ class JournalTest {
     "TIMEOUT, timeout",
     "LINK_LOST, link_lost",
     "UNUSABLE_ANSWER, unusable_answer",
+    "RECOVERED, recovered",
   })
   void timeOut_isStoredWithItsAdviceAndItsEvent(ReversalReason reason, String stored) {
     long id = inState(JournalState.FORWARDED);

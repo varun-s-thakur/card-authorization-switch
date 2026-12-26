@@ -2,6 +2,7 @@ package cardswitch.server.card;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import cardswitch.iso.Pan;
 import cardswitch.iso.SampleMessages;
@@ -51,6 +52,27 @@ class PanVaultTest {
 
     assertThat(vault.protect(other, ROW).hash()).isNotEqualTo(hash);
     assertThat(TestKeys.vault().protect(card, ROW).hash()).isNotEqualTo(hash);
+  }
+
+  @Test
+  void hash_matchesItsCardOnly() {
+    Pan other = TestCards.generate("999999", 16, new SplittableRandom(1));
+    PanHash hash = new PanHash(vault.protect(card, ROW).hash(), 1);
+
+    assertThat(vault.canCompare(hash)).isTrue();
+    assertThat(vault.matches(card, hash)).isTrue();
+    assertThat(vault.matches(other, hash)).isFalse();
+  }
+
+  /** A plain no would call every copy another purchase. */
+  @Test
+  void hashOfOtherKeys_isNotCompared() {
+    PanHash hash = new PanHash(vault.protect(card, ROW).hash(), 2);
+
+    assertThat(vault.canCompare(hash)).isFalse();
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> vault.matches(card, hash))
+        .satisfies(refused -> assertHidden(refused.toString()));
   }
 
   @Test

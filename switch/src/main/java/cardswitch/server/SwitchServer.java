@@ -113,6 +113,7 @@ final class SwitchServer implements AutoCloseable {
               issuer -> links.get(issuer).flatMap(IssuerLink::tryAcquire),
               journal,
               vault,
+              new RequestsInHand(RequestsInHand.COPY_WAIT),
               clock,
               linkConfig.answerTimeout());
       AcquirerListener listener =

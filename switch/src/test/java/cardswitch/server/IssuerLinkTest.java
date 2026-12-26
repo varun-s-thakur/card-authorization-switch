@@ -455,10 +455,15 @@ class IssuerLinkTest {
   /**
    * An issuer that has ended its output can't answer, but it may still approve what it reads. So
    * what waits for the writer must not go out any more.
+   *
+   * <p>A stuck writer can move again although the issuer reads nothing: Linux packs small segments
+   * together later and has room for more. So the buffers are small and fixed, and more requests
+   * than fit into them wait in front of the last one.
    */
   @Test
   void requestsQueuedWhenTheIssuerEndsItsOutput_areNeverSent() throws Exception {
     connectionIds.set(700);
+    issuer.receiveBuffer(4096);
     links =
         IssuerLinks.open(
             List.of(issuer.address("A")),
@@ -473,15 +478,9 @@ class IssuerLinkTest {
       int number = 0;
       while (!writerIsStuck("conn-701-writer")) {
         assertThat(number).as("requests to an issuer that does not read").isLessThan(100_000);
-        List<Future<IssuerReply>> batch = new ArrayList<>();
-        for (int i = 0; i < 50; i++) {
-          number++;
-          batch.add(exchange(request(number), Duration.ofMillis(1)));
-        }
-        for (Future<IssuerReply> reply : batch) {
-          assertThat(result(reply)).isEqualTo(new NoAnswer(Reason.TIMEOUT));
-        }
+        number = sendUnanswered(number, 50);
       }
+      number = sendUnanswered(number, 150);
       int last = 999_999;
       Place taken = place();
       AtomicReference<Thread> asking = new AtomicReference<>();
@@ -498,8 +497,22 @@ class IssuerLinkTest {
       peer.shutdownOutput();
 
       assertThat(result(waiting)).isEqualTo(new NoAnswer(Reason.LINK_LOST));
-      assertThat(stansUntilTheEnd(peer)).isNotEmpty().doesNotContain(stan(last));
+      List<String> sent = stansUntilTheEnd(peer);
+      assertThat(sent).isNotEmpty().doesNotContain(stan(last));
+      assertThat(sent).as("others still waited in front of the last").hasSizeLessThan(number);
     }
+  }
+
+  /** Requests that are given up at once, but stay in the queue of the writer. */
+  private int sendUnanswered(int lastNumber, int count) throws Exception {
+    List<Future<IssuerReply>> batch = new ArrayList<>();
+    for (int i = 1; i <= count; i++) {
+      batch.add(exchange(request(lastNumber + i), Duration.ofMillis(1)));
+    }
+    for (Future<IssuerReply> reply : batch) {
+      assertThat(result(reply)).isEqualTo(new NoAnswer(Reason.TIMEOUT));
+    }
+    return lastNumber + count;
   }
 
   /** True once the request has been given to the writer. */

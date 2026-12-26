@@ -58,14 +58,17 @@ final class ReversalHandler implements AcquirerHandler.Reverser {
 
   private final Journal journal;
   private final PanVault vault;
+  private final RequestsInHand inHand;
   private final Duration timeForRounds;
 
   /**
+   * @param inHand that of the {@link AuthorizationHandler}
    * @param timeForRounds how long after the start a new round may begin
    */
-  ReversalHandler(Journal journal, PanVault vault, Duration timeForRounds) {
+  ReversalHandler(Journal journal, PanVault vault, RequestsInHand inHand, Duration timeForRounds) {
     this.journal = journal;
     this.vault = vault;
+    this.inHand = inHand;
     this.timeForRounds = timeForRounds;
   }
 
@@ -76,6 +79,11 @@ final class ReversalHandler implements AcquirerHandler.Reverser {
     do {
       switch (round(connectionId, request, reversal)) {
         case Round.Decided(ResponseCode code) -> {
+          if (code == ResponseCode.APPROVED) {
+            // After the commit and before the answer: an 0100 that is sent after the 0410 has to
+            // read the row, not to wait for the result of a request that was approved before.
+            inHand.forget(reversal.original());
+          }
           return Optional.of(MessageChecks.reply(request, code));
         }
         case Round.SendNothing _ -> {

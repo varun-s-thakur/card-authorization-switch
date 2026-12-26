@@ -16,8 +16,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * The reversal advices that wait for their issuer (docs/design.md section 31). {@link
- * Journal#timeOut} puts them in. Each step is one statement that commits by itself.
+ * The reversal advices that wait for their issuer (docs/design.md section 31). The statements of
+ * {@link Journal} that time out or reverse a request put them in. Each step here is one statement
+ * that commits by itself.
  *
  * <p>Every method blocks, for as long as the limits of {@link DatabaseConfig} allow. Safe for use
  * by many threads.
@@ -140,14 +141,20 @@ public final class SafStore {
     return new ChangeResult.Changed();
   }
 
-  /** The issuer has refused the advice. It stays in the queue; the history says why. */
+  /** The issuer has refused the advice. It stays in the queue; this adds why to the history. */
   public void noteRefusal(Advice advice, ResponseCode code) {
-    LOG.log(WARNING, "event=advice_refused " + which(advice) + " rc=" + code.code());
     journal.addEvent(advice.journalId(), "advice_refused", "with " + code.code());
   }
 
   private static String which(Advice advice) {
-    return "saf=" + advice.id() + " id=" + advice.journalId();
+    return "saf="
+        + advice.id()
+        + " id="
+        + advice.journalId()
+        + " stan="
+        + advice.stan()
+        + " attempt="
+        + (advice.earlierAttempts() + 1);
   }
 
   private static Advice advice(ResultSet row) throws SQLException {

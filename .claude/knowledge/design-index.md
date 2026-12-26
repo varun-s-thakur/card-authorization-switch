@@ -39,9 +39,9 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 26  | Routing by card range                | 1354-1397 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                                        |
 | 27  | Handling an authorization            | 1399-1478 | T09b; order of the steps, handler threads, half-close, shutdown order                          |
 | 28  | The year of field 7                  | 1480-1507 | T07, T14; the idempotency key                                                                  |
-| 29  | Issuer simulator and demo            | 1509-1597 | T08, T10; `issuer-sim`, `authorize`, `TestCards.deck`, `compose.yaml`                          |
-| 30  | No usable answer: `68`               | 1599-1657 | T13; `TIMED_OUT`, `REVERSING`, `REVERSED`; `68` and `94` from an issuer; late answers          |
-| 31  | Reversal advice and the SAF worker   | 1659-1758 | T13, T18, T21; `saf`, claim and lease, `0420`/`0421`/`0430`, can an `0420` overtake its `0100` |
-| 32  | An acquirer's `0400`                 | 1760-1837 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`              |
-| 33  | Copies of a request                  | 1839-1900 | T14; a copy in flight, a copy after the end, a reused key with other content                   |
-| 34  | Unfinished rows                      | 1902-1954 | T15; crash, failed commit, the sweep and its index                                             |
+| 29  | Issuer simulator and demo            | 1509-1598 | T08, T10; `issuer-sim`, `authorize`, `TestCards.deck`, `compose.yaml`                          |
+| 30  | No usable answer: `68`               | 1600-1658 | T13; `TIMED_OUT`, `REVERSING`, `REVERSED`; `68` and `94` from an issuer; late answers          |
+| 31  | Reversal advice and the SAF worker   | 1660-1760 | T13, T18, T21; `saf`, claim and lease, `0420`/`0421`/`0430`, can an `0420` overtake its `0100` |
+| 32  | An acquirer's `0400`                 | 1762-1846 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`              |
+| 33  | Copies of a request                  | 1848-1910 | T14; a copy in flight, a copy after the end, a reused key with other content                   |
+| 34  | Unfinished rows                      | 1912-1964 | T15; crash, failed commit, the sweep and its index                                             |

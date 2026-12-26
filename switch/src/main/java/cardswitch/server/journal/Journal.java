@@ -624,7 +624,7 @@ public final class Journal {
    * @param event lower-case letters and {@code _}
    * @param detail at most 200 characters, never a card number
    */
-  public void addEvent(long id, String event, String detail) {
+  void addEvent(long id, String event, String detail) {
     try (Connection connection = database.connection();
         PreparedStatement add = connection.prepareStatement(ADD_EVENT)) {
       add.setLong(1, id);

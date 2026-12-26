@@ -41,6 +41,9 @@ Use PowerShell or Claude's Bash tool. `bash` typed into PowerShell starts WSL, w
 - A flaky test is a bug in the test or the code. Find the cause; do not add a retry or a sleep.
 - Assert on what happened (rows, messages, states), never on elapsed time.
 - Chaos and load runs: close IntelliJ, browsers and other containers first (about 2.6 GB RAM is free).
+- Many chaos runs in a row, or with 2 CPUs: run a copy of the compiled classes and their jars with the JUnit launcher, not through
+  Gradle. The working directory needs `../demo/routes.sql`. In a container (`--cpus 2`, `-XX:ActiveProcessorCount=2`) mount the Docker
+  socket and set `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal`.
 - Long output: use the `test-runner` agent. It returns counts and only the failures.
 
 ## Evidence for the gate's `tests` row

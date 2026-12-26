@@ -24,7 +24,8 @@ import java.util.function.Predicate;
  * the unique key of the journal.
  *
  * <p>A key is entered before the first database call of its request and leaves when the work has
- * ended. So a key that is stored but not in here belongs to a row that nobody works on.
+ * ended, or when an {@code 0400} has undone the request. So a stored key that is not in here
+ * belongs to a row that nobody works on, or to one that is no longer {@code FORWARDED}.
  */
 final class RequestsInHand {
 
@@ -112,6 +113,18 @@ final class RequestsInHand {
     }
   }
 
+  /**
+   * An {@code 0400} has undone the request with this key, whoever works on it. Copies that wait
+   * already still get the result of that work. One that comes from now on is a first of its own and
+   * reads the row, so it can't get an approval that was committed before the reversal.
+   *
+   * <p>Only after the commit of the reversal: while the row is {@code FORWARDED}, a request that
+   * finds no entry takes it for left over.
+   */
+  void forget(IdempotencyKey key) {
+    inHand.remove(key);
+  }
+
   int size() {
     return inHand.size();
   }
@@ -169,7 +182,7 @@ final class RequestsInHand {
       try {
         return result.get(copyWait.toNanos(), NANOSECONDS);
       } catch (TimeoutException e) {
-        LOG.log(WARNING, "event=copy_gave_up stan=" + key.stan());
+        LOG.log(WARNING, "event=copy_gave_up acquirer=" + key.acquirerId() + " stan=" + key.stan());
         return Optional.empty();
       } catch (ExecutionException e) {
         throw new IllegalStateException("a result is never completed with an exception", e);

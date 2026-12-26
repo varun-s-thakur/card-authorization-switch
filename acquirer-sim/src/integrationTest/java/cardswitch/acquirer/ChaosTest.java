@@ -164,7 +164,7 @@ class ChaosTest {
               .as("reached an issuer, %s", outcome)
               .isFalse();
         }
-        case REVERSED_AFTER_THE_ANSWER ->
+        case REVERSED_AFTER_THE_ANSWER, REVERSED_WHILE_IT_WAITS ->
             assertThat(outcome.afterReversal())
                 .as("answer after the reversal, %s", outcome)
                 .isPresent()

@@ -169,7 +169,7 @@ final class AuthorizationHandler implements AcquirerHandler.Authorizer {
   private Attempt attempt(long connectionId, IsoMessage request, IdempotencyKey key)
       throws InterruptedException {
     Pan card = request.pan().orElseThrow();
-    Authorization stored = toStore(request, card, key);
+    Authorization stored = toStore(request, key, vault);
     if (!Luhn.isValid(card.digits())) {
       LOG.log(WARNING, MessageChecks.line("invalid_card_number", connectionId, request));
       return refuse(stored, Optional.empty(), ResponseCode.INVALID_CARD_NUMBER);
@@ -366,10 +366,15 @@ final class AuthorizationHandler implements AcquirerHandler.Authorizer {
     return MessageChecks.line(event, connectionId, request) + " id=" + id;
   }
 
-  private Authorization toStore(IsoMessage request, Pan card, IdempotencyKey key) {
+  /**
+   * What the journal keeps of an {@code 0100}. An {@code 0400} has the same fields of it.
+   *
+   * @param key that of the {@code 0100}. The card is bound to it
+   */
+  static Authorization toStore(IsoMessage request, IdempotencyKey key, PanVault vault) {
     return new Authorization(
         key,
-        vault.protect(card, key.panContext()),
+        vault.protect(request.pan().orElseThrow(), key.panContext()),
         value(request, Field.PROCESSING_CODE),
         request.amount().orElseThrow(),
         value(request, Field.CURRENCY),

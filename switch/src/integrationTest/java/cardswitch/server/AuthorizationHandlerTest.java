@@ -156,7 +156,7 @@ class AuthorizationHandlerTest {
     listener =
         AcquirerListener.open(
             SwitchConfig.builder().port(0).drainTimeout(Duration.ofMillis(500)).build(),
-            new AcquirerHandler(CLOCK, handler),
+            new AcquirerHandler(CLOCK, handler, (conn, request, reversal) -> Optional.empty()),
             connectionIds::incrementAndGet,
             socket -> {});
     acquirer = Peer.connect(listener.port());

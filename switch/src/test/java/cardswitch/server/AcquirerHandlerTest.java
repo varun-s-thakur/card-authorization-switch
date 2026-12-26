@@ -13,6 +13,8 @@ import cardswitch.iso.SampleMessages;
 import cardswitch.iso.Wire;
 import cardswitch.iso.card.TestCards;
 import cardswitch.server.MessageHandler.FaultEffect;
+import cardswitch.server.journal.IdempotencyKey;
+import cardswitch.server.journal.Reversal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -39,9 +41,12 @@ class AcquirerHandlerTest {
       Clock.fixed(Instant.parse("2026-12-24T10:00:00Z"), ZoneOffset.UTC);
 
   private final List<Instant> authorized = new ArrayList<>();
+  private final List<Reversal> reversed = new ArrayList<>();
   private final IsoMessage decision =
       MessageChecks.reply(
           SampleMessages.of(Mti.AUTHORIZATION_REQUEST), ResponseCode.INSUFFICIENT_FUNDS);
+  private final IsoMessage takenOver =
+      MessageChecks.reply(SampleMessages.of(Mti.REVERSAL_REQUEST), ResponseCode.APPROVED);
   private final AcquirerHandler handler =
       new AcquirerHandler(
           CLOCK,
@@ -50,6 +55,12 @@ class AcquirerHandlerTest {
             assertThat(request.mti()).isEqualTo(Mti.AUTHORIZATION_REQUEST);
             authorized.add(transmittedAt);
             return Optional.of(decision);
+          },
+          (connection, request, reversal) -> {
+            assertThat(connection).isEqualTo(CONNECTION);
+            assertThat(request.mti()).isEqualTo(Mti.REVERSAL_REQUEST);
+            reversed.add(reversal);
+            return Optional.of(takenOver);
           });
 
   private static SortedMap<Integer, String> sample(Mti mti) {
@@ -173,40 +184,75 @@ class AcquirerHandlerTest {
   }
 
   private void assertRefused(SortedMap<Integer, String> fields, String reason) {
-    try (Logs logs = Logs.of(AcquirerHandler.class)) {
-      MessageHandler.Outcome outcome = handle(Mti.AUTHORIZATION_REQUEST, fields);
+    assertRefused(Mti.AUTHORIZATION_REQUEST, fields, reason);
+  }
 
-      assertAnswer(outcome, Mti.AUTHORIZATION_RESPONSE, ResponseCode.FORMAT_ERROR, FaultEffect.ADD);
+  private void assertRefused(Mti mti, SortedMap<Integer, String> fields, String reason) {
+    try (Logs logs = Logs.of(AcquirerHandler.class)) {
+      MessageHandler.Outcome outcome = handle(mti, fields);
+
+      assertAnswer(
+          outcome, mti.response().orElseThrow(), ResponseCode.FORMAT_ERROR, FaultEffect.ADD);
       assertThat(logs.all())
-          .containsExactly("event=request_refused conn=7 mti=0100 stan=000001 rc=30 " + reason);
+          .containsExactly(
+              "event=request_refused conn=7 mti=" + mti.code() + " stan=000001 rc=30 " + reason);
     }
     assertThat(authorized).isEmpty();
+    assertThat(reversed).isEmpty();
+  }
+
+  /** Field 90 names the 0100 by its own number and time, and fills the acquirer ID with zeros. */
+  @Test
+  void validReversal_isTakenOverLater_withItsKeyAndThatOfTheOriginal() throws Exception {
+    SortedMap<Integer, String> fields = sample(Mti.REVERSAL_REQUEST);
+    fields.put(7, "1224095959");
+    fields.put(11, "000077");
+
+    MessageHandler.Outcome outcome = handle(Mti.REVERSAL_REQUEST, fields);
+
+    assertThat(reversed).as("stored on the reader thread").isEmpty();
+    assertThat(outcome.effect()).isEqualTo(FaultEffect.RESET);
+    assertThat(((MessageHandler.Outcome.Later) outcome).work().run()).contains(takenOver);
+    assertThat(reversed)
+        .containsExactly(
+            new Reversal(
+                new IdempotencyKey("123456", "000077", Instant.parse("2026-12-24T09:59:59Z")),
+                new IdempotencyKey("123456", "000001", Instant.parse("2026-12-23T09:38:17Z"))));
   }
 
   @Test
-  void validReversal_isAnsweredIssuerUnavailable() {
-    Mti response = Mti.REVERSAL_RESPONSE;
-    try (Logs logs = Logs.of(AcquirerHandler.class)) {
-      MessageHandler.Outcome outcome = handle(SampleMessages.of(Mti.REVERSAL_REQUEST));
+  void reversalWhoseField7FitsNoYear_isAFormatError() {
+    SortedMap<Integer, String> fields = sample(Mti.REVERSAL_REQUEST);
+    fields.put(7, "0229093817");
 
-      assertAnswer(outcome, response, ResponseCode.ISSUER_UNAVAILABLE, FaultEffect.RESET);
-      assertThat(answer(outcome).fields())
-          .containsExactlyInAnyOrderElementsOf(union(response.echoedFields(), Field.RESPONSE_CODE))
-          .doesNotContain(Field.PAN, Field.AUTHORIZATION_CODE);
-      IsoMessage sent = SampleMessages.of(Mti.REVERSAL_REQUEST);
-      for (Field field : response.echoedFields()) {
-        assertThat(answer(outcome).get(field)).isEqualTo(sent.get(field));
-      }
-      assertThat(logs.all())
-          .containsExactly("event=reversal_not_forwarded conn=7 mti=0400 stan=000001");
-    }
+    assertRefused(Mti.REVERSAL_REQUEST, fields, "reason=no_year_for_field_7");
   }
 
-  private static List<Field> union(Iterable<Field> fields, Field extra) {
-    List<Field> all = new ArrayList<>();
-    fields.forEach(all::add);
-    all.add(extra);
-    return all;
+  @Test
+  void reversalWhoseField90FitsNoYear_isAFormatError() {
+    SortedMap<Integer, String> fields = sample(Mti.REVERSAL_REQUEST);
+    fields.put(90, "0100" + "000001" + "0229093817" + "00000123456" + "0".repeat(11));
+
+    assertRefused(Mti.REVERSAL_REQUEST, fields, "reason=no_year_for_field_90");
+  }
+
+  @Test
+  void reversalOfAnotherAcquirersRequest_isAFormatError() {
+    SortedMap<Integer, String> fields = sample(Mti.REVERSAL_REQUEST);
+    fields.put(90, "0100" + "000001" + "1223093817" + "00000123457" + "0".repeat(11));
+
+    assertRefused(Mti.REVERSAL_REQUEST, fields, "reason=other_acquirer_in_field_90");
+  }
+
+  @ParameterizedTest
+  @CsvSource({"37, 12", "42, 12", "42, 15"})
+  void reversalThatRepeatsItsCardNumberInAFreeField_isAFormatError(int field, int length) {
+    SortedMap<Integer, String> fields = sample(Mti.REVERSAL_REQUEST);
+    String card = TestCards.generate("999999", length, new SplittableRandom(CARD_SEED)).digits();
+    fields.put(2, card);
+    fields.put(field, " ".repeat(field == 42 ? 15 - length : 0) + card);
+
+    assertRefused(Mti.REVERSAL_REQUEST, fields, "reason=card_number_in_field");
   }
 
   @Test
@@ -315,7 +361,9 @@ class AcquirerHandlerTest {
     Logs logs = Logs.of(AcquirerHandler.class);
     try (logs) {
       handle(SampleMessages.of(Mti.NETWORK_REQUEST));
-      handle(SampleMessages.of(Mti.REVERSAL_REQUEST));
+      SortedMap<Integer, String> notItsOwn = sample(Mti.REVERSAL_REQUEST);
+      notItsOwn.put(32, "654321");
+      handle(Mti.REVERSAL_REQUEST, notItsOwn);
       handle(SampleMessages.of(Mti.REVERSAL_ADVICE));
       SortedMap<Integer, String> shortened = sample(Mti.AUTHORIZATION_REQUEST);
       shortened.remove(32);

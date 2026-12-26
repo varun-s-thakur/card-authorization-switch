@@ -10,6 +10,8 @@ public enum ReversalReason {
   LINK_LOST,
   /** The issuer answered, but its code does not say what became of the request. */
   UNUSABLE_ANSWER,
+  /** The acquirer sent an {@code 0400}. */
+  ACQUIRER_REVERSAL,
   /** The row was left over: nobody worked on it any more. */
   RECOVERED;
 

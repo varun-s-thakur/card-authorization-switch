@@ -8,8 +8,9 @@ reversals, duplicates, issuer outages and load. Built from the public ISO 8583 s
 the issuer and passes the answer on. Without a usable answer it says `68` and queues a reversal advice in `saf`, which one
 worker for each issuer sends as `0420` and then `0421` until the issuer confirms it (T13). A copy of a request gets the
 answer of the first, and a used key with other content gets `94` (T14). An acquirer's `0400` undoes its `0100` in any state,
-also if it comes first, and gets `00` once that is stored; a sweep finishes rows left `FORWARDED` (T15). Milestones 1 and 2 are
-done and reviewed. Milestone 3 is built (design sections 30 to 34); next is T16, the chaos test. Current task: `.claude/plans/current-task.json`.
+also if it comes first, and gets `00` once that is stored; a sweep finishes rows left `FORWARDED` (T15). `ChaosTest` mixes
+all of this at random and compares the balances (T16). Milestones 1 and 2 are done and reviewed. Milestone 3 is built (design
+sections 30 to 34); next is its review, T17. Current task: `.claude/plans/current-task.json`.
 
 ## Stack and modules
 

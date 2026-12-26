@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The switch with a database set up by the script of the demo, and the two issuer simulators it
@@ -39,6 +40,25 @@ final class Network implements AutoCloseable {
   static final long BALANCE = 1_000;
 
   static final long LIMIT = 1_000;
+
+  /** Few, so that purchases with the same card meet. */
+  static final int CHAOS_CARDS = 10;
+
+  /** More than a whole run can take, so that no {@code 51} depends on the order of arrival. */
+  static final long CHAOS_BALANCE = 10_000_000;
+
+  /**
+   * An answer has 2 s: with 1 s, an advice could be due at once, as field 7 has whole seconds, and
+   * overtake its request (docs/design.md section 31). The sweep takes nothing that a handler still
+   * works on.
+   */
+  private static final SwitchUnderTest.Limits CHAOS_LIMITS =
+      new SwitchUnderTest.Limits(
+          /* answerTimeout= */ Duration.ofSeconds(2),
+          /* adviceLease= */ Duration.ofSeconds(6),
+          /* adviceIdlePause= */ Duration.ofMillis(100),
+          /* sweepPause= */ Duration.ofMillis(500),
+          /* sweepAge= */ Duration.ofSeconds(10));
 
   final TestDatabase database;
   final Map<String, String> keys;
@@ -70,6 +90,24 @@ final class Network implements AutoCloseable {
    * @param declinePercent how many of 100 otherwise good requests issuer A declines with {@code 05}
    */
   static Network start(int declinePercent) throws Exception {
+    return start(
+        issuer(BIN_A).declinePercent(declinePercent).build(),
+        issuer(BIN_B).build(),
+        Optional.empty());
+  }
+
+  /**
+   * Two issuers that answer late at times, and a switch that gives up early.
+   *
+   * @param seed decides the cards and which requests are declined or answered late
+   */
+  static Network startChaos(long seed) throws Exception {
+    return start(chaotic(BIN_A, seed), chaotic(BIN_B, seed), Optional.of(CHAOS_LIMITS));
+  }
+
+  private static Network start(
+      IssuerSimConfig configA, IssuerSimConfig configB, Optional<SwitchUnderTest.Limits> limits)
+      throws Exception {
     TestDatabase database = TestDatabase.create();
     Map<String, String> keys = TestKeys.environment(1);
     // More than the default wait: a slow machine must not turn a queue into a failed request.
@@ -79,9 +117,9 @@ final class Network implements AutoCloseable {
     Deque<AutoCloseable> opened = new ArrayDeque<>();
     boolean complete = false;
     try {
-      IssuerSim issuerA = IssuerSim.open(issuer(BIN_A).declinePercent(declinePercent).build());
+      IssuerSim issuerA = IssuerSim.open(configA);
       opened.push(issuerA);
-      IssuerSim issuerB = IssuerSim.open(issuer(BIN_B).build());
+      IssuerSim issuerB = IssuerSim.open(configB);
       opened.push(issuerB);
       IssuerSim issuerSilent =
           IssuerSim.open(
@@ -103,7 +141,9 @@ final class Network implements AutoCloseable {
               issuerA,
               issuerB,
               issuerSilent,
-              SwitchUnderTest.start(config, keys, 3));
+              limits.isPresent()
+                  ? SwitchUnderTest.start(config, keys, 3, limits.get())
+                  : SwitchUnderTest.start(config, keys, 3));
       complete = true;
       return network;
     } finally {
@@ -122,6 +162,18 @@ final class Network implements AutoCloseable {
         .balance(BALANCE)
         .limit(LIMIT)
         .latency(Duration.ZERO);
+  }
+
+  private static IssuerSimConfig chaotic(String bin, long seed) {
+    return IssuerSimConfig.builder(bin)
+        .cards(CHAOS_CARDS)
+        .seed(seed)
+        .balance(CHAOS_BALANCE)
+        .declinePercent(5)
+        .latency(Duration.ofMillis(50))
+        .slowPercent(10)
+        .slowDelay(CHAOS_LIMITS.answerTimeout().multipliedBy(2))
+        .build();
   }
 
   @Override

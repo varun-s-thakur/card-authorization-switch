@@ -13,9 +13,9 @@ import java.util.logging.Logger;
 import java.util.logging.SimpleFormatter;
 
 /**
- * Every line that anything in this JVM logs, at the finest level: the switch, the issuer simulators
- * and the libraries, the database driver among them. {@code System.Logger} writes to
- * java.util.logging.
+ * Every line that anything in this JVM logs, at the finest level unless a test asks for less: the
+ * switch, the issuer simulators and the libraries, the database driver among them. {@code
+ * System.Logger} writes to java.util.logging.
  */
 final class LogCapture extends Handler implements AutoCloseable {
 
@@ -30,9 +30,14 @@ final class LogCapture extends Handler implements AutoCloseable {
   }
 
   static LogCapture start() {
+    return start(Level.ALL);
+  }
+
+  /** Without the lines below a level, for a long run that would otherwise keep too many. */
+  static LogCapture start(Level lowest) {
     LogCapture capture = new LogCapture();
     capture.root.addHandler(capture);
-    capture.root.setLevel(Level.ALL);
+    capture.root.setLevel(lowest);
     return capture;
   }
 

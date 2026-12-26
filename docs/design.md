@@ -1586,7 +1586,8 @@ at that level, so a card number passed to a query shows up in the log even if no
 
 `ChaosTest` plays 400 transactions over 16 pairs of connections, with 5% declines and 10% slow answers (4 s, for an answer
 timeout of 2 s). One seed draws the kind of each: sent once; sent again on the same or on another connection; connection
-closed before the answer is read, then a copy or an `0400`; an `0400` after the answer, before the `0100`, or while that waits.
+closed before the answer is read, then a copy or an `0400`; an `0400` after the answer, before the `0100`, or while that waits,
+and then the `0100` once more.
 `ChaosAcquirer` keeps to the protocol and to the rule of section 32: a purchase stands only if it got `00` and was never
 reversed. When every row and advice has its end, the test checks that no RRN was decided twice, that every request and copy got its
 answer, that each approval which does not stand is `REVERSED` with one advice `DONE`, that nothing sent after its `0410` got `00`,
@@ -1728,15 +1729,15 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
   `0420` never gets a second.
 - **What is left is up to the issuer.** It can still read the two in the wrong order, or the switch can stall
   between its commit and the send. How long is safe depends on who ends the row. An acquirer's `0400` can do it as soon as the row
-  is there, while the handler still waits for the reply to its insert. That can take 5 s of the 10 s, and field 7 up to
-  1 s, so 4 s are left in the worst case. So an issuer has to confirm an advice for a request it does not know with `00`,
+  is there, while the handler still waits for the reply to its insert. That can take 5 s of the 10 s, the wait for a
+  database connection before it 1 s, and field 7 up to 1 s, so 3 s are left in the worst case. So an issuer has to confirm an advice for a request it does not know with `00`,
   **remember it, and decline that request if it comes later**. `issuer-sim` does (section 29).
 - **Shutdown.** The workers are interrupted before the links close. An advice in hand stays `PENDING`.
 - **A lost race** at the end (the authorization changed after the claim) changes neither row and adds a `lost_race`
   event. The advice stays `PENDING` and is claimed again with the new state.
 - **A fault in the worker** ends the attempt and not the thread: `event=bug`, a pause, and on to the next advice.
-- **Log.** A confirmed advice is one `INFO` line, `event=advice_confirmed`. Each line names the `saf` row, the journal row, the
-  trace number of the advice and the attempt.
+- **Log.** A confirmed advice is one `INFO` line, `event=advice_confirmed`. Each line about one advice names the `saf` row,
+  the journal row, the trace number of the advice and the attempt; those of the worker name the issuer too.
 
 **Failure modes.**
 
@@ -1746,6 +1747,7 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
 - **The queue has no cap,** on purpose: an advice that is turned away is money held for good. In an outage it
   grows only by what acquirers reverse, at most once for each purchase that was approved before: a request that finds the
   link down gets `91` and needs no advice. An issuer that is up but silent adds at most 256 in 10 s.
+- **The clock jumps ahead and back.** An advice that was claimed in between is due again later by as much.
 - **One at a time is slow** for a silent issuer: 10 s for each advice. T18 decides about more workers.
 
 **Tests.** `SafStoreTest` (T13): two claims at once get different rows; not due, other issuer and `DONE` are not claimed;
@@ -1813,6 +1815,12 @@ An `0400` is worked on like an `0100`: checks on the reader thread, then a permi
   connection has sent the `0110`, and even then the two can cross in the network. So the rule is the acquirer's: **once it has sent
   an `0400`, the purchase is off, whatever it reads later.** It sends one only when it has given up on the answer or no longer
   wants the purchase.
+- **An `0100` that is sent after the `0410` never gets `00` itself.** The first request can still be in hand then, with an approval
+  that was committed before the reversal, and a copy would join it (section 33). So the handler of the `0400` takes the key of the
+  original out of `RequestsInHand`, **after its commit and before the `0410`**. The copy then finds no entry and reads the row. Before
+  the commit it would be wrong: the row could still be `FORWARDED`, and the copy would take it for left over and reverse a
+  live purchase. For the same reason `12` and `94` take nothing out. Rejected: a second look at the row by each copy that has
+  waited, which adds up to 6 s to its 25 s and so passes the 30 s of a connection without a free permit.
 - **Events**, all `WARNING` but the last: `duplicate_request` (the key is known) and `key_reused` after it for another original,
   `reversal_mismatch`, `reversed_before_request`, `reversal_given_up` (with the rounds), `card_key_changed` (the row was made with
   other card keys, so nobody can compare: nothing is sent), `lost_race`, and `journal_failed`, an `ERROR`.
@@ -1830,7 +1838,8 @@ An `0400` is worked on like an `0100`: checks on the reader thread, then a permi
 **Tests.** `ReversalHandlerTest` (T15): each row of the table, with journal, `saf`, `reversal` and history; `12`, `30` and
 `94`; a refused row with an issuer STAN queues nothing; the `0400` before the `0100`, one after the other and at the same
 time in both orders; the `0400` against an answer that arrives, forced in both orders; a copy of the `0400` after and
-during the first; one key for two originals at once undoes only the first; nothing is sent and nothing is left if the last part of
+during the first; a copy of the `0100` after the `0410`, while the approval is still in hand and while the first still waits; a
+refused or uncommitted `0400` leaves the first in hand; one key for two originals at once undoes only the first; nothing is sent and nothing is left if the last part of
 a statement fails. `AcquirerHandlerTest`: the checks of step 1. `JournalTest`: a reversal for a row that has moved on stores
 nothing, in every state. `RecoveryTest`: an approval, its `0400` and the `0420` with the authorization code.
 
@@ -1853,7 +1862,8 @@ code and what identifies its content), or none.
 2. **A copy in flight** waits for the future, 25 s at most, and gets the same code. No result, because a commit failed or a
    race was lost, means that the copy gets nothing either. It holds its connection's permit meanwhile, but no place
    in flight and no database connection.
-3. The first completes the future **after** its commit and removes the entry in a `finally`.
+3. The first completes the future **after** its commit and removes the entry in a `finally`. An `0400` removes it earlier, once it
+   has undone the request (section 32). The copies that wait by then still get the result of the first.
 4. **A copy after that** finds no entry, becomes the first itself, and its insert reports a duplicate. It then reads the
    row and answers by its state:
 

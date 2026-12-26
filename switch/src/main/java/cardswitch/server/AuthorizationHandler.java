@@ -293,7 +293,8 @@ final class AuthorizationHandler implements AcquirerHandler.Authorizer {
 
   /**
    * What the row says that has had this key for longer. If the row is still {@code FORWARDED}, it
-   * was left over, because its handler would have an entry in {@link RequestsInHand}. It is then
+   * was left over, because its handler would have an entry in {@link RequestsInHand}: only an
+   * {@code 0400} takes that out early, after which the row is not {@code FORWARDED}. It is then
    * timed out here, whatever the content of this request: the row needs its reversal either way,
    * and copies of either content may be waiting for this result.
    */

@@ -368,13 +368,9 @@ class SafWorkerTest {
   void refusedAdvice_staysInTheQueue_andIsRepeated(String code) throws Exception {
     long id = timedOut("BANK_A");
     open(LONG);
-    try (Logs store = Logs.of(SafStore.class)) {
-      atA.send(refusal(answerTo(atA.receive().orElseThrow()), code));
-      Await.until("the refusal", () -> !store.all().isEmpty());
-      assertThat(store.all())
-          .containsExactly(
-              "event=advice_refused saf=" + advice(id).get("id") + " id=" + id + " rc=" + code);
-    }
+    atA.send(refusal(answerTo(atA.receive().orElseThrow()), code));
+    awaitLine("advice_refused");
+    assertThat(logs.all()).containsExactly(line("advice_refused", id, 1) + " rc=" + code);
     atA.assertNothingArrivesFor(QUIET);
     assertThat(advice(id)).containsEntry("state", "PENDING");
     assertThat(row(id)).containsEntry("state", "TIMED_OUT");

@@ -168,6 +168,23 @@ class RequestsInHandTest {
     assertThat(awaitNow(copy)).isEmpty();
   }
 
+  /** After an 0400: the next one has to read the row. The one before it changes nothing for it. */
+  @Test
+  void forgottenKey_isFree_andTheCopiesThatWaitStillGetTheResult() {
+    Work undone = first();
+    Waiting before = copy();
+
+    inHand.forget(KEY);
+
+    try (Work _ = first()) {
+      undone.settle(APPROVED);
+      undone.close();
+      assertThat(awaitNow(before)).isEqualTo(APPROVED);
+      assertThat(inHand.enter(KEY)).as("the next one is still in").isInstanceOf(Entered.Copy.class);
+    }
+    assertThat(inHand.size()).isZero();
+  }
+
   /** Closing late must not take out the entry of whoever came next. */
   @Test
   void closingTwice_leavesTheNextOneIn() {
@@ -189,7 +206,7 @@ class RequestsInHandTest {
 
       assertThat(copy.await()).isEmpty();
 
-      assertThat(logs.all()).containsExactly("event=copy_gave_up stan=000001");
+      assertThat(logs.all()).containsExactly("event=copy_gave_up acquirer=00000123456 stan=000001");
       assertThat(impatient.size()).isEqualTo(1);
       work.settle(APPROVED);
       assertThat(copy.await()).isEqualTo(APPROVED);

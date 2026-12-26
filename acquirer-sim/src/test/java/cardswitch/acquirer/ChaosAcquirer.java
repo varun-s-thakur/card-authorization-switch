@@ -228,9 +228,10 @@ final class ChaosAcquirer {
         case REVERSED_WHILE_IT_WAITS -> {
           send(ONE);
           pause();
-          // An answer that still comes on the other connection is passed over by its next wait. No
-          // copy here: it would wait for the first, which may get nothing (section 33).
+          // An answer that still comes on the other connection is passed over by its next wait.
           reverse(TWO);
+          // The first may still be in hand, with an approval that has just been reversed.
+          sendAfterReversal(TWO);
         }
       }
       if (answers.isEmpty() && !reversed) {

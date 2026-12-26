@@ -50,7 +50,7 @@ final class Network implements AutoCloseable {
   /**
    * An answer has 2 s: with 1 s, an advice could be due at once, as field 7 has whole seconds, and
    * overtake its request (docs/design.md section 31). The sweep takes nothing that a handler still
-   * works on.
+   * works on, also if that waits 20 s for a database connection before and after the issuer.
    */
   private static final SwitchUnderTest.Limits CHAOS_LIMITS =
       new SwitchUnderTest.Limits(
@@ -58,7 +58,7 @@ final class Network implements AutoCloseable {
           /* adviceLease= */ Duration.ofSeconds(6),
           /* adviceIdlePause= */ Duration.ofMillis(100),
           /* sweepPause= */ Duration.ofMillis(500),
-          /* sweepAge= */ Duration.ofSeconds(10));
+          /* sweepAge= */ Duration.ofSeconds(45));
 
   final TestDatabase database;
   final Map<String, String> keys;

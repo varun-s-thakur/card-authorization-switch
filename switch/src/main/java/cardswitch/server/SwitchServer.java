@@ -115,13 +115,14 @@ final class SwitchServer implements AutoCloseable {
       started.push(safWorkers::close);
       JournalSweep sweep = JournalSweep.start(journal, config.sweepLimits());
       started.push(sweep::close);
+      RequestsInHand inHand = new RequestsInHand(RequestsInHand.COPY_WAIT);
       AuthorizationHandler authorizations =
           new AuthorizationHandler(
               routes::issuerFor,
               issuer -> links.get(issuer).flatMap(IssuerLink::tryAcquire),
               journal,
               vault,
-              new RequestsInHand(RequestsInHand.COPY_WAIT),
+              inHand,
               clock,
               linkConfig.answerTimeout());
       AcquirerListener listener =
@@ -130,7 +131,7 @@ final class SwitchServer implements AutoCloseable {
               new AcquirerHandler(
                   clock,
                   authorizations,
-                  new ReversalHandler(journal, vault, ReversalHandler.TIME_FOR_ROUNDS)),
+                  new ReversalHandler(journal, vault, inHand, ReversalHandler.TIME_FOR_ROUNDS)),
               connectionIds::incrementAndGet,
               socket -> {});
       complete = true;

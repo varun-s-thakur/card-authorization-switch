@@ -32,7 +32,7 @@ record ChaosPlan(int number, Kind kind, Pan card, long amount, Duration pause) {
     REVERSED_AFTER_THE_ANSWER,
     /** Reversed before it is sent. */
     REVERSED_BEFORE_IT_IS_SENT,
-    /** Reversed on another connection while it waits for its answer. */
+    /** Reversed on another connection while it waits for its answer, then sent again there. */
     REVERSED_WHILE_IT_WAITS
   }
 

@@ -147,6 +147,7 @@ final class SafWorker implements Runnable {
   /** A {@code 94} says that the issuer has the advice already, which is all that is wanted. */
   private void answered(Advice advice, ResponseCode code) {
     if (code != ResponseCode.APPROVED && code != ResponseCode.DUPLICATE) {
+      LOG.log(WARNING, line("advice_refused", advice) + " rc=" + code.code());
       saf.noteRefusal(advice, code);
       return;
     }

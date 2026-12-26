@@ -11,12 +11,15 @@ import cardswitch.iso.Mti;
 import cardswitch.iso.Wire;
 import cardswitch.iso.card.TestCards;
 import cardswitch.server.InFlight.Place;
+import cardswitch.server.RequestsInHand.Settled;
 import cardswitch.server.card.PanVault;
 import cardswitch.server.card.ProtectedPan;
 import cardswitch.server.card.TestKeys;
 import cardswitch.server.journal.Database;
 import cardswitch.server.journal.IdempotencyKey;
 import cardswitch.server.journal.Journal;
+import cardswitch.server.journal.Reversal;
+import cardswitch.server.journal.ReversalResult;
 import cardswitch.server.journal.TestDatabase;
 import java.io.IOException;
 import java.sql.Connection;
@@ -31,8 +34,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.SortedMap;
 import java.util.SplittableRandom;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -41,6 +49,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Section 32 of docs/design.md, with a real acquirer connection, a real database and an issuer that
@@ -73,6 +82,7 @@ class ReversalHandlerTest {
   private final AtomicLong linkIds = new AtomicLong(100);
   private final AtomicLong connectionIds = new AtomicLong(1);
   private final Logs logs = Logs.of(ReversalHandler.class);
+  private final HeldMap handlers = new HeldMap();
   private Duration timeForRounds = LONG;
   private ScriptedIssuer issuer;
   private IssuerLinks links;
@@ -141,21 +151,22 @@ class ReversalHandlerTest {
     links =
         IssuerLinks.open(
             List.of(issuer.address("BANK_A")), config, CLOCK, linkIds::incrementAndGet);
-    Journal journal = new Journal(database, CLOCK, Duration.ofSeconds(10));
+    Journal journal = journal();
+    RequestsInHand inHand = new RequestsInHand(LONG, handlers);
     AuthorizationHandler authorizations =
         new AuthorizationHandler(
             card -> Optional.of("BANK_A"),
             id -> links.get(id).flatMap(IssuerLink::tryAcquire),
             journal,
             VAULT,
-            new RequestsInHand(LONG),
+            inHand,
             CLOCK,
             LONG);
     listener =
         AcquirerListener.open(
             SwitchConfig.builder().port(0).drainTimeout(Duration.ofMillis(500)).build(),
             new AcquirerHandler(
-                CLOCK, authorizations, new ReversalHandler(journal, VAULT, timeForRounds)),
+                CLOCK, authorizations, new ReversalHandler(journal, VAULT, inHand, timeForRounds)),
             connectionIds::incrementAndGet,
             socket -> {});
     acquirer = Peer.connect(listener.port());
@@ -167,6 +178,46 @@ class ReversalHandlerTest {
           place.ifPresent(Place::close);
           return place.isPresent();
         });
+  }
+
+  private static Journal journal() {
+    return new Journal(database, CLOCK, Duration.ofSeconds(10));
+  }
+
+  /** The requests in hand. A test can hold up the next handler that takes its own key out. */
+  @SuppressWarnings("serial") // Never serialized.
+  private static final class HeldMap
+      extends ConcurrentHashMap<IdempotencyKey, CompletableFuture<Optional<Settled>>> {
+
+    private final AtomicReference<Hold> next = new AtomicReference<>();
+
+    /** The next handler waits at its end until it is let go; those after it don't. */
+    Hold holdNext() {
+      Hold hold = new Hold(new CountDownLatch(1), new CountDownLatch(1));
+      next.set(hold);
+      return hold;
+    }
+
+    @Override
+    public boolean remove(Object key, Object value) {
+      Hold hold = next.getAndSet(null);
+      if (hold != null) {
+        hold.arrived().countDown();
+        await(hold.letGo());
+      }
+      return super.remove(key, value);
+    }
+  }
+
+  private record Hold(CountDownLatch arrived, CountDownLatch letGo) {}
+
+  private static void await(CountDownLatch latch) {
+    try {
+      assertThat(latch.await(50, TimeUnit.SECONDS)).as("opened in time").isTrue();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError("interrupted", e);
+    }
   }
 
   /** The sample 0100 with a trace number of its own. */
@@ -622,6 +673,113 @@ class ReversalHandlerTest {
     assertAcquirerGetsNothing();
     assertThat(row(request)).containsEntry("state", "TIMED_OUT");
     assertThat(advices(request)).hasSize(1);
+  }
+
+  /**
+   * The approval is committed, but its handler has not ended yet. The copy is sent when the
+   * acquirer has its 0410, so it must not join that handler and get the 00.
+   *
+   * @param storedBefore the 0400 is stored by an earlier try that got no answer
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void copySentAfterTheReversal_gets68_alsoWhileTheApprovalIsStillInHand(boolean storedBefore)
+      throws Exception {
+    open();
+    IsoMessage request = newRequest();
+    IsoMessage reversal = reversalOf(request);
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    Hold first = handlers.holdNext();
+    try {
+      atIssuer.send(answerTo(sent));
+      await(first.arrived());
+      assertThat(row(request)).as("premise").containsEntry("state", "APPROVED");
+      if (storedBefore) {
+        assertThat(
+                journal()
+                    .reverseApproved(
+                        Long.parseLong(row(request).get("id")),
+                        new Reversal(
+                            new IdempotencyKey(
+                                "123456", stanIn(reversal), Instant.parse("2026-12-24T09:59:59Z")),
+                            handlers.keySet().iterator().next())))
+            .as("premise")
+            .isEqualTo(new ReversalResult.Stored());
+      }
+      acquirer.send(reversal);
+      assertCode(acquirer.receive().orElseThrow(), reversal, "00");
+
+      acquirer.send(request);
+
+      assertCode(acquirer.receive().orElseThrow(), request, "68");
+    } finally {
+      first.letGo().countDown();
+    }
+    // Its own answer, late. The acquirer knows by now that the purchase is off (section 32).
+    assertCode(acquirer.receive().orElseThrow(), request, "00");
+    awaitWorkDone();
+    assertThat(handlers).as("requests in hand").isEmpty();
+    assertIssuerGotNothing();
+    assertThat(advices(request)).hasSize(1);
+  }
+
+  /** It need not wait for the issuer, whose answer nobody will hear of. */
+  @Test
+  void copySentAfterTheReversalOfAWaitingRequest_gets68AtOnce() throws Exception {
+    open();
+    IsoMessage request = original(Original.FORWARDED);
+    IsoMessage reversal = reversalOf(request);
+    acquirer.send(reversal);
+    assertCode(acquirer.receive().orElseThrow(), reversal, "00");
+
+    acquirer.send(request);
+
+    assertCode(acquirer.receive().orElseThrow(), request, "68");
+    assertIssuerGotNothing();
+    assertThat(advices(request)).hasSize(1);
+  }
+
+  /** Without its entry the waiting request would look left over, and the copy would reverse it. */
+  @Test
+  void refusedReversal_leavesTheWaitingRequestInHand_andACopyGetsItsApproval() throws Exception {
+    open();
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    IsoMessage sent = atIssuer.receive().orElseThrow();
+    IsoMessage wrong = with(reversalOf(request), Field.AMOUNT, "000000000777");
+    acquirer.send(wrong);
+    assertCode(acquirer.receive().orElseThrow(), wrong, "12");
+    assertThat(handlers).as("requests in hand").hasSize(1);
+
+    acquirer.send(request);
+    assertAcquirerGetsNothing();
+    atIssuer.send(answerTo(sent));
+
+    assertCode(acquirer.receive().orElseThrow(), request, "00");
+    assertCode(acquirer.receive().orElseThrow(), request, "00");
+    assertThat(row(request)).containsEntry("state", "APPROVED");
+    assertThat(advices(request)).isEmpty();
+  }
+
+  /** The same, for a reversal that may still fail. */
+  @Test
+  void reversalThatIsNotCommittedYet_leavesTheWaitingRequestInHand() throws Exception {
+    open();
+    IsoMessage request = original(Original.FORWARDED);
+    IsoMessage reversal = reversalOf(request);
+    pauseAfter("INSERT", "reversal", "true");
+    try (Connection holder = server.connect()) {
+      hold(holder);
+      acquirer.send(reversal);
+      awaitWaiting(1);
+
+      assertThat(handlers).as("in hand before the commit").hasSize(1);
+      holder.rollback();
+    }
+
+    assertCode(acquirer.receive().orElseThrow(), reversal, "00");
+    assertThat(handlers).as("in hand after the 0410").isEmpty();
   }
 
   @ParameterizedTest

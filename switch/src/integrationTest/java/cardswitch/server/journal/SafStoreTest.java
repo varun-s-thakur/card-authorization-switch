@@ -339,7 +339,9 @@ class SafStoreTest {
                   + advice.id()
                   + " id="
                   + id
-                  + " sqlstate=P0001 error=PSQLException");
+                  + " stan="
+                  + advice.stan()
+                  + " attempt=1 sqlstate=P0001 error=PSQLException");
     }
 
     assertThat(advice(id)).containsEntry("state", "PENDING").containsEntry("response_code", null);

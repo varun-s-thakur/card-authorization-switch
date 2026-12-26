@@ -4,6 +4,7 @@ import static java.lang.System.Logger.Level.ERROR;
 import static java.lang.System.Logger.Level.WARNING;
 
 import cardswitch.iso.ResponseCode;
+import cardswitch.server.card.PanHash;
 import cardswitch.server.card.ProtectedPan;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -20,9 +21,10 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * The stored authorizations. Each step is one statement that commits by itself and writes its
- * history row too (docs/design.md section 21). A result other than {@link InsertResult.Inserted} or
- * {@link ChangeResult.Changed} means: send nothing.
+ * The stored authorizations. Each change is one statement that commits by itself and writes its
+ * history row too (docs/design.md section 21). Only {@link InsertResult.Inserted} and {@link
+ * ChangeResult.Changed} allow the message that reflects the change to go out. After any other
+ * result only what {@link #find} then reads may be sent.
  *
  * <p>Every method blocks, for as long as the limits of {@link DatabaseConfig} allow. Safe for use
  * by many threads.
@@ -83,6 +85,14 @@ public final class Journal {
                greatest(?, issuer_transmitted_at + make_interval(secs => ?)), ?, ? FROM changed)
       INSERT INTO journal_event (journal_id, at, event, from_state, to_state, detail)
       SELECT id, ?, 'state_changed', from_state, to_state, ? FROM changed
+      """;
+
+  /** Served by the unique key of the table. */
+  private static final String FIND =
+      """
+      SELECT id, state, response_code, auth_code, pan_hash, pan_key_version,
+             amount, currency, processing_code
+      FROM journal WHERE acquirer_id = ? AND stan = ? AND transmitted_at = ?
       """;
 
   private static final String ADD_EVENT =
@@ -182,6 +192,35 @@ public final class Journal {
       logFailure(LOG, "insert", "stan=" + key.stan(), e);
       return new InsertResult.Failed();
     }
+  }
+
+  /** The stored request with this key, as it is committed now. */
+  public FindResult find(IdempotencyKey key) {
+    try (Connection connection = database.connection();
+        PreparedStatement find = connection.prepareStatement(FIND)) {
+      find.setString(1, key.acquirerId());
+      find.setString(2, key.stan());
+      find.setObject(3, utc(key.transmittedAt()));
+      try (ResultSet row = find.executeQuery()) {
+        return row.next() ? new FindResult.Found(stored(row)) : new FindResult.NotFound();
+      }
+    } catch (SQLException e) {
+      logFailure(LOG, "find", "stan=" + key.stan(), e);
+      return new FindResult.Failed();
+    }
+  }
+
+  private static StoredAuthorization stored(ResultSet row) throws SQLException {
+    return new StoredAuthorization(
+        row.getLong("id"),
+        JournalState.valueOf(row.getString("state")),
+        Optional.ofNullable(row.getString("response_code"))
+            .map(code -> ResponseCode.fromCode(code).orElseThrow()),
+        Optional.ofNullable(row.getString("auth_code")),
+        new PanHash(row.getBytes("pan_hash"), row.getInt("pan_key_version")),
+        row.getLong("amount"),
+        row.getString("currency"),
+        row.getString("processing_code"));
   }
 
   /**

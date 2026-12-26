@@ -9,7 +9,9 @@ public enum ReversalReason {
   /** The link ended while the request waited. */
   LINK_LOST,
   /** The issuer answered, but its code does not say what became of the request. */
-  UNUSABLE_ANSWER;
+  UNUSABLE_ANSWER,
+  /** The row was left over: nobody worked on it any more. */
+  RECOVERED;
 
   /** As in the {@code saf} table and in the history. */
   String stored() {

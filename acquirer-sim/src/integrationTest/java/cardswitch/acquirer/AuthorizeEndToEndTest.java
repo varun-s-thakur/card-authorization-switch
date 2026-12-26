@@ -7,6 +7,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import cardswitch.acquirer.Purchase.Sent;
 import cardswitch.iso.Field;
+import cardswitch.iso.IsoCodec;
+import cardswitch.iso.IsoMessage;
 import cardswitch.iso.Pan;
 import cardswitch.iso.ResponseCode;
 import cardswitch.iso.card.TestCards;
@@ -21,6 +23,8 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -51,6 +55,8 @@ class AuthorizeEndToEndTest {
           "terminal_id", Field.TERMINAL_ID,
           "merchant_id", Field.MERCHANT_ID);
 
+  private static final Duration ANSWER_WAIT = Duration.ofSeconds(20);
+
   /** The lines of the client, which these tests don't look at. */
   private static final PrintStream OUT = new PrintStream(OutputStream.nullOutputStream());
 
@@ -77,6 +83,52 @@ class AuthorizeEndToEndTest {
       assertThat(network.database.rows("SELECT id FROM journal")).as("all rows").hasSize(100);
       checkIssuer(network.issuerA, Network.BIN_A, Purchase.ISSUER_A, sent, 45);
       checkIssuer(network.issuerB, Network.BIN_B, Purchase.ISSUER_B, sent, 45);
+    }
+  }
+
+  /** Two connections of one acquirer: the second repeats what the first sends. */
+  @Test
+  void requestsSentTwice_areAnsweredAlike_andDecidedOnce() throws Exception {
+    try (Network network = Network.start();
+        SwitchClient one = SwitchClient.connect("127.0.0.1", network.server.port(), OUT);
+        SwitchClient two = SwitchClient.connect("127.0.0.1", network.server.port(), OUT)) {
+      List<Sent> sent = new ArrayList<>();
+      int stan = 700;
+      for (Pan card : TestCards.deck(Network.BIN_A, 20, Network.SEED)) {
+        // Every fifth is over the limit, so a decline is repeated too.
+        Purchase purchase =
+            stan % 5 == 0
+                ? Purchase.declined(
+                    card, Network.LIMIT + 1, ResponseCode.EXCEEDS_LIMIT, Purchase.ISSUER_A)
+                : Purchase.approved(card, 100, Purchase.ISSUER_A);
+        String text = "000" + stan;
+        IsoMessage request =
+            AuthorizationClient.request(
+                card, purchase.amount(), text, "SIM000" + text, Clock.systemUTC().instant());
+        long at = one.send(request);
+        IsoMessage first;
+        IsoMessage second;
+        if (stan % 2 == 0) {
+          // The copy is on its way before the answer is read.
+          long again = two.send(request);
+          first = one.receive(request, at, ANSWER_WAIT);
+          second = two.receive(request, again, ANSWER_WAIT);
+        } else {
+          first = one.receive(request, at, ANSWER_WAIT);
+          second = two.receive(request, two.send(request), ANSWER_WAIT);
+        }
+        // Booleans and bytes: a failure must not print a message.
+        assertThat(IsoCodec.encode(second)).as("both answers").isEqualTo(IsoCodec.encode(first));
+        sent.add(new Sent(purchase, request, first));
+        stan++;
+      }
+
+      assertThat(sent).hasSize(20);
+      checkAnswers(sent);
+      checkJournal(network, sent);
+      assertThat(network.database.rows("SELECT id FROM journal")).as("all rows").hasSize(20);
+      assertThat(network.database.rows("SELECT id FROM saf")).as("advices").isEmpty();
+      checkIssuer(network.issuerA, Network.BIN_A, Purchase.ISSUER_A, sent, 20);
     }
   }
 

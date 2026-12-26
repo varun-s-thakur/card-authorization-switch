@@ -275,11 +275,11 @@ happens to anything else.
 | `61` | Over the card's limit  | Not sent                                                        | From an issuer                                             |
 | `68` | Response received late | Not sent                                                        | The switch: no usable answer came (section 30)             |
 | `91` | Issuer unavailable     | Every valid `0100` and `0400`, because there are no issuers yet | No route, link down, 256 in flight; every `0400` until T15 |
-| `94` | Duplicate              | Not sent                                                        | Not sent                                                   |
+| `94` | Duplicate              | Not sent                                                        | The switch: a used key with other content (section 33)     |
 | `96` | System error           | Not sent                                                        | The switch's STAN is still in use (section 25)             |
 
-The rest of milestone 3 changes the last column: `94` for a used key with other
-content (sections 32 and 33), `12` also for an `0400` that does not fit its original, and `00` to an `0400` (section 32).
+The rest of milestone 3 changes the last column: `94` also for an `0400` with a used key, `12` also for an `0400` that does
+not fit its original, and `00` to an `0400` (section 32).
 
 The `91` to an `0400`, until T15, is an honest placeholder: the reversal never left the switch and changed nothing, so
 nothing has to be stored before the reply goes out.
@@ -783,6 +783,9 @@ Added in milestone 3:
 | ------------ | --------------------------- | ----------------------------------------------------- | ---- |
 | `switch`     | `cardswitch.server.journal` | `SafStore`, `ClaimResult`, `Advice`, `ReversalReason` | T13  |
 | `switch`     | `cardswitch.server`         | `SafWorker`, `SafWorkers`; neither is public          | T13  |
+| `switch`     | `cardswitch.server.journal` | `StoredAuthorization`, `FindResult`                   | T14  |
+| `switch`     | `cardswitch.server.card`    | `PanHash`                                             | T14  |
+| `switch`     | `cardswitch.server`         | `RequestsInHand`; not public                          | T14  |
 | `issuer-sim` | `cardswitch.issuer`         | `RequestKey`                                          | T13  |
 
 `SwitchServer` and `AuthorizationHandler` are package-private: only `SwitchMain` and tests beside them use them. A test
@@ -882,14 +885,15 @@ Added in milestone 3:
 | Earliest advice after an `0100` without an answer         | 10 s after its field 7           | Stays in the table                                 | 31      |
 | Advices waiting (rows of `saf`)                           | No cap                           | Section 31 says why                                | 31      |
 | Working on an `0400`                                      | 5 rounds; none starts after 10 s | Send nothing, `event=reversal_given_up`            | 32      |
-| A copy's wait for the first                               | 25 s                             | `event=bug`, send nothing                          | 33      |
+| A copy's wait for the first (`COPY_WAIT`)                 | 25 s                             | `event=copy_gave_up`, send nothing                 | 33      |
 | Requests in hand (map)                                    | 64 × 64, by the permits          | Can't be hit                                       | 33      |
 | Sweep: pause; age of a row; rows in one statement         | 10 s; 60 s; 100                  | The next run; left alone; run again at once        | 34      |
 | `issuer-sim`: requests and reversals remembered           | 100,000                          | Forget the oldest                                  | 29      |
 
 Two of these depend on others. The lease of 30 s must be longer than an attempt with its commits (16 s, or 22 s if the
 database is slow), or an advice could be on its way twice. The 25 s of a copy lie between the 22 s that the first can take
-and the 30 s after which a connection without a free permit closes.
+and the 30 s after which a connection without a free permit closes. Only a first that also loses a race for its row can
+take longer than 25 s (section 33).
 
 They fit together like this: an acquirer's client waits 20 s, longer than the 16 s a handler can normally take,
 which is longer than the 10 s an issuer gets. If the replies of the database are slow on their way, the socket
@@ -899,7 +903,8 @@ hand, because a connection keeps its place until its work has ended.
 
 The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `IssuerLinkConfig`,
 `DatabaseConfig`, `RouteListener.Timing` and `IssuerSimConfig`, with these defaults, so tests can use small ones.
-The waits for something to stop, the 64 issuers and the limits of `acquirer-sim` are constants or option limits.
+The waits for something to stop, a copy's wait, the 64 issuers and the limits of `acquirer-sim` are constants or option
+limits.
 The configs refuse a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
 count of 0. `IssuerLinkConfig` also refuses a queue that is not longer than the requests in flight and one advice, and a
 lease that is not longer than the wait for an answer.
@@ -1060,12 +1065,12 @@ which is harmless.
 `Inserted` and `Changed` allow a message to go out. Asking for a change that is not in the table throws: that is a
 bug of ours, not a race.
 
-| Result of a step                  | What the switch does                                                                       |
-| --------------------------------- | ------------------------------------------------------------------------------------------ |
-| Committed, one row                | Sends the message of the table above                                                       |
-| Insert found a duplicate          | Sends nothing, `event=duplicate_request`. Never forwarded. T14 answers it from the journal |
-| Update changed no row             | Sends nothing, `event=lost_race`, and adds an event row                                    |
-| Any exception, a timeout included | Sends nothing, `event=journal_failed`. The commit failed or its outcome is unknown         |
+| Result of a step                  | What the switch does                                                               |
+| --------------------------------- | ---------------------------------------------------------------------------------- |
+| Committed, one row                | Sends the message of the table above                                               |
+| Insert found a duplicate          | Answers from the row (section 33), `event=duplicate_request`. Never forwarded      |
+| Update changed no row             | Sends nothing, `event=lost_race`, and adds an event row. A late copy reads on: 33  |
+| Any exception, a timeout included | Sends nothing, `event=journal_failed`. The commit failed or its outcome is unknown |
 
 A failure to get a database connection is certain, not unknown, but the switch still sends nothing. If it
 answered `96`, a copy sent a moment earlier could still be journaled and approved, and the acquirer would have
@@ -1080,7 +1085,8 @@ been told that it failed. For the same reason every answer to a valid `0100` is 
 - **A row says `FORWARDED` but nothing was sent:** the commit worked and its confirmation was lost, or the
   switch died in between. The mistake is on the safe side: T15 will reverse something that never happened.
 - **The issuer approved and the update failed.** The row stays `FORWARDED` and nobody is told. Until T15 such a
-  row needs a person. The state makes it easy to find. The sweep of section 34 then does it.
+  row is finished by a copy (section 33) or needs a person. The state makes it easy to find. The sweep of section 34 then
+  does it.
 - **The issuer approved and only the confirmation of the update was lost** (an interrupt, a broken connection, 5 s
   of silence). The server may commit after the switch has given up, so the row can say `APPROVED` or `DECLINED`
   although nobody was told. Looking for `FORWARDED` rows does not find it. The log has `event=journal_failed` with
@@ -1407,8 +1413,9 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
 | 1    | Reader        | Section 14: structure, type, format, presence                            | As section 14 says                                        |
 | 2    | Reader        | Field 7 has a year (section 28); the card number is not in fields 37, 42 | `30`, not journaled                                       |
 | 3    | Reader        | Take one of the connection's 64 permits                                  | Wait                                                      |
+| 3a   | Handler       | Enter the key among the requests in hand (section 33)                    | A copy: wait for the first, answer as it was answered     |
 | 4    | Handler       | Luhn, route, link up, place in flight                                    | Insert `REFUSED`, then answer `14` or `91`                |
-| 5    | Handler       | Insert `FORWARDED`                                                       | Give the place back, send nothing                         |
+| 5    | Handler       | Insert `FORWARDED`. The key is new                                       | Give the place back. Stored before: 33. Else send nothing |
 | 6    | Handler       | Entry in the map, send to the issuer                                     | Not sent: change to `REFUSED`, then `91`, or `96` (25)    |
 | 7    | Handler       | Wait for the answer                                                      | Change to `TIMED_OUT` with an advice, then `68` (30)      |
 | 8    | Handler       | Change to `APPROVED` or `DECLINED`                                       | Send nothing                                              |
@@ -1431,8 +1438,10 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
 - **A close during that wait** drops the message, also if a permit comes free: `event=request_dropped`. Nothing was
   stored or sent, so the acquirer may send it again.
 - **Events.** `invalid_card_number`, `no_route`, `issuer_unavailable` (with the issuer), `duplicate_request`, and
-  with the row's `id`: `issuer_timeout`, `issuer_link_lost`, `unusable_answer` (with the code) and
-  `authorization_interrupted`. All are a `WARNING`.
+  with the row's `id`: `issuer_timeout`, `issuer_link_lost`, `unusable_answer` (with the code),
+  `authorization_interrupted`, `recovered` and `card_key_changed`. `duplicate_request` is for every request with a known
+  key; `key_reused` follows it if the content is another. The insert is what finds a late copy, so `no_route` or
+  `issuer_unavailable` can come before it, whatever the copy is answered. All are a `WARNING`.
 - **Answers can overtake each other** on a connection. The acquirer matches them by STAN.
 - **An acquirer's `0400`** still gets `91`, on the reader thread and without a row, with
   `event=reversal_not_forwarded`. It never left the switch and changed nothing. T15 replaces it (section 32).
@@ -1560,8 +1569,8 @@ authorize ok: 1/1 answered, 1 approved
 
 **Failure modes.** A request that is sent twice lowers the balance twice. That is wanted: T16 finds double sends that way.
 The simulator notices it, logs `event=request_seen_before` and counts it for tests, but decides it as before.
-Two `authorize` runs **at the same time** can still meet on one STAN within a second. The later request then gets no
-answer (section 21) and ends with a timeout; from T14 it gets `94` if its content differs (section 33). Until T11 every run started at `000001`, and 17 of 20 pairs of runs, one right after the other, lost the second.
+Two `authorize` runs **at the same time** can still meet on one STAN within a second. The later request then gets `94` if
+its card or amount differs (section 33), and otherwise the answer of the first. Until T11 every run started at `000001`, and 17 of 20 pairs of runs, one right after the other, lost the second.
 
 **Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizationClientTest`,
 `AuthorizeEndToEndTest` and `CardDataLeakTest` (T10).
@@ -1805,8 +1814,8 @@ connection may be dead, and so may the second, so both are answered. Rejected: t
 and the first stays silent, which needs an owner for the reply and loses it with the newest connection; reading the
 journal again and again until the row is final, which loads the database just when it is slow.
 
-**Behaviour.** `RequestsInHand` maps an idempotency key to the request that is being worked on and a future of its result
-(code and authorization code, or none).
+**Behaviour.** `RequestsInHand` maps an idempotency key to a future of its result: what the row says (code, authorization
+code and what identifies its content), or none.
 
 1. The handler adds its key **before** its first database call. If it is there already, this is a copy in flight.
 2. **A copy in flight** waits for the future, 25 s at most, and gets the same code. No result, because a commit failed or a
@@ -1822,10 +1831,16 @@ journal again and again until the row is final, which loads the database just wh
 | `REVERSING`, `REVERSED`                        | `68`. Never `00` for something that has been reversed                                                                                                    |
 | `FORWARDED`                                    | Nobody works on it (the entry would show it), so it is left over: to `TIMED_OUT` with an advice, then `68`. If that loses a race, read the row once more |
 
-- **Same key, other content.** Card, amount, currency and processing code are compared with the first, in memory or in
-  the row. If one differs, it is not a copy but another purchase with a used STAN. It gets `94` with
+- **Same key, other content.** Card, amount, currency and processing code are compared with the first: with its request
+  if that is still in hand, else with the row (the card by its hash). If one differs, it is not a copy but another
+  purchase with a used STAN. It gets `94` with
   `event=key_reused`, and is never forwarded. In flight it waits for the first to be committed, and gets nothing if that
   fails: only a stored key makes sure that the refusal stays true.
+- **The request at work need not be the first of its key.** It can be another purchase with a used STAN, and a true copy of
+  the first may come while it is looked up. So the result says what the **row** holds, and everyone compares with that,
+  the one at work included. Rejected: comparing with the request at work, which gives that true copy a `94`.
+- **A row left over is finished by whoever finds it**, also by a request with other content, which then gets its `94`. The
+  row needs its reversal either way, and the true copy may be waiting for the same result.
 - **An `APPROVED` or `DECLINED` that nobody was told** (section 21, an unknown commit) needs nothing special. The copy gets
   the code of the row, and an `0400` reverses it.
 - **A copy of an `0400`** needs no map, because nothing waits for an issuer. Section 32, step 2 answers it.
@@ -1837,12 +1852,18 @@ journal again and again until the row is final, which loads the database just wh
 - **An acquirer that repeats on the same connection** gets the same answer twice and has to drop the second.
 - **A `94` for a reused STAN** can be taken for the answer to the first purchase if both have the same amount and
   RRN. That is the acquirer's fault to avoid; the card number that would tell them apart is not in an answer.
-- **Rows made with other card keys** can't be compared (section 22). The switch sends nothing, `event=card_key_changed`.
+- **Rows made with other card keys** can't be compared (section 22). The switch sends nothing, `event=card_key_changed`, and
+  leaves the row as it is.
+- **A copy that waits its 25 s in vain** gets nothing, `event=copy_gave_up`. That needs a database that takes about 5 s for
+  each reply and a lost race as well: insert, read, time out, history and read again can then take 30 s. Nothing is lost:
+  the acquirer may ask again. Rejected: a longer wait, which would meet the 30 s of a connection without a free permit.
 
-**Tests.** `RequestsInHandTest` (T14): entry before the first call, gone after every kind of ending; a copy that comes
-while the first finishes gets a result either way, forced in both orders. `AuthorizationHandlerTest` (T14): a copy in
-flight on the same and on another connection, one of which closes; a copy after each state; a reused key in flight and
-after; a failed commit gives nothing to anyone; the issuer gets the request once in every case.
+**Tests.** `RequestsInHandTest` (T14): the entry is gone after every kind of ending; a copy that comes while the first
+finishes gets a result either way, forced in both orders. `AuthorizationHandlerTest` (T14): the entry comes before the
+first database call; a copy in flight on the same and on another connection, one of which closes; a copy after each
+state; a reused key in flight and after, and a true copy that meets one at work; a row left over, also when somebody
+else ends it at that moment; a failed commit gives nothing to anyone; a connection full of copies holds up nobody; the
+issuer gets the request once in every case. `AuthorizeEndToEndTest` (T14): requests sent twice over two connections.
 
 **Open questions.** None.
 

@@ -117,7 +117,7 @@ class AuthorizationClientTest {
     assertThat(request.get(Field.LOCAL_DATE)).contains("1223");
   }
 
-  /** Otherwise the switch takes the second run's requests for copies and does not answer them. */
+  /** Otherwise the switch takes the second run's requests for copies of the first run's. */
   @Test
   void aRunRightAfterAnother_hasOtherTraceNumbers_butTheSameReferences() throws Exception {
     List<IsoMessage> received = new CopyOnWriteArrayList<>();

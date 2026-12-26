@@ -719,8 +719,9 @@ class ConnectionTest {
       assertThat(peer.receiveStans(10))
           .containsOnly(TestMessages.stanOf(TestMessages.request(500)));
       Await.until("the permit to be back", () -> connection.freePermits() == 1);
+      // The writer gives the last permit back, maybe before the thread of that work has ended.
+      Await.until("the last work to end", () -> connection.messagesInHand() == 0);
       assertThat(handled).hasValue(40);
-      assertThat(connection.messagesInHand()).isZero();
       assertThat(connection.closeReason()).as("the connection stays open").isEmpty();
       assertThat(logs.lines(Level.SEVERE, "event=bug conn=7 error=java.lang.IllegalStateException"))
           .hasSize(10)

@@ -45,8 +45,7 @@ public final class SwitchUnderTest implements AutoCloseable {
   }
 
   /**
-   * Starts it and waits until the links to the issuers are up, so that the first request finds
-   * them.
+   * Starts it and waits until every issuer is up, so that the first request finds them.
    *
    * @param keys the three {@code PAN_} variables
    * @param issuers how many issuers the database holds; 0 to only make the tables
@@ -96,7 +95,7 @@ public final class SwitchUnderTest implements AutoCloseable {
         new Handler() {
           @Override
           public void publish(LogRecord record) {
-            if (record.getMessage().startsWith("event=link_up ")) {
+            if (record.getMessage().startsWith("event=issuer_up ")) {
               up.release();
             }
           }
@@ -116,7 +115,7 @@ public final class SwitchUnderTest implements AutoCloseable {
           SwitchServer.open(
               config, database, PanKeys.fromEnvironment(keys), linkConfig, Clock.systemUTC());
       if (!up.tryAcquire(issuers, LINK_WAIT_SECONDS, SECONDS)) {
-        throw new AssertionError("not every issuer link came up");
+        throw new AssertionError("not every issuer came up");
       }
       ready = true;
       return new SwitchUnderTest(server);

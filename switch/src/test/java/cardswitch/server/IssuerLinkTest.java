@@ -17,6 +17,7 @@ import cardswitch.server.IssuerReply.NoAnswer;
 import cardswitch.server.IssuerReply.NotSent;
 import cardswitch.server.IssuerReply.Reason;
 import java.io.IOException;
+import java.net.SocketException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -38,7 +39,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.logging.Handler;
 import java.util.logging.Level;
+import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -99,7 +102,7 @@ class IssuerLinkTest {
 
   /** Quick to reconnect, and with no echo that a test does not expect. */
   private static IssuerLinkConfig.Builder quick() {
-    return IssuerLinkConfig.builder().reconnectPause(Duration.ofMillis(5)).echoAfter(LONG);
+    return TestLinks.quick();
   }
 
   private void open(IssuerLinkConfig.Builder config) {
@@ -142,7 +145,7 @@ class IssuerLinkTest {
   @Test
   void eachRequest_getsItsOwnAnswerWhateverTheOrder() throws Exception {
     open(quick());
-    try (Peer peer = issuer.accept()) {
+    try (Peer peer = issuer.acceptUp()) {
       List<Future<IssuerReply>> replies = new ArrayList<>();
       for (int number = 1; number <= 100; number++) {
         replies.add(exchange(request(number), LONG));
@@ -166,7 +169,7 @@ class IssuerLinkTest {
   @Test
   void wrongAnswer_doesNotEndTheWaitForTheRightOne() throws Exception {
     open(quick());
-    try (Peer peer = issuer.accept()) {
+    try (Peer peer = issuer.acceptUp()) {
       Future<IssuerReply> reply = exchange(request(1), LONG);
       IsoMessage answer = answerTo(peer.receive().orElseThrow());
 
@@ -181,7 +184,7 @@ class IssuerLinkTest {
     open(quick());
     issuer.accept().close();
 
-    try (Peer second = issuer.accept()) {
+    try (Peer second = issuer.acceptUp()) {
       // A place may still be of the first connection; then the request is not sent.
       AtomicInteger number = new AtomicInteger();
       Await.until(
@@ -234,8 +237,8 @@ class IssuerLinkTest {
 
   @Test
   void placeTakenBeforeTheLinkBroke_sendsNothing() throws Exception {
-    open(quick().reconnectPause(LONG));
-    try (Peer peer = issuer.accept();
+    open(quick().reconnectPause(LONG).longestReconnectPause(LONG));
+    try (Peer peer = issuer.acceptUp();
         Place taken = place()) {
       peer.hangUp();
       Await.until(
@@ -253,7 +256,7 @@ class IssuerLinkTest {
   @Test
   void linkThatBreaksAfterTheSend_endsTheWaitWithoutAnAnswer() throws Exception {
     open(quick());
-    try (Peer peer = issuer.accept()) {
+    try (Peer peer = issuer.acceptUp()) {
       Future<IssuerReply> reply = exchange(request(1), LONG);
       assertThat(peer.receive()).as("the request left the switch").isPresent();
 
@@ -271,7 +274,7 @@ class IssuerLinkTest {
    */
   @Test
   void requestThatTheIssuerReceived_isNeverReportedAsNotSent() throws Exception {
-    open(quick().reconnectPause(Duration.ofMillis(1)));
+    open(quick().reconnectPause(Duration.ofMillis(1)).longestReconnectPause(Duration.ofMillis(1)));
     Set<String> received = ConcurrentHashMap.newKeySet();
     Set<String> notSent = ConcurrentHashMap.newKeySet();
     AtomicInteger lost = new AtomicInteger();
@@ -311,7 +314,7 @@ class IssuerLinkTest {
     }
     try {
       for (int round = 0; round < 150; round++) {
-        try (Peer peer = issuer.accept()) {
+        try (Peer peer = issuer.acceptUp()) {
           for (int i = 0; i < round % 12; i++) {
             IsoMessage message = peer.receive().orElseThrow();
             received.add(TestMessages.stanOf(message));
@@ -340,7 +343,7 @@ class IssuerLinkTest {
   void lateAnswer_isDroppedAndDoesNotReachTheNextRequest() throws Exception {
     open(quick());
     try (Logs logs = Logs.of(IssuerHandler.class);
-        Peer peer = issuer.accept()) {
+        Peer peer = issuer.acceptUp()) {
       assertThat(result(exchange(request(1), Duration.ofMillis(1))))
           .isEqualTo(new NoAnswer(Reason.TIMEOUT));
       IsoMessage first = peer.receive().orElseThrow();
@@ -360,7 +363,7 @@ class IssuerLinkTest {
   @Test
   void interruptWhileWaiting_freesThePlace() throws Exception {
     open(quick());
-    try (Peer peer = issuer.accept()) {
+    try (Peer peer = issuer.acceptUp()) {
       Future<IssuerReply> reply = exchange(request(1), LONG);
       assertThat(peer.receive()).isPresent();
       assertThat(link.freePlaces()).isEqualTo(255);
@@ -374,9 +377,8 @@ class IssuerLinkTest {
   @Test
   void tenthFault_endsTheWaitsAtOnceAndTheLinkStartsClean() throws Exception {
     // The issuer does not close its end, so the drain would last for minutes.
-    open(
-        quick().connectionLimits(IssuerLinkConfig.connectionDefaults().drainTimeout(LONG).build()));
-    try (Peer peer = issuer.accept()) {
+    open(quick().connectionLimits(TestLinks.connectionLimits().drainTimeout(LONG).build()));
+    try (Peer peer = issuer.acceptUp()) {
       Future<IssuerReply> reply = exchange(request(1), LONG);
       IsoMessage wrong = with(answerTo(peer.receive().orElseThrow()), Field.AMOUNT, "000000099999");
 
@@ -389,19 +391,12 @@ class IssuerLinkTest {
     issuer.accept().close();
   }
 
+  /** The answers are heard: without them the link would close after the third echo. */
   @Test
-  void silentLink_sendsAnEchoAndKnowsItsAnswer() throws Exception {
-    Logger logger = Logger.getLogger(IssuerHandler.class.getName());
-    Level before = logger.getLevel();
-    logger.setLevel(Level.ALL);
-    open(quick().echoAfter(Duration.ofMillis(100)));
-    try (Logs logs = Logs.of(IssuerHandler.class);
-        Peer peer = issuer.accept()) {
-      // On a slow machine the next echo can go out before an answer is read, and that answer is
-      // then for nothing. So it is enough that one of them is known.
-      int echoes = 0;
-      while (logs.lines(Level.FINE, "event=matched_response ").isEmpty() || echoes < 2) {
-        assertThat(++echoes).as("echoes without a known answer").isLessThan(100);
+  void quietLink_sendsAnEchoAfterEachSilence() throws Exception {
+    open(impatient());
+    try (Peer peer = issuer.accept()) {
+      for (int echoes = 1; echoes <= 6; echoes++) {
         IsoMessage echo = peer.receive().orElseThrow();
         assertThat(echo.mti()).isEqualTo(Mti.NETWORK_REQUEST);
         assertThat(echo.get(Field.STAN)).contains(stan(echoes));
@@ -409,20 +404,20 @@ class IssuerLinkTest {
         assertThat(echo.get(Field.NETWORK_MANAGEMENT_CODE)).contains("301");
         peer.send(answerTo(echo));
       }
-    } finally {
-      logger.setLevel(before);
     }
   }
 
   @Test
-  void busyLink_sendsNoEcho() throws Exception {
+  void linkThatHearsAnswers_sendsNoEcho() throws Exception {
     Duration echoAfter = Duration.ofMillis(400);
     open(quick().echoAfter(echoAfter));
-    try (Peer peer = issuer.accept()) {
+    try (Peer peer = issuer.acceptUp()) {
       int number = 0;
       boolean proven = false;
-      // Taken before a send, so that no gap between two sends is measured too short.
-      long lastSend = System.nanoTime() - echoAfter.toNanos();
+      // When the last two answers were about to be sent. An answer counts a moment after its
+      // exchange has ended, so what surely counts in a round is the answer of two rounds before.
+      long lastAnswer = System.nanoTime() - echoAfter.toNanos();
+      long answerBefore = lastAnswer;
       // A slow machine can leave the link silent for too long; then an echo is right, and the
       // attempt proves nothing.
       for (int attempt = 0; attempt < 20 && !proven; attempt++) {
@@ -430,18 +425,20 @@ class IssuerLinkTest {
         int echoes = 0;
         long start = System.nanoTime();
         while (System.nanoTime() - start < echoAfter.multipliedBy(2).toNanos()) {
-          long thisSend = System.nanoTime();
           Future<IssuerReply> reply = exchange(request(++number), LONG);
           IsoMessage received = peer.receive().orElseThrow();
           while (received.mti() == Mti.NETWORK_REQUEST) {
             echoes++;
+            peer.send(answerTo(received));
             assertThat(echoes).as("echoes instead of the request").isLessThan(1000);
             received = peer.receive().orElseThrow();
           }
-          longestGap = Math.max(longestGap, System.nanoTime() - lastSend);
-          lastSend = thisSend;
+          long thisAnswer = System.nanoTime();
           peer.send(answerTo(received));
           assertThat(result(reply)).isInstanceOf(Answered.class);
+          longestGap = Math.max(longestGap, System.nanoTime() - answerBefore);
+          answerBefore = lastAnswer;
+          lastAnswer = thisAnswer;
         }
         if (longestGap < echoAfter.toNanos()) {
           assertThat(echoes).as("echoes on a link that is never silent for long").isZero();
@@ -468,13 +465,13 @@ class IssuerLinkTest {
         IssuerLinks.open(
             List.of(issuer.address("A")),
             quick()
-                .connectionLimits(IssuerLinkConfig.connectionDefaults().writeTimeout(LONG).build())
+                .connectionLimits(TestLinks.connectionLimits().writeTimeout(LONG).build())
                 .build(),
             CLOCK,
             connectionIds::incrementAndGet,
             socket -> socket.setSendBufferSize(4096));
     link = links.get("A").orElseThrow();
-    try (Peer peer = issuer.accept()) {
+    try (Peer peer = issuer.acceptUp()) {
       int number = 0;
       while (!writerIsStuck("conn-701-writer")) {
         assertThat(number).as("requests to an issuer that does not read").isLessThan(100_000);
@@ -542,7 +539,7 @@ class IssuerLinkTest {
   void writer_isNotAVirtualThread() throws Exception {
     connectionIds.set(700);
     open(quick());
-    try (Peer peer = issuer.accept()) {
+    try (Peer peer = issuer.acceptUp()) {
       Future<IssuerReply> reply = exchange(request(1), LONG);
       peer.send(answerTo(peer.receive().orElseThrow()));
       assertThat(result(reply)).isInstanceOf(Answered.class);
@@ -558,7 +555,7 @@ class IssuerLinkTest {
   @Test
   void close_endsEveryWait() throws Exception {
     open(quick());
-    try (Peer peer = issuer.accept()) {
+    try (Peer peer = issuer.acceptUp()) {
       List<Future<IssuerReply>> replies = new ArrayList<>();
       for (int number = 1; number <= 20; number++) {
         replies.add(exchange(request(number), LONG));
@@ -577,15 +574,12 @@ class IssuerLinkTest {
 
   @Test
   void closeDuringThePauseBetweenConnects_endsItAtOnce() throws Exception {
-    open(quick().reconnectPause(Duration.ofDays(1)));
-    issuer.accept().close();
-    Await.until(
-        "the link to be down",
-        () -> {
-          Optional<Place> place = link.tryAcquire();
-          place.ifPresent(Place::close);
-          return place.isEmpty();
-        });
+    Duration day = Duration.ofDays(1);
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(quick().reconnectPause(day).longestReconnectPause(day));
+      issuer.acceptUp().close();
+      Await.until("the issuer to be down", () -> !downLines(logs).isEmpty());
+    }
 
     links.close();
 
@@ -683,8 +677,8 @@ class IssuerLinkTest {
                 config,
                 CLOCK,
                 connectionIds::incrementAndGet)) {
-      try (Peer _ = issuer.accept();
-          Peer b = other.accept()) {
+      try (Peer _ = issuer.acceptUp();
+          Peer b = other.acceptUp()) {
         link = both.get("A").orElseThrow();
         try (Place _ = place()) {
           assertThat(link.tryAcquire()).as("a second place of A").isEmpty();
@@ -708,6 +702,510 @@ class IssuerLinkTest {
                 twice, IssuerLinkConfig.defaults(), CLOCK, connectionIds::incrementAndGet))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("issuer A");
+  }
+
+  // Up and down (docs/design.md section 35).
+
+  /**
+   * Short waits for the tests in which an issuer goes silent: down after 1.2 s. On a slow machine a
+   * first echo can be missed before the test answers, and the last one can still wait for the
+   * writer when the link closes. So with these waits no test counts the echoes exactly.
+   */
+  private static IssuerLinkConfig.Builder impatient() {
+    return quick().echoAfter(Duration.ofMillis(300)).echoWait(Duration.ofMillis(300));
+  }
+
+  private static List<String> upLines(Logs logs) {
+    return logs.lines(Level.INFO, "event=issuer_up issuer=A ");
+  }
+
+  private static List<String> downLines(Logs logs) {
+    return logs.lines(Level.WARNING, "event=issuer_down issuer=A ");
+  }
+
+  private void assertNoPlace() {
+    assertThat(link.tryAcquire()).as("a place for a purchase").isEmpty();
+    assertThat(link.tryAcquireAdvice()).as("a place for an advice").isEmpty();
+  }
+
+  /**
+   * Reads until the link closes the connection, and answers nothing. Fails if that takes longer
+   * than any wait of these tests, also while messages still come.
+   */
+  private static List<IsoMessage> untilTheEnd(Peer peer) {
+    List<IsoMessage> received = new ArrayList<>();
+    long deadline = System.nanoTime() + SECONDS.toNanos(20);
+    try {
+      Optional<IsoMessage> next = peer.receive();
+      while (next.isPresent()) {
+        assertThat(System.nanoTime() - deadline).as("nanoseconds past the deadline").isNegative();
+        received.add(next.get());
+        next = peer.receive();
+      }
+    } catch (SocketException reset) {
+      // Also an end. A receive that times out is another exception, and fails the test.
+    } catch (IOException e) {
+      throw new AssertionError(e);
+    }
+    return received;
+  }
+
+  /** The next purchase, without the echoes before it. */
+  private static IsoMessage nextPurchase(Peer peer) throws IOException {
+    IsoMessage next = peer.receive().orElseThrow();
+    while (next.mti() == Mti.NETWORK_REQUEST) {
+      next = peer.receive().orElseThrow();
+    }
+    return next;
+  }
+
+  private static List<Mti> types(List<IsoMessage> messages) {
+    return messages.stream().map(IsoMessage::mti).toList();
+  }
+
+  @Test
+  void issuer_isUpOnceItsFirstEchoIsAnswered() throws Exception {
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(quick());
+      try (Peer peer = issuer.accept()) {
+        IsoMessage echo = peer.receive().orElseThrow();
+        assertThat(echo.mti()).isEqualTo(Mti.NETWORK_REQUEST);
+        assertNoPlace();
+        assertThat(logs.all()).isEmpty();
+
+        peer.send(answerTo(echo));
+
+        place().close();
+        Await.until("the line", () -> !upLines(logs).isEmpty());
+        link.tryAcquireAdvice().orElseThrow().close();
+        assertThat(logs.all()).containsExactly("event=issuer_up issuer=A conn=1");
+      }
+    }
+  }
+
+  @Test
+  void connectionThatNeverAnswers_isGivenUpAfterThreeEchoes() throws Exception {
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(quick().echoWait(Duration.ofMillis(500)));
+      try (Peer peer = issuer.accept()) {
+        assertThat(types(untilTheEnd(peer)))
+            .containsExactly(Mti.NETWORK_REQUEST, Mti.NETWORK_REQUEST, Mti.NETWORK_REQUEST);
+      }
+      issuer.accept().close();
+
+      // One warning for the outage, and nothing that says that the issuer was ever up.
+      assertThat(logs.all()).containsExactly("event=link_connect_failed issuer=A error=silent");
+      assertNoPlace();
+    }
+  }
+
+  /**
+   * The case that a link which only looks at what it sends would miss: it is never quiet itself.
+   * After the outage one answered echo is enough.
+   */
+  @Test
+  void silentIssuerUnderConstantSending_goesDown_andIsUpAgainAfterOneAnsweredEcho()
+      throws Exception {
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicInteger number = new AtomicInteger();
+    List<Future<?>> senders = new ArrayList<>();
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(impatient());
+      try (Peer peer = issuer.acceptUp()) {
+        for (int i = 0; i < 4; i++) {
+          senders.add(handlers.submit(() -> sendUntil(stop, number)));
+        }
+
+        List<Mti> received = types(untilTheEnd(peer));
+
+        assertThat(received).as("echoes").contains(Mti.NETWORK_REQUEST);
+        int firstEcho = received.indexOf(Mti.NETWORK_REQUEST);
+        int lastEcho = received.lastIndexOf(Mti.NETWORK_REQUEST);
+        assertThat(received.subList(firstEcho, lastEcho))
+            .as("purchases between the echoes")
+            .contains(Mti.AUTHORIZATION_REQUEST);
+      }
+      try (Peer peer = issuer.accept()) {
+        assertThat(downLines(logs))
+            .containsExactly("event=issuer_down issuer=A conn=1 reason=silent");
+        // The senders still try, and nothing but the echo comes through.
+        IsoMessage echo = peer.receive().orElseThrow();
+        assertThat(echo.mti()).isEqualTo(Mti.NETWORK_REQUEST);
+        assertNoPlace();
+
+        peer.send(answerTo(echo));
+
+        assertThat(nextPurchase(peer).mti()).isEqualTo(Mti.AUTHORIZATION_REQUEST);
+        // The purchase can be faster: the reader makes the issuer up, the link thread writes the
+        // line.
+        Await.until("the second line", () -> upLines(logs).size() == 2);
+      } finally {
+        stop.set(true);
+      }
+    }
+    for (Future<?> sender : senders) {
+      sender.get(20, SECONDS);
+    }
+  }
+
+  /** Purchases without a pause worth speaking of, each given up after a moment. */
+  private Void sendUntil(AtomicBoolean stop, AtomicInteger number) throws InterruptedException {
+    while (!stop.get() && !Thread.currentThread().isInterrupted()) {
+      Optional<Place> taken = link.tryAcquire();
+      if (taken.isPresent()) {
+        try (Place place = taken.get()) {
+          IssuerReply reply =
+              place.exchange(request(number.incrementAndGet()), Duration.ofMillis(1));
+          assertThat(reply).isNotInstanceOf(Answered.class);
+        }
+      }
+      // Also without a place: virtual threads that never yield would starve those of the link.
+      LockSupport.parkNanos(1_000_000);
+    }
+    return null;
+  }
+
+  /**
+   * An orderly close would still send what waits for the writer, although those requests have ended
+   * without an answer. It would also last until the issuer hangs up, which this one never does, so
+   * there would be no second connection.
+   */
+  @Test
+  void silentIssuer_isLeftAtOnceAndNotInOrder() throws Exception {
+    // Long enough to count the echoes.
+    Duration wait = Duration.ofSeconds(1);
+    open(
+        quick()
+            .echoAfter(wait)
+            .echoWait(wait)
+            .connectionLimits(TestLinks.connectionLimits().drainTimeout(LONG).build()));
+    try (Peer first = issuer.acceptUp()) {
+      assertThat(types(untilTheEnd(first)))
+          .containsExactly(Mti.NETWORK_REQUEST, Mti.NETWORK_REQUEST, Mti.NETWORK_REQUEST);
+
+      issuer.accept().close();
+    }
+  }
+
+  /**
+   * The answer wins against the third miss. If it did not set the count back, one more miss would
+   * close the link, and the issuer would get one more echo and not three.
+   */
+  @Test
+  void anAnswerToTheThirdEcho_startsTheCountAgain() throws Exception {
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(impatient().echoWait(Duration.ofMillis(600)));
+      try (Peer peer = issuer.acceptUp()) {
+        for (int missed = 1; missed <= 2; missed++) {
+          assertThat(peer.receive()).as("echo %d, not answered", missed).isPresent();
+        }
+        peer.send(answerTo(peer.receive().orElseThrow()));
+
+        assertThat(untilTheEnd(peer)).as("echoes after the answer").hasSizeGreaterThanOrEqualTo(2);
+      }
+      Await.until("the issuer to be down", () -> !downLines(logs).isEmpty());
+      assertThat(downLines(logs))
+          .containsExactly("event=issuer_down issuer=A conn=1 reason=silent");
+    }
+  }
+
+  @Test
+  void answerToTheFirstOfThreeEchoes_makesTheIssuerUp() throws Exception {
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(quick().echoWait(Duration.ofMillis(300)));
+      // On a slow machine the answer can come after the third wait. Then the next connection is
+      // another attempt.
+      boolean up = false;
+      for (int attempt = 0; attempt < 20 && !up; attempt++) {
+        try (Peer peer = issuer.accept()) {
+          List<IsoMessage> echoes = new ArrayList<>();
+          for (int i = 0; i < 3; i++) {
+            echoes.add(peer.receive().orElseThrow());
+          }
+          assertThat(upLines(logs)).isEmpty();
+          peer.sendIfOpen(TestMessages.frames(List.of(answerTo(echoes.getFirst()))));
+          // Up: nothing comes, as the next echo is minutes away. Not up: the end.
+          up = isUpBeforeTheEnd(logs, peer);
+        }
+      }
+      assertThat(up).as("up after an answer to the first echo").isTrue();
+    }
+  }
+
+  private static boolean isUpBeforeTheEnd(Logs logs, Peer peer) {
+    AtomicBoolean up = new AtomicBoolean();
+    Await.until(
+        "the issuer to be up or the connection to end",
+        () -> {
+          up.set(!upLines(logs).isEmpty());
+          return up.get() || hasEnded(peer);
+        });
+    return up.get();
+  }
+
+  private static boolean hasEnded(Peer peer) {
+    try {
+      peer.assertNothingArrivesFor(Duration.ofMillis(5));
+      return false;
+    } catch (AssertionError | IOException theEnd) {
+      return true;
+    }
+  }
+
+  /** An issuer that answers, but never what it was asked, is as good as silent. */
+  @Test
+  void wrongAndLateAnswers_doNotKeepAnIssuerUp() throws Exception {
+    try (Logs logs = Logs.of(IssuerLink.class);
+        Logs answers = Logs.of(IssuerHandler.class)) {
+      open(impatient());
+      try (Peer peer = issuer.acceptUp()) {
+        assertThat(result(exchange(request(1), Duration.ofMillis(1))))
+            .isEqualTo(new NoAnswer(Reason.TIMEOUT));
+        IsoMessage givenUp = nextPurchase(peer);
+        int echoes = 0;
+        Optional<IsoMessage> next = peer.receive();
+        while (next.isPresent()) {
+          echoes++;
+          IsoMessage wrong = with(answerTo(next.get()), Field.TRANSMISSION_DATE_TIME, "1223093818");
+          peer.sendIfOpen(TestMessages.frames(List.of(wrong, answerTo(givenUp))));
+          next = peer.receive();
+        }
+        // Ten wrong answers would close the link for another reason.
+        assertThat(echoes).as("echoes").isBetween(1, 9);
+      }
+      Await.until("the issuer to be down", () -> !downLines(logs).isEmpty());
+
+      assertThat(downLines(logs))
+          .containsExactly("event=issuer_down issuer=A conn=1 reason=silent");
+      assertThat(answers.lines(Level.WARNING, "event=mismatched_response ")).isNotEmpty();
+      assertThat(answers.lines(Level.WARNING, "event=unmatched_response ")).isNotEmpty();
+    }
+  }
+
+  @Test
+  void whenTheThirdEchoIsMissed_everyWaitEnds_andAPlaceTakenBeforeSendsNothing() throws Exception {
+    open(
+        impatient()
+            .echoWait(Duration.ofMillis(600))
+            .reconnectPause(LONG)
+            .longestReconnectPause(LONG));
+    try (Peer peer = issuer.acceptUp();
+        Place unused = place()) {
+      Future<IssuerReply> waiting = exchange(request(1), LONG);
+
+      assertThat(nextPurchase(peer).mti()).isEqualTo(Mti.AUTHORIZATION_REQUEST);
+      for (int echo = 1; echo <= 2; echo++) {
+        assertThat(peer.receive().orElseThrow().mti()).isEqualTo(Mti.NETWORK_REQUEST);
+      }
+      // The first echo is missed by now, and the issuer is still up.
+      assertThat(waiting.isDone()).as("the wait has ended").isFalse();
+      place().close();
+      assertThat(types(untilTheEnd(peer)))
+          .as("no more purchases")
+          .doesNotContain(Mti.AUTHORIZATION_REQUEST);
+
+      assertThat(result(waiting)).isEqualTo(new NoAnswer(Reason.LINK_LOST));
+      assertThat(unused.exchange(request(2), LONG)).isEqualTo(new NotSent());
+      assertNoPlace();
+    }
+  }
+
+  /**
+   * The answer is there when the third miss is counted, but the reader has not come to it. The link
+   * closes all the same. The request must end as one without an answer, once, with its place back.
+   */
+  @Test
+  void answerThatLosesAgainstTheThirdMiss_isNoAnswer() throws Exception {
+    CountDownLatch readerIsHeld = new CountDownLatch(1);
+    CountDownLatch letGo = new CountDownLatch(1);
+    Handler hold =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            // Logged by the reader when it has handed the first answer over.
+            if (record.getMessage().startsWith("event=matched_response ")
+                && record.getMessage().contains("mti=0110")) {
+              readerIsHeld.countDown();
+              awaitLatch(letGo);
+            }
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    Logger reader = Logger.getLogger(IssuerHandler.class.getName());
+    try (Logs logs = Logs.of(IssuerLink.class);
+        Logs _ = Logs.ofEveryLevel(IssuerHandler.class)) {
+      reader.addHandler(hold);
+      open(impatient());
+      try (Peer peer = issuer.acceptUp()) {
+        Future<IssuerReply> first = exchange(request(1), LONG);
+        IsoMessage received = nextPurchase(peer);
+        Future<IssuerReply> second = exchange(request(2), LONG);
+        IsoMessage behind = nextPurchase(peer);
+        peer.send(answerTo(received));
+        assertThat(readerIsHeld.await(10, SECONDS)).as("the reader is held").isTrue();
+        assertThat(result(first)).isInstanceOf(Answered.class);
+        peer.send(answerTo(behind));
+
+        assertThat(types(untilTheEnd(peer))).containsOnly(Mti.NETWORK_REQUEST);
+
+        assertThat(result(second)).isEqualTo(new NoAnswer(Reason.LINK_LOST));
+      } finally {
+        letGo.countDown();
+        reader.removeHandler(hold);
+      }
+      Await.until("the issuer to be down", () -> !downLines(logs).isEmpty());
+      assertThat(downLines(logs))
+          .containsExactly("event=issuer_down issuer=A conn=1 reason=silent");
+      Await.until("the places to be free", () -> link.freePlaces() == 256);
+    }
+  }
+
+  @Test
+  void issuerThatHangsUpBeforeItsFirstAnswer_neverCountsAsUp_andNoPlaceIsLost() throws Exception {
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicInteger looks = new AtomicInteger();
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(
+          quick().reconnectPause(Duration.ofMillis(1)).longestReconnectPause(Duration.ofMillis(1)));
+      Future<?> asking =
+          handlers.submit(() -> {
+            while (!stop.get() && !Thread.currentThread().isInterrupted()) {
+              assertNoPlace();
+              looks.incrementAndGet();
+              LockSupport.parkNanos(100_000);
+            }
+          });
+      for (int connection = 0; connection < 100; connection++) {
+        Peer peer = issuer.accept();
+        if (connection % 2 == 0) {
+          assertThat(peer.receive()).as("the echo").isPresent();
+        }
+        peer.hangUp();
+      }
+      stop.set(true);
+      asking.get(20, SECONDS);
+
+      assertThat(looks).as("looks for a place").hasValueGreaterThan(10);
+      assertThat(link.freePlaces()).isEqualTo(256);
+      assertThat(link.freeAdvicePlaces()).isEqualTo(1);
+      assertThat(logs.all()).as("one warning for all of them").hasSize(1);
+      assertThat(logs.all().getFirst()).startsWith("event=link_connect_failed issuer=A error=");
+      // And the next one can still be up.
+      try (Peer _ = issuer.acceptUp()) {
+        place().close();
+      }
+    }
+  }
+
+  @Test
+  void outage_isOnePairOfLines_andTheNextOneWarnsAgain() throws Exception {
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(quick());
+      for (int outage = 1; outage <= 2; outage++) {
+        Peer peer = issuer.acceptUp();
+        int ups = outage;
+        Await.until("the issuer to be up", () -> upLines(logs).size() == ups);
+        peer.hangUp();
+        for (int failed = 0; failed < 3; failed++) {
+          issuer.accept().close();
+        }
+      }
+      issuer.acceptUp().close();
+      Await.until("the last end", () -> downLines(logs).size() == 3);
+      List<String> events =
+          logs.all().stream().map(line -> line.substring(0, line.indexOf(' '))).toList();
+      assertThat(events.subList(0, 8))
+          .containsExactly(
+              "event=issuer_up",
+              "event=issuer_down",
+              "event=link_connect_failed",
+              "event=issuer_up",
+              "event=issuer_down",
+              "event=link_connect_failed",
+              "event=issuer_up",
+              "event=issuer_down");
+      assertThat(downLines(logs)).allMatch(line -> line.endsWith(" reason=link_lost"));
+    }
+  }
+
+  @Test
+  void close_isNoOutage() throws Exception {
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      open(quick());
+      try (Peer _ = issuer.acceptUp()) {
+        Await.until("the issuer to be up", () -> !upLines(logs).isEmpty());
+
+        links.close();
+
+        assertThat(downLines(logs)).isEmpty();
+      }
+    }
+  }
+
+  private void openWithoutChance(IssuerLinkConfig.Builder config) {
+    links =
+        IssuerLinks.open(
+            List.of(issuer.address("A")),
+            config.build(),
+            CLOCK,
+            connectionIds::incrementAndGet,
+            _ -> {},
+            () -> 0);
+    link = links.get("A").orElseThrow();
+  }
+
+  private static List<Integer> pauses(Logs logs) {
+    return logs.lines(Level.FINE, "event=link_pause issuer=A ").stream()
+        .map(line -> Integer.valueOf(line.substring(line.indexOf("ms=") + 3)))
+        .toList();
+  }
+
+  /** An issuer that is up only for a moment does not count as steady. */
+  @Test
+  void pausesBetweenConnects_growWhileTheIssuerIsNotSteady() throws Exception {
+    try (Logs logs = Logs.ofEveryLevel(IssuerLink.class)) {
+      openWithoutChance(
+          quick()
+              .reconnectPause(Duration.ofMillis(1))
+              .longestReconnectPause(Duration.ofMillis(8))
+              .steadyAfter(LONG));
+      issuer.accept().close();
+      issuer.acceptUp().close();
+      issuer.accept().close();
+      issuer.acceptUp().close();
+      issuer.accept().close();
+      Await.until("five pauses", () -> pauses(logs).size() >= 5);
+
+      assertThat(pauses(logs).subList(0, 5)).containsExactly(1, 2, 4, 8, 8);
+    }
+  }
+
+  @Test
+  void pausesBetweenConnects_startAgainAfterASteadyTime() throws Exception {
+    Duration steady = Duration.ofMillis(5);
+    try (Logs logs = Logs.ofEveryLevel(IssuerLink.class)) {
+      openWithoutChance(
+          quick()
+              .reconnectPause(Duration.ofMillis(1))
+              .longestReconnectPause(Duration.ofMillis(8))
+              .steadyAfter(steady));
+      issuer.accept().close();
+      issuer.accept().close();
+      try (Peer _ = issuer.acceptUp()) {
+        Await.until("the issuer to be up", () -> !upLines(logs).isEmpty());
+        long seen = System.nanoTime();
+        Await.until("a steady time", () -> System.nanoTime() - seen > steady.toNanos());
+      }
+      issuer.accept().close();
+      Await.until("four pauses", () -> pauses(logs).size() >= 4);
+
+      assertThat(pauses(logs).subList(0, 4)).containsExactly(1, 2, 1, 2);
+    }
   }
 
   private static void awaitLatch(CountDownLatch latch) {

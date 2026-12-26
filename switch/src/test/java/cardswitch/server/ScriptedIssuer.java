@@ -1,5 +1,10 @@
 package cardswitch.server;
 
+import static cardswitch.server.Authorizations.answerTo;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import cardswitch.iso.IsoMessage;
+import cardswitch.iso.Mti;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -34,7 +39,22 @@ final class ScriptedIssuer implements AutoCloseable {
     server.setReceiveBufferSize(bytes);
   }
 
-  /** The next connection the link makes. Fails after ten seconds without one. */
+  /**
+   * The next connection the link makes, with its first echo answered. The switch takes the issuer
+   * for up as soon as it has read that answer, which can be a moment later.
+   */
+  Peer acceptUp() throws IOException {
+    Peer peer = accept();
+    IsoMessage echo = peer.receive().orElseThrow();
+    assertThat(echo.mti()).as("the first message").isEqualTo(Mti.NETWORK_REQUEST);
+    peer.send(answerTo(echo));
+    return peer;
+  }
+
+  /**
+   * The next connection the link makes, for a test that decides about the first echo itself. Fails
+   * after ten seconds without one.
+   */
   Peer accept() throws IOException {
     return new Peer(server.accept());
   }

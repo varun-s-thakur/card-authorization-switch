@@ -15,15 +15,19 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 
 /**
  * The link to one issuer: one connection at a time, made again whenever it ends (docs/design.md
- * section 24). A virtual thread of its own connects, sends an echo when the link has been silent,
- * and waits for the end of the connection. It never touches the socket of a running connection.
+ * sections 24 and 35). A virtual thread of its own connects, sends the echoes, closes a connection
+ * that answers none of them, and waits for its end. It never touches the socket of a running
+ * connection. It is also the only one that logs that the issuer is up or down, so the two lines
+ * can't change places; the reader thread is what makes the issuer up.
  */
 final class IssuerLink implements AutoCloseable {
 
@@ -39,6 +43,7 @@ final class IssuerLink implements AutoCloseable {
       Clock clock,
       LongSupplier connectionIds,
       SocketSetup socketSetup,
+      DoubleSupplier random,
       ConnectionThreads threads,
       WriteWatchdog watchdog) {}
 
@@ -64,7 +69,7 @@ final class IssuerLink implements AutoCloseable {
     /** No answer is read from here on, so the waits end now and not when the socket closes. */
     @Override
     public void draining(Connection closing) {
-      if (closing.closeReason().equals(Optional.of(CloseReason.PEER_CLOSED))) {
+      if (closedFor(CloseReason.PEER_CLOSED)) {
         // The issuer can't answer any more, so the requests still in the queue must not go out.
         closing.closeNow(CloseReason.PEER_CLOSED);
       }
@@ -75,6 +80,19 @@ final class IssuerLink implements AutoCloseable {
     public void closed(Connection closed) {
       requests.linkLost();
       ended.countDown();
+    }
+
+    private boolean closedFor(CloseReason reason) {
+      return connection.closeReason().equals(Optional.of(reason));
+    }
+
+    /** Until the socket is closed. An orderly close has a deadline of its own, so this ends. */
+    private void awaitEnd() throws InterruptedException {
+      boolean over;
+      do {
+        over =
+            ended.await(shared.config().connectionLimits().drainTimeout().toNanos(), NANOSECONDS);
+      } while (!over);
     }
   }
 
@@ -93,6 +111,8 @@ final class IssuerLink implements AutoCloseable {
   private volatile Optional<Session> session = Optional.empty();
 
   // Touched by the link thread only.
+  private final ReconnectPauses pauses;
+  // Since the issuer was last up.
   private int failedConnects;
   private int lastEchoStan;
 
@@ -100,6 +120,12 @@ final class IssuerLink implements AutoCloseable {
     this.issuer = issuer;
     this.shared = shared;
     this.inFlight = new InFlight(shared.config().maxInFlight());
+    this.pauses =
+        new ReconnectPauses(
+            shared.config().reconnectPause(),
+            shared.config().longestReconnectPause(),
+            shared.config().steadyAfter(),
+            shared.random());
   }
 
   /** Starts to connect. Returns at once. */
@@ -110,7 +136,7 @@ final class IssuerLink implements AutoCloseable {
   /**
    * Takes one of the issuer's places in flight, on the connection that is open now. Never waits.
    *
-   * @return empty if the link is down or no place is free
+   * @return empty if the issuer is down or no place is free
    */
   Optional<InFlight.Place> tryAcquire() {
     return session.flatMap(open -> open.requests.tryAcquire(open.connection::send));
@@ -119,7 +145,7 @@ final class IssuerLink implements AutoCloseable {
   /**
    * Takes the place that is kept for reversal advices. Never waits.
    *
-   * @return empty if the link is down or the place is taken
+   * @return empty if the issuer is down or the place is taken
    */
   Optional<InFlight.Place> tryAcquireAdvice() {
     return session.flatMap(open -> open.requests.tryAcquireAdvice(open.connection::send));
@@ -152,9 +178,12 @@ final class IssuerLink implements AutoCloseable {
   private void run() {
     Thread.currentThread().setName("issuer-" + issuer.id() + "-link");
     try {
+      Duration pause;
       do {
         connectAndRun();
-      } while (!stopping.await(shared.config().reconnectPause().toNanos(), NANOSECONDS));
+        pause = pauses.next();
+        LOG.log(DEBUG, "event=link_pause issuer=" + issuer.id() + " ms=" + pause.toMillis());
+      } while (!stopping.await(pause.toNanos(), NANOSECONDS));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
@@ -183,11 +212,15 @@ final class IssuerLink implements AutoCloseable {
         return;
       }
       next.connection.start(shared.threads());
-      failedConnects = 0;
-      LOG.log(INFO, "event=link_up issuer=" + issuer.id() + " conn=" + next.id);
-      keepAlive(next);
+      LOG.log(DEBUG, "event=link_up issuer=" + issuer.id() + " conn=" + next.id);
+      if (provesItself(next)) {
+        runWhileUp(next);
+      } else {
+        next.awaitEnd();
+        connectFailed(reasonOf(next));
+      }
     } catch (IOException e) {
-      connectFailed(e);
+      connectFailed(e.getClass().getSimpleName());
     } catch (RuntimeException | OutOfMemoryError e) {
       // The link goes on: a new connection starts clean. An OutOfMemoryError is what a thread that
       // can't be started looks like. At shutdown it is normal, as no more threads are started then.
@@ -201,20 +234,78 @@ final class IssuerLink implements AutoCloseable {
     }
   }
 
-  /** Returns when the connection has ended. Until then, sends an echo after each silence. */
+  /**
+   * An open connection says little, so the issuer has to answer an echo first. An answer that comes
+   * just after the last wait has lost: the connection closes all the same, which is safe.
+   *
+   * @return true if an echo was answered, also if the connection has ended since
+   */
+  private boolean provesItself(Session open) throws InterruptedException {
+    for (int missed = 0; missed < IssuerLinkConfig.MOST_MISSED_ECHOES; missed++) {
+      sendEcho(open);
+      if (open.requests.awaitProvenOrLost(shared.config().echoWait().toNanos())) {
+        return open.requests.isProven();
+      }
+    }
+    open.connection.closeNow(CloseReason.SILENT);
+    // Such a late answer has made the issuer up for a moment, and a purchase may have gone out.
+    // Asked after the close, because from then on no place is given.
+    return open.requests.isProven();
+  }
+
+  /** From the first answered echo until the connection has ended. */
+  private void runWhileUp(Session open) throws InterruptedException {
+    long upSince = System.nanoTime();
+    failedConnects = 0;
+    LOG.log(INFO, "event=issuer_up issuer=" + issuer.id() + " conn=" + open.id);
+    keepAlive(open);
+    pauses.wasUpFor(Duration.ofNanos(System.nanoTime() - upSince));
+    if (!isStopping()) {
+      String reason = open.closedFor(CloseReason.SILENT) ? "silent" : "link_lost";
+      LOG.log(
+          WARNING,
+          "event=issuer_down issuer=" + issuer.id() + " conn=" + open.id + " reason=" + reason);
+    }
+    // An orderly close can take some seconds more. The pause must not start before its end.
+    open.awaitEnd();
+  }
+
+  /**
+   * Returns when the link is lost. Until then, sends an echo each time that nothing was heard for a
+   * while, and closes the connection when three in a row changed nothing.
+   */
   private void keepAlive(Session open) throws InterruptedException {
     long echoAfter = shared.config().echoAfter().toNanos();
-    long wait;
-    do {
-      wait = echoAfter - open.connection.nanosSinceLastSend();
-      if (wait <= 0) {
-        IsoMessage echo = nextEcho();
-        open.requests.expectAnswerTo(echo);
-        // Whether it was sent makes no difference here: if not, the connection is closing.
-        var _ = open.connection.send(echo);
-        wait = echoAfter;
+    long echoWait = shared.config().echoWait().toNanos();
+    int missed = 0;
+    while (missed < IssuerLinkConfig.MOST_MISSED_ECHOES) {
+      // Read before the echo goes out, so that whatever is heard from here on counts.
+      long heard = open.requests.lastHeard();
+      long wait = echoAfter - (System.nanoTime() - heard);
+      boolean asks = wait <= 0;
+      if (asks) {
+        sendEcho(open);
+        // Each echo gets its whole wait, also after a sleep of the machine.
+        wait = echoWait;
       }
-    } while (!open.ended.await(wait, NANOSECONDS));
+      if (open.requests.awaitLost(wait)) {
+        return;
+      }
+      missed = asks && open.requests.lastHeard() == heard ? missed + 1 : 0;
+    }
+    // At once and not in order: what waits for the writer must not go out any more.
+    open.connection.closeNow(CloseReason.SILENT);
+  }
+
+  private void sendEcho(Session open) {
+    IsoMessage echo = nextEcho();
+    open.requests.expectAnswerTo(echo);
+    // Whether it was sent makes no difference here: if not, the connection is closing.
+    var _ = open.connection.send(echo);
+  }
+
+  private static String reasonOf(Session ended) {
+    return ended.connection.closeReason().orElse(CloseReason.BUG).name().toLowerCase(Locale.ROOT);
   }
 
   /** Numbered apart from the requests: an 0810 can't be taken for an 0110. */
@@ -227,18 +318,18 @@ final class IssuerLink implements AutoCloseable {
         .build();
   }
 
-  /** An issuer that is away is tried every second, so only the first failure is a warning. */
-  private void connectFailed(IOException e) {
+  /**
+   * An issuer that is away is tried again and again, so only the first failure since it was up is a
+   * warning. A connection that never answered an echo is a failure too.
+   */
+  private void connectFailed(String error) {
     if (isStopping()) {
       return;
     }
     failedConnects++;
     LOG.log(
         failedConnects == 1 ? WARNING : DEBUG,
-        "event=link_connect_failed issuer="
-            + issuer.id()
-            + " error="
-            + e.getClass().getSimpleName());
+        "event=link_connect_failed issuer=" + issuer.id() + " error=" + error);
   }
 
   private void discard(Socket socket) {

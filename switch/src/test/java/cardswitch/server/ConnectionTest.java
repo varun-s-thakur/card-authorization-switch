@@ -5,6 +5,7 @@ import static cardswitch.server.MessageHandler.FaultEffect.NONE;
 import static cardswitch.server.MessageHandler.FaultEffect.RESET;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import cardswitch.iso.IsoMessage;
 import cardswitch.iso.frame.FrameLimits;
@@ -31,7 +32,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntSupplier;
+import java.util.logging.Handler;
 import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -114,6 +118,37 @@ class ConnectionTest {
     peer.sendUntilClosed(TestMessages.requests(5000));
 
     assertClosedBecause(CloseReason.WRITE_TIMEOUT);
+  }
+
+  /** The owner of a link waits for this call before it connects again. */
+  @Test
+  void faultDuringTheClose_stillTellsTheListener() throws IOException {
+    open(SwitchConfig.defaults(), answering(NONE));
+    Handler failing =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            if (record.getMessage().startsWith("event=disconnect ")) {
+              throw new LinkageError("a fault of the test");
+            }
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    Logger logger = Logger.getLogger(Connection.class.getName());
+    logger.addHandler(failing);
+    try {
+      assertThatThrownBy(() -> connection.closeNow(CloseReason.SHUTDOWN))
+          .isInstanceOf(LinkageError.class);
+    } finally {
+      logger.removeHandler(failing);
+    }
+
+    assertThat(cleanUps).as("clean-ups").hasValue(1);
   }
 
   @Test

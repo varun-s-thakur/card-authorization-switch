@@ -4,6 +4,7 @@ import static cardswitch.server.Authorizations.answerTo;
 import static cardswitch.server.Authorizations.refusal;
 import static cardswitch.server.Authorizations.request;
 import static cardswitch.server.Authorizations.with;
+import static cardswitch.server.TestLinks.proven;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -34,12 +35,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @Timeout(60)
 class InFlightTest {
@@ -53,7 +56,7 @@ class InFlightTest {
   private static final Duration SHORT = Duration.ofMillis(1);
 
   private final InFlight inFlight = new InFlight(PLACES);
-  private final InFlight.Requests requests = inFlight.newConnection();
+  private final InFlight.Requests requests = proven(inFlight.newConnection());
   private final ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
 
   @AfterEach
@@ -189,18 +192,92 @@ class InFlightTest {
     assertThat(result(reply)).isEqualTo(new Answered(answer));
   }
 
+  /** An issuer that takes longer than the wait for one echo would never answer the right one. */
   @Test
-  void answerToAnEcho_isComparedWithTheLastEchoOnly() {
-    IsoMessage first = TestMessages.request(1);
-    IsoMessage second = TestMessages.request(2);
-    requests.expectAnswerTo(first);
-    requests.expectAnswerTo(second);
+  void anyOfTheLastThreeEchoes_canBeAnsweredOnce() {
+    List<IsoMessage> echoes = IntStream.rangeClosed(1, 4).mapToObj(TestMessages::request).toList();
+    echoes.forEach(requests::expectAnswerTo);
 
-    assertThat(requests.match(answerTo(first))).isEqualTo(new Match.Unknown());
-    assertThat(requests.match(with(answerTo(second), Field.TRANSMISSION_DATE_TIME, "1223093818")))
-        .isEqualTo(new Match.Mismatched(List.of(Field.TRANSMISSION_DATE_TIME)));
-    assertThat(requests.match(answerTo(second))).isEqualTo(new Match.Matched());
-    assertThat(requests.match(answerTo(second))).isEqualTo(new Match.Unknown());
+    assertThat(requests.match(answerTo(echoes.get(0)))).isEqualTo(new Match.Unknown());
+    for (IsoMessage echo : echoes.subList(1, 4)) {
+      assertThat(requests.match(with(answerTo(echo), Field.TRANSMISSION_DATE_TIME, "1223093818")))
+          .isEqualTo(new Match.Mismatched(List.of(Field.TRANSMISSION_DATE_TIME)));
+      assertThat(requests.match(answerTo(echo))).isEqualTo(new Match.Matched());
+      assertThat(requests.match(answerTo(echo))).isEqualTo(new Match.Unknown());
+    }
+  }
+
+  // Up and down (docs/design.md section 35).
+
+  @Test
+  void beforeAnEchoIsAnswered_thereIsNoPlace() {
+    InFlight.Requests fresh = inFlight.newConnection();
+    IsoMessage echo = TestMessages.request(1);
+    fresh.expectAnswerTo(echo);
+
+    assertNoPlace(fresh);
+    assertThat(fresh.match(answerTo(TestMessages.request(2)))).isEqualTo(new Match.Unknown());
+    assertThat(fresh.match(with(answerTo(echo), Field.TRANSMISSION_DATE_TIME, "1223093818")))
+        .isInstanceOf(Match.Mismatched.class);
+    assertNoPlace(fresh);
+    assertThat(fresh.isProven()).isFalse();
+
+    assertThat(fresh.match(answerTo(echo))).isEqualTo(new Match.Matched());
+
+    // On this thread, which stands for the reader: nobody else had to do anything.
+    assertThat(fresh.isProven()).isTrue();
+    fresh.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow().close();
+    fresh.tryAcquireAdvice(_ -> SendResult.NOT_SENT).orElseThrow().close();
+  }
+
+  private void assertNoPlace(InFlight.Requests connection) {
+    assertThat(connection.tryAcquire(_ -> SendResult.NOT_SENT)).isEmpty();
+    assertThat(connection.tryAcquireAdvice(_ -> SendResult.NOT_SENT)).isEmpty();
+    assertThat(inFlight.freePlaces()).as("free places").isEqualTo(PLACES);
+    assertThat(inFlight.freeAdvicePlaces()).as("free places for an advice").isEqualTo(1);
+  }
+
+  /** The two orders of the first answer and the end of the connection. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void firstEchoAnsweredAroundTheEndOfTheConnection_givesNoPlaceAfterIt(boolean answeredFirst)
+      throws Exception {
+    InFlight.Requests fresh = inFlight.newConnection();
+    IsoMessage echo = TestMessages.request(1);
+    fresh.expectAnswerTo(echo);
+    if (answeredFirst) {
+      assertThat(fresh.match(answerTo(echo))).isEqualTo(new Match.Matched());
+      assertThat(fresh.awaitProvenOrLost(0)).isTrue();
+      assertThat(fresh.awaitLost(0)).isFalse();
+      fresh.linkLost();
+    } else {
+      assertThat(fresh.awaitProvenOrLost(0)).isFalse();
+      fresh.linkLost();
+      assertThat(fresh.awaitProvenOrLost(0)).isTrue();
+      assertThat(fresh.isProven()).as("lost, not proven").isFalse();
+      assertThat(fresh.match(answerTo(echo))).isEqualTo(new Match.Matched());
+    }
+
+    assertThat(fresh.awaitLost(0)).isTrue();
+    assertNoPlace(fresh);
+  }
+
+  @Test
+  void onlyAnAnswerThatMatches_countsAsHeard() throws Exception {
+    long before = requests.lastHeard();
+    Future<IssuerReply> reply = exchange(request(1));
+    requests.expectAnswerTo(TestMessages.request(1));
+
+    var _ = requests.match(answerTo(request(2)));
+    var _ = requests.match(answerTo(TestMessages.request(2)));
+    var _ = requests.match(with(answerTo(request(1)), Field.CURRENCY, "978"));
+    assertThat(requests.lastHeard()).as("unknown and wrong answers").isEqualTo(before);
+
+    assertStillWaiting(reply);
+    long afterThePurchase = requests.lastHeard();
+    assertThat(afterThePurchase - before).as("time from the last match").isPositive();
+    assertThat(requests.match(answerTo(TestMessages.request(1)))).isEqualTo(new Match.Matched());
+    assertThat(requests.lastHeard() - afterThePurchase).as("and to the next").isPositive();
   }
 
   /** Both threads start together, so in some rounds the next echo is sent during the match. */
@@ -246,13 +323,13 @@ class InFlightTest {
   @Test
   void whenEveryPlaceIsTaken_thereIsNone() {
     InFlight two = new InFlight(2);
-    InFlight.Requests connection = two.newConnection();
+    InFlight.Requests connection = proven(two.newConnection());
     Place first = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
     Place second = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
 
     assertThat(connection.tryAcquire(_ -> SendResult.NOT_SENT)).isEmpty();
     // The places are the issuer's: a new connection has no more of them.
-    assertThat(two.newConnection().tryAcquire(_ -> SendResult.NOT_SENT)).isEmpty();
+    assertThat(proven(two.newConnection()).tryAcquire(_ -> SendResult.NOT_SENT)).isEmpty();
 
     first.close();
     first.close();
@@ -265,14 +342,14 @@ class InFlightTest {
   @Test
   void placeForAnAdvice_isApartFromTheOthers() {
     InFlight two = new InFlight(2);
-    InFlight.Requests connection = two.newConnection();
+    InFlight.Requests connection = proven(two.newConnection());
     Place first = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
     Place second = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
     assertThat(two.freePlaces()).as("every place is taken").isZero();
 
     Place advice = connection.tryAcquireAdvice(_ -> SendResult.NOT_SENT).orElseThrow();
     assertThat(connection.tryAcquireAdvice(_ -> SendResult.NOT_SENT)).as("one only").isEmpty();
-    assertThat(two.newConnection().tryAcquireAdvice(_ -> SendResult.NOT_SENT))
+    assertThat(proven(two.newConnection()).tryAcquireAdvice(_ -> SendResult.NOT_SENT))
         .as("one for the issuer, not for the connection")
         .isEmpty();
 
@@ -352,7 +429,7 @@ class InFlightTest {
   @Test
   void deadlineBetweenTheRemovalAndTheHandOver_decidesForBothSides() throws Exception {
     HookedMap map = new HookedMap();
-    InFlight.Requests hooked = inFlight.newConnection(map);
+    InFlight.Requests hooked = proven(inFlight.newConnection(map));
     CountDownLatch removed = new CountDownLatch(1);
     CountDownLatch gaveUp = new CountDownLatch(1);
     map.afterFirstRemove =
@@ -410,7 +487,7 @@ class InFlightTest {
     // The whole close runs after the request decided to wait and before it is in the map. A request
     // that looked at the mark first would miss it, and wait for ever.
     HookedMap map = new HookedMap();
-    InFlight.Requests hooked = inFlight.newConnection(map);
+    InFlight.Requests hooked = proven(inFlight.newConnection(map));
     map.beforePut = hooked::linkLost;
     AtomicInteger sent = new AtomicInteger();
 
@@ -427,7 +504,7 @@ class InFlightTest {
     // The request comes when the closing thread has just emptied the map. A closing thread that
     // set its mark only after that would leave the request waiting.
     HookedMap map = new HookedMap();
-    InFlight.Requests hooked = inFlight.newConnection(map);
+    InFlight.Requests hooked = proven(inFlight.newConnection(map));
     AtomicInteger sent = new AtomicInteger();
     List<IssuerReply> replies = new ArrayList<>();
     try (Place place = hooked.tryAcquire(countingSender(sent)).orElseThrow()) {
@@ -498,7 +575,7 @@ class InFlightTest {
     SplittableRandom random = new SplittableRandom(SEED);
     Map<String, Integer> endings = new ConcurrentHashMap<>();
     List<Future<?>> running = new ArrayList<>();
-    InFlight.Requests connection = inFlight.newConnection();
+    InFlight.Requests connection = proven(inFlight.newConnection());
     for (int stan = 1; stan <= 1000; stan++) {
       InFlight.Requests current = connection;
       IsoMessage request = request(stan);
@@ -515,7 +592,7 @@ class InFlightTest {
       if (random.nextInt(20) == 0) {
         // A reconnect: places of the old connection still count until they are given back.
         connection.linkLost();
-        connection = inFlight.newConnection();
+        connection = proven(inFlight.newConnection());
       }
     }
     for (Future<?> one : running) {

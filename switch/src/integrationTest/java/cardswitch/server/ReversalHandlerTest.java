@@ -142,12 +142,7 @@ class ReversalHandlerTest {
 
   /** Opens the acquirer port and the link, and waits until both are up. */
   private void open() throws IOException {
-    IssuerLinkConfig config =
-        IssuerLinkConfig.builder()
-            .reconnectPause(Duration.ofMillis(5))
-            .echoAfter(LONG)
-            .maxInFlight(PLACES)
-            .build();
+    IssuerLinkConfig config = TestLinks.quick().maxInFlight(PLACES).build();
     links =
         IssuerLinks.open(
             List.of(issuer.address("BANK_A")), config, CLOCK, linkIds::incrementAndGet);
@@ -170,7 +165,7 @@ class ReversalHandlerTest {
             connectionIds::incrementAndGet,
             socket -> {});
     acquirer = Peer.connect(listener.port());
-    atIssuer = issuer.accept();
+    atIssuer = issuer.acceptUp();
     Await.until(
         "the link to be up",
         () -> {

@@ -45,7 +45,7 @@ class SwitchServerTest {
   private final TestClock clock = new TestClock(NOW);
   // The same at every start of a test: what one stored, the next has to read.
   private final PanKeys keys = PanKeys.fromEnvironment(TestKeys.environment(1));
-  private IssuerLinkConfig linkConfig = IssuerLinkConfig.defaults();
+  private IssuerLinkConfig linkConfig = TestLinks.quick().build();
   private TestDatabase database;
   private ScriptedIssuer issuerA;
   private ScriptedIssuer issuerB;
@@ -96,10 +96,10 @@ class SwitchServerTest {
   private void open(Duration drain) throws Exception {
     try (Logs logs = Logs.of(IssuerLink.class)) {
       server = start(drain);
-      atA = issuerA.accept();
-      atB = issuerB.accept();
+      atA = issuerA.acceptUp();
+      atB = issuerB.acceptUp();
       Await.until(
-          "both links to be up", () -> logs.lines(Level.INFO, "event=link_up ").size() == 2);
+          "both links to be up", () -> logs.lines(Level.INFO, "event=issuer_up ").size() == 2);
     }
     acquirer = Peer.connect(server.port());
   }
@@ -246,7 +246,7 @@ class SwitchServerTest {
   @Test
   void stopWithAnAdviceInHand_endsInTime_andTheNextStartSendsItAsARepeat() throws Exception {
     linkConfig =
-        IssuerLinkConfig.builder()
+        TestLinks.quick()
             .answerTimeout(Duration.ofMillis(300))
             .adviceIdlePause(Duration.ofMillis(10))
             .build();
@@ -261,7 +261,7 @@ class SwitchServerTest {
     atB.close();
     acquirer.close();
     linkConfig =
-        IssuerLinkConfig.builder()
+        TestLinks.quick()
             .answerTimeout(Duration.ofSeconds(29))
             .adviceIdlePause(Duration.ofMillis(10))
             .build();
@@ -303,7 +303,7 @@ class SwitchServerTest {
       Await.until("the acquirer", () -> !port.lines(Level.INFO, "event=connect ").isEmpty());
 
       List<String> numbers = new ArrayList<>();
-      links.lines(Level.INFO, "event=link_up ").forEach(line -> numbers.add(connIn(line)));
+      links.lines(Level.INFO, "event=issuer_up ").forEach(line -> numbers.add(connIn(line)));
       port.lines(Level.INFO, "event=connect ").forEach(line -> numbers.add(connIn(line)));
       assertThat(numbers).containsExactlyInAnyOrder("1", "2", "3");
     }

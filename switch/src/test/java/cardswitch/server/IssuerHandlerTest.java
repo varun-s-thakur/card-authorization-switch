@@ -30,7 +30,7 @@ class IssuerHandlerTest {
 
   private static final long CONNECTION = 7;
 
-  private final InFlight.Requests requests = new InFlight(256).newConnection();
+  private final InFlight.Requests requests = TestLinks.proven(new InFlight(256).newConnection());
   private final IssuerHandler handler = new IssuerHandler(requests);
   private final Logs logs = Logs.of(IssuerHandler.class);
 

@@ -4,16 +4,19 @@ import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
 import cardswitch.iso.Field;
 import cardswitch.iso.IsoMessage;
+import cardswitch.iso.Mti;
 import cardswitch.server.Connection.SendResult;
 import cardswitch.server.IssuerReply.NoAnswer;
 import cardswitch.server.IssuerReply.Reason;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeoutException;
@@ -53,6 +56,9 @@ final class InFlight {
 
   /** For the reversal advices of the issuer, which are sent one at a time. */
   static final int ADVICE_PLACES = 1;
+
+  /** Echoes of one connection that can still be answered: as many as may be missed in a row. */
+  static final int ECHOES_REMEMBERED = IssuerLinkConfig.MOST_MISSED_ECHOES;
 
   // Taken without waiting: when none is free, the request is refused.
   private final Semaphore places;
@@ -111,7 +117,10 @@ final class InFlight {
     }
   }
 
-  /** The requests that wait on one connection. */
+  /**
+   * The requests that wait on one connection, and what was heard on it. It gives places from the
+   * first answered echo on, until the link is lost (docs/design.md section 35).
+   */
   final class Requests {
 
     // By STAN. It needs no cap or eviction of its own: every entry belongs to the holder of a
@@ -123,11 +132,21 @@ final class InFlight {
     // sees the other, and no request waits for a link that is gone.
     private volatile boolean linkLost;
 
-    // The last echo sent. One slot, as nothing waits for its answer: the next echo replaces it.
-    // The link thread sets it. The reader clears it only if it is still the one it compared with,
-    // or a late answer would make it forget an echo sent meanwhile.
-    private final AtomicReference<Optional<IsoMessage>> echo =
-        new AtomicReference<>(Optional.empty());
+    // The last echoes sent, the oldest first; one too many pushes the oldest out. The link thread
+    // adds, the reader takes out the one that was answered. Each replaces the whole list with
+    // compare-and-set, so that neither undoes what the other did meanwhile.
+    private final AtomicReference<List<IsoMessage>> echoes = new AtomicReference<>(List.of());
+
+    // The reader sets these three, in this order: the time of the last match, at every match; the
+    // mark of the first answered echo; the latch. Whoever takes a place reads the mark, so the
+    // issuer is up without the link thread. The link thread waits for the latch and reads the mark
+    // after it. The mark is never cleared: linkLost is stronger.
+    private volatile long lastHeard = System.nanoTime();
+    private volatile boolean proven;
+    // Counted down by linkLost too, after its own mark.
+    private final CountDownLatch provenOrLost = new CountDownLatch(1);
+
+    private final CountDownLatch lost = new CountDownLatch(1);
 
     private Requests(ConcurrentMap<String, WaitingRequest> empty) {
       this.waiting = empty;
@@ -137,7 +156,7 @@ final class InFlight {
      * Takes a place. Never waits.
      *
      * @param sender the connection these requests belong to
-     * @return empty if none is free or the connection has ended
+     * @return empty if none is free, the connection has not answered an echo yet, or it has ended
      */
     Optional<Place> tryAcquire(Sender sender) {
       return tryAcquire(places, sender);
@@ -149,7 +168,7 @@ final class InFlight {
     }
 
     private Optional<Place> tryAcquire(Semaphore from, Sender sender) {
-      if (linkLost || !from.tryAcquire()) {
+      if (!proven || linkLost || !from.tryAcquire()) {
         return Optional.empty();
       }
       Optional<Place> taken = Optional.empty();
@@ -167,7 +186,43 @@ final class InFlight {
 
     /** Remembers an echo that is about to be sent, so that its answer is known. */
     void expectAnswerTo(IsoMessage sentEcho) {
-      echo.set(Optional.of(sentEcho));
+      echoes.updateAndGet(before -> {
+        List<IsoMessage> after = new ArrayList<>(before);
+        after.add(sentEcho);
+        return List.copyOf(
+            after.subList(Math.max(0, after.size() - ECHOES_REMEMBERED), after.size()));
+      });
+    }
+
+    /**
+     * When a response last matched, as {@link System#nanoTime()}; before the first one, when the
+     * connection was made.
+     */
+    long lastHeard() {
+      return lastHeard;
+    }
+
+    /** Whether an echo was answered on this connection. It stays true after the end. */
+    boolean isProven() {
+      return proven;
+    }
+
+    /**
+     * Waits until the first echo is answered or the link is lost. {@link #isProven()} tells which.
+     *
+     * @return false if neither happened in that time
+     */
+    boolean awaitProvenOrLost(long nanos) throws InterruptedException {
+      return provenOrLost.await(nanos, NANOSECONDS);
+    }
+
+    /**
+     * Waits until the link is lost.
+     *
+     * @return false if it was not in that time
+     */
+    boolean awaitLost(long nanos) throws InterruptedException {
+      return lost.await(nanos, NANOSECONDS);
     }
 
     /**
@@ -175,10 +230,19 @@ final class InFlight {
      * not block.
      */
     Match match(IsoMessage response) {
-      Optional<IsoMessage> lastEcho = echo.get();
-      if (lastEcho.isPresent() && answers(response, lastEcho.get())) {
-        return matchEcho(lastEcho, response);
+      boolean toAnEcho = response.mti() == Mti.NETWORK_RESPONSE;
+      Match match = toAnEcho ? matchEcho(response) : matchRequest(response);
+      if (match instanceof Match.Matched) {
+        lastHeard = System.nanoTime();
+        if (toAnEcho && !proven) {
+          proven = true;
+          provenOrLost.countDown();
+        }
       }
+      return match;
+    }
+
+    private Match matchRequest(IsoMessage response) {
       Optional<String> stan = response.get(Field.STAN);
       if (stan.isEmpty()) {
         return new Match.Unknown();
@@ -206,22 +270,28 @@ final class InFlight {
           entry.reply.complete(new NoAnswer(Reason.LINK_LOST));
         }
       });
+      provenOrLost.countDown();
+      lost.countDown();
     }
 
     int waiting() {
       return waiting.size();
     }
 
-    private Match matchEcho(Optional<IsoMessage> lastEcho, IsoMessage response) {
-      IsoMessage sent = lastEcho.orElseThrow();
-      if (!response.get(Field.STAN).equals(sent.get(Field.STAN))) {
+    private Match matchEcho(IsoMessage response) {
+      Optional<IsoMessage> sent =
+          echoes.get().stream()
+              .filter(echo -> echo.get(Field.STAN).equals(response.get(Field.STAN)))
+              .findFirst();
+      if (sent.isEmpty()) {
         return new Match.Unknown();
       }
-      List<Field> differences = differences(sent, response);
+      List<Field> differences = differences(sent.get(), response);
       if (!differences.isEmpty()) {
         return new Match.Mismatched(differences);
       }
-      echo.compareAndSet(lastEcho, Optional.empty());
+      echoes.updateAndGet(
+          before -> before.stream().filter(echo -> !echo.equals(sent.get())).toList());
       return new Match.Matched();
     }
   }

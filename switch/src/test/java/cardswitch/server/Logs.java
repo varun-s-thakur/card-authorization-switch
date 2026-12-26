@@ -11,15 +11,24 @@ import java.util.logging.Logger;
 public final class Logs extends Handler implements AutoCloseable {
 
   private final Logger logger;
+  private final Level levelBefore;
   private final List<LogRecord> records = new CopyOnWriteArrayList<>();
 
   private Logs(Logger logger) {
     this.logger = logger;
+    this.levelBefore = logger.getLevel();
   }
 
   public static Logs of(Class<?> type) {
     Logs logs = new Logs(Logger.getLogger(type.getName()));
     logs.logger.addHandler(logs);
+    return logs;
+  }
+
+  /** With the lines that are normally not logged. */
+  public static Logs ofEveryLevel(Class<?> type) {
+    Logs logs = of(type);
+    logs.logger.setLevel(Level.ALL);
     return logs;
   }
 
@@ -47,5 +56,6 @@ public final class Logs extends Handler implements AutoCloseable {
   @Override
   public void close() {
     logger.removeHandler(this);
+    logger.setLevel(levelBefore);
   }
 }

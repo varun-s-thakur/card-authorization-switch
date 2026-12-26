@@ -52,6 +52,8 @@ final class Connection {
     OUTBOUND_FULL,
     WRITE_TIMEOUT,
     FAULT_LIMIT,
+    /** The peer answered no echo. Only a link to an issuer closes for this. */
+    SILENT,
     SHUTDOWN,
     BUG
   }
@@ -146,9 +148,6 @@ final class Connection {
   // One for each message that is worked on later, until the writer takes its answer or until it
   // ends without one. So the answers of such work can't fill the queue.
   private final Semaphore permits;
-  // When a frame was last queued, by any thread. Two at once may store the earlier time last, which
-  // only makes an echo go out a moment sooner than needed.
-  private volatile long lastQueuedAt = System.nanoTime();
   // Touched by the reader thread only.
   private int faultsInARow;
 
@@ -225,11 +224,6 @@ final class Connection {
     return permits.hasQueuedThreads();
   }
 
-  /** How long nothing has been queued to send, since the start if nothing ever was. */
-  long nanosSinceLastSend() {
-    return System.nanoTime() - lastQueuedAt;
-  }
-
   /** Frames waiting for the writer, without the answers of later work. */
   int queuedFrames() {
     return queuedFrames.get();
@@ -290,23 +284,27 @@ final class Connection {
       // Nothing is left to do with the socket; the connection still ends.
       LOG.log(WARNING, "event=close_failed conn=" + id + " error=" + e.getClass().getSimpleName());
     } finally {
-      ScheduledFuture<?> deadline = drainDeadline.get();
-      if (deadline != null) {
-        deadline.cancel(false);
+      try {
+        cleanUp(before.reason().orElse(why));
+      } finally {
+        // Whatever failed above: the owner waits for this, and nobody closes a second time.
+        listener.closed(this);
       }
-      dropQueued();
-      // Whatever is pending: the wake-up may just have been dropped with the rest.
-      offerWakeUp();
-      LOG.log(
-          INFO,
-          "event=disconnect conn="
-              + id
-              + " reason="
-              + before.reason().orElse(why).name().toLowerCase(Locale.ROOT));
-      // Before closed(), so that whoever sees that the connection is gone finds its place free.
-      endWorkIfDone();
-      listener.closed(this);
     }
+  }
+
+  private void cleanUp(CloseReason reason) {
+    ScheduledFuture<?> deadline = drainDeadline.get();
+    if (deadline != null) {
+      deadline.cancel(false);
+    }
+    dropQueued();
+    // Whatever is pending: the wake-up may just have been dropped with the rest.
+    offerWakeUp();
+    LOG.log(
+        INFO, "event=disconnect conn=" + id + " reason=" + reason.name().toLowerCase(Locale.ROOT));
+    // Before closed(), so that whoever sees that the connection is gone finds its place free.
+    endWorkIfDone();
   }
 
   /** The journal says that these answers were given, so the log has to say that they were not. */
@@ -528,7 +526,6 @@ final class Connection {
       // Each entry of this kind holds a permit, and the queue has room for as many.
       throw new IllegalStateException("no room for an answer that holds a permit");
     }
-    lastQueuedAt = System.nanoTime();
     // A close may have emptied the queue just before the offer. Nobody else looks into it then.
     if (phase() == Phase.CLOSED && outbound.remove(entry)) {
       logDropped(answer);
@@ -560,7 +557,6 @@ final class Connection {
       closeNow(CloseReason.OUTBOUND_FULL);
       return SendResult.NOT_SENT;
     }
-    lastQueuedAt = System.nanoTime();
     return SendResult.MAYBE_SENT;
   }
 

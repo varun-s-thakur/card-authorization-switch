@@ -8,6 +8,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 
 /** The links to all issuers, by issuer ID, with the threads and the watchdog they share. */
@@ -28,10 +30,11 @@ final class IssuerLinks implements AutoCloseable {
       IssuerLinkConfig config,
       Clock clock,
       LongSupplier connectionIds,
-      IssuerLink.SocketSetup setup) {
+      IssuerLink.SocketSetup setup,
+      DoubleSupplier random) {
     this.watchdog = new WriteWatchdog(config.connectionLimits().writeTimeout());
     IssuerLink.Shared shared =
-        new IssuerLink.Shared(config, clock, connectionIds, setup, threads, watchdog);
+        new IssuerLink.Shared(config, clock, connectionIds, setup, random, threads, watchdog);
     for (IssuerAddress issuer : issuers) {
       if (links.put(issuer.id(), new IssuerLink(issuer, shared)) != null) {
         throw new IllegalArgumentException("issuer " + issuer.id() + " is given twice");
@@ -60,7 +63,26 @@ final class IssuerLinks implements AutoCloseable {
       Clock clock,
       LongSupplier connectionIds,
       IssuerLink.SocketSetup setup) {
-    IssuerLinks opened = new IssuerLinks(issuers, config, clock, connectionIds, setup);
+    return open(
+        issuers,
+        config,
+        clock,
+        connectionIds,
+        setup,
+        () -> ThreadLocalRandom.current().nextDouble());
+  }
+
+  /**
+   * @param random from 0 to below 1, for the pauses between connects. Called by every link's thread
+   */
+  static IssuerLinks open(
+      List<IssuerAddress> issuers,
+      IssuerLinkConfig config,
+      Clock clock,
+      LongSupplier connectionIds,
+      IssuerLink.SocketSetup setup,
+      DoubleSupplier random) {
+    IssuerLinks opened = new IssuerLinks(issuers, config, clock, connectionIds, setup, random);
     boolean started = false;
     try {
       opened.links.values().forEach(IssuerLink::start);

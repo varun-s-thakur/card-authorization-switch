@@ -6,8 +6,9 @@
 time, before the code. Sections 2 to 9 cover the stack. Sections 10 to 19 cover milestone 1: the switch
 and the acquirer simulator speak ISO 8583 over TCP and prove it with an `0800/0810` echo. Sections 20 to 29
 cover milestone 2: the journal, two issuers, routing and card encryption. Sections 30 to 34 cover milestone 3:
-timeouts, reversals, copies and unfinished rows. Section 19 holds the limits of all milestones. A rule of milestone 3
-holds once the task named beside it (T13 to T16) is done.
+timeouts, reversals, copies and unfinished rows. Sections 35 to 37 cover milestone 4: issuers that are down, back-off, dead letters
+and `requeue`. Section 19 holds the limits of all milestones. A rule of milestone 4 holds once the task named beside it (T19
+to T22) is done.
 
 **Why.** A wrong decision about framing or parsing is cheap to change on paper and expensive to change
 once three processes depend on it. The rejected alternative was to let the code be the documentation:
@@ -21,8 +22,6 @@ code shows what was done, not why, or what was turned down.
   describes no real network's private variant. The limits, timeouts and presence rules are this
   project's own choices.
 - Test cards are generated. Their BINs start with `99`.
-
-Milestone 4 adds back-off, dead letters and outage detection to store-and-forward (SAF).
 
 **Failure modes.** The file and the code drift apart. The check at the end of each task asks whether
 behaviour changed and whether the section changed with it.
@@ -849,8 +848,8 @@ Added in milestone 2:
 | Requests in flight per issuer                  | 256                 | `91` at once                                            | 25      |
 | Wait for an issuer's answer (`answerTimeout`)  | 10 s                | `68` to the acquirer, and an advice (section 30)        | 21, 25  |
 | Connect to an issuer                           | 3 s                 | Try again after the pause                               | 24      |
-| Pause between connects                         | 1 s                 | Try again                                               | 24      |
-| Issuer link: silence before an echo            | 30 s                | Send an echo                                            | 24      |
+| Pause between connects                         | 1 s, until T20      | Try again. From T20: 1 to 8 s, and up to 25% more       | 24, 35  |
+| Issuer link: nothing sent, before an echo      | 30 s, until T20     | Send an echo. From T20: nothing heard for 10 s          | 24, 35  |
 | Issuer link: outbound queue                    | 320 frames          | `NOT_SENT`, and the link closes                         | 24      |
 | Issuer link: idle, frame, write, faults, drain | As above            | As above                                                | 24      |
 | Database connections                           | 10, and 1 to listen | Wait 1 s                                                | 23      |
@@ -879,7 +878,7 @@ Added in milestone 3:
 | SAF workers                                               | 1 thread per issuer             | One advice at a time; the others wait in the table | 31      |
 | SAF worker: pause when the link is down or nothing is due | 1 s                             | Look again                                         | 31      |
 | Wait for an `0430`                                        | 10 s, as for an `0110`          | Again when the next attempt is due                 | 31      |
-| Time between two attempts (also the lease of a claim)     | 30 s                            | Send again as `0421`, without a limit until T21    | 31      |
+| Time between two attempts (also the lease of a claim)     | 30 s                            | Send again as `0421`. T21 adds longer pauses       | 31, 36  |
 | SAF workers: wait for their threads to end                | 500 ms in all, within the 2 s   | Log `event=bug` and go on                          | 31      |
 | Earliest advice after an `0100` without an answer         | 10 s after its field 7          | Stays in the table                                 | 31      |
 | Advices waiting (rows of `saf`)                           | No cap                          | Section 31 says why                                | 31      |
@@ -890,11 +889,32 @@ Added in milestone 3:
 | Sweep: wait for its thread to end                         | 500 ms, within the 2 s          | Log `event=sweep_still_running` and go on          | 34      |
 | `issuer-sim`: requests and reversals remembered           | 100,000                         | Forget the oldest                                  | 29      |
 
-Two of these depend on others. The lease of 30 s must be longer than an attempt with its commits (16 s, or 22 s if the
-database is slow), or an advice could be on its way twice. The 25 s of a copy lie between the 22 s that the first can take
-and the 30 s after which a connection without a free permit closes. Only a first that also loses a race for its row can
-take longer than 25 s (section 33). The last round of an `0400` starts before its 5 s are over and has four database calls
-at most, of 6 s each with the wait for a connection. That makes 29 s, below the 30 s too.
+Added in milestone 4:
+
+| Limit                                               | Value                                    | When it is hit                               | Section |
+| --------------------------------------------------- | ---------------------------------------- | -------------------------------------------- | ------- |
+| Issuer link: nothing heard, before an echo          | 10 s; at once on a new connection        | Send an echo                                 | 35      |
+| Wait for something to be heard after an echo        | 5 s                                      | Counts as missed; send the next              | 35      |
+| Echoes missed in a row                              | 3                                        | Close the link; the issuer is down           | 35      |
+| Echoes that can still be answered                   | The last 3                               | The oldest is forgotten                      | 35      |
+| Pause between connects                              | 1, 2, 4, then 8 s, up to 25% more        | Try again                                    | 35      |
+| Time up after which these pauses start again        | 30 s                                     | The next pause is 1 s                        | 35      |
+| Pause between two attempts of an advice             | 30 s, doubling to 30 min, up to 25% more | Send again as `0421`                         | 36      |
+| Refusals of an advice                               | 10                                       | `DEAD_LETTER`                                | 36      |
+| Attempts without an answer                          | No cap                                   | Section 36 says why                          | 36      |
+| `requeue`: connect, statement, lock, socket         | As for the switch (section 23)           | Exit code 2                                  | 37      |
+| `issuer-sim`: opening the port again after `refuse` | 5 s                                      | `event=listen_failed`, the port stays closed | 29      |
+| `issuer-sim`: a line on standard input              | 64 characters                            | The whole line is an unknown command         | 29      |
+
+Three of these depend on others. 10 s and three times 5 s are 25 s, well below the 120 s of an idle connection. The shortest pause of an
+advice is the lease of the table above, and the random part never shortens it. The first pause between connects is the second that
+section 31 needs between two connections.
+
+Two of the limits of milestone 3 depend on others. The lease of 30 s must be longer than an attempt with its commits (16 s, or
+22 s if the database is slow), or an advice could be on its way twice. The 25 s of a copy lie between the 22 s that the first
+can take and the 30 s after which a connection without a free permit closes. Only a first that also loses a race for its row can
+take longer than 25 s (section 33). The last round of an `0400` starts before its 5 s are over and has four database calls at
+most, of 6 s each with the wait for a connection. That makes 29 s, below the 30 s too.
 
 They fit together like this: an acquirer's client waits 20 s, longer than the 16 s a handler can normally take,
 which is longer than the 10 s an issuer gets. If the replies of the database are slow on their way, the socket
@@ -1239,13 +1259,13 @@ acquirers can use the same one at the same time.
 
 **Behaviour.**
 
-- **Connecting.** One virtual thread per issuer: connect (3 s at most), run the connection until it ends, wait
-  1 s, start again. The start of the switch does not wait for the links. Host and port are read once, at the
-  start; a new issuer needs a restart. More than 64 issuers stop the start with exit code 2, as each one costs
-  threads and a connection. A host name is looked up again for each connect.
-- **Events.** `link_up` at `INFO`. `link_connect_failed` is a `WARNING` for the first failure and `DEBUG` for
-  those that follow it, as an issuer that is away is tried every second. The links share one counter for the
-  numbers of their connections with the acquirer port, so a `conn` names one connection.
+- **Connecting.** One virtual thread per issuer: connect (3 s at most), run the connection until it ends, wait 1 s, start again.
+  From T20 the pauses grow (section 35). The start of the switch does not wait for the links. Host and port are read once, at
+  the start; a new issuer needs a restart. More than 64 issuers stop the start with exit code 2, as each one costs threads and a
+  connection. A host name is looked up again for each connect.
+- **Events.** `link_up` at `INFO`. `link_connect_failed` is a `WARNING` for the first failure and `DEBUG` for those that follow
+  it, as an issuer that is away is tried again and again. T20 adds `issuer_up` and `issuer_down` (section 35). The links share
+  one counter for the numbers of their connections with the acquirer port, so a `conn` names one connection.
 - **The message.** The `0100` to the issuer has the acquirer's fields, but field 11 from the sequence, field 7
   from the switch's clock and field 32 filled to 11 digits. The code that sends gets the exact message back
   later, to compare the answer with.
@@ -1253,8 +1273,9 @@ acquirers can use the same one at the same time.
   - `NOT_SENT`: the link was not open, or its queue was full. The message is in no queue. Certain.
   - `MAYBE_SENT`: it was put in the queue. Even if the link fails before the write, this does not change back.
 - **Keep-alive.** The link sends an echo when it has sent nothing for 30 s, so that neither side reaches the
-  120 s idle limit. An answer is logged at `DEBUG`. Echoes without answers mean nothing until T20. Echoes have
-  a STAN count of their own, take no place in flight, and only the last one sent can be answered.
+  120 s idle limit. An answer is logged at `DEBUG`. Echoes have a STAN count of their own, take no place in flight, and only the
+  last one sent can be answered. T20 changes this: an echo goes out when nothing was _heard_ for 10 s, and three without an answer
+  close the link (section 35).
 - **What an issuer may send:** an `0110` or `0810`, matched as section 25 says; an `0800`, answered like on the
   acquirer port; any other request gets `12`.
 - **Faults.** The same limit of 10 in a row as on the acquirer port, with the same counting (section 14). Ten
@@ -1281,9 +1302,9 @@ acquirers can use the same one at the same time.
 - **A host name that takes long to look up.** The JDK has no limit for a lookup, and closing the socket does not
   end one. It holds up only that issuer's link thread; at shutdown the close goes on after 1 s with
   `event=bug error=link_threads_left_at_shutdown`. An address instead of a name avoids it.
-- **An issuer that accepts and hangs up** gives one attempt a second. Longer pauses come in T18.
+- **An issuer that accepts and hangs up** gives one attempt a second until T20, and then one in 8 to 10 s (section 35).
 - **An issuer that is up but does not answer** fills its 256 places in 10 s. After that its requests get `91`
-  at once. The other issuer has places of its own and is not touched.
+  at once. The other issuer has places of its own and is not touched. From T20 it is down after 25 s (section 35).
 
 **Tests.** `IssuerLinkTest` (T09a), against a scripted issuer: reconnects; `NOT_SENT` when down; `MAYBE_SENT`
 and an early end of the wait when the link breaks after the send; the 10th fault closes it; the echo goes out
@@ -1291,7 +1312,7 @@ with a short interval and not on a busy link; a close ends the waits, the pause 
 writer is a platform thread. An issuer that hangs up at random moments never has a request that was reported as
 `NOT_SENT`. One that ends its output while the writer is stuck never gets the requests behind it (T09b).
 
-**Open questions.** Back-off, and when an issuer counts as down: T18.
+**Open questions.** None. When an issuer counts as down, and the pauses between connects: section 35.
 
 ## 25. Matching an answer to its request
 
@@ -1520,14 +1541,32 @@ not know, which could not show the code `14`.
 - `TestCards.deck(bin, count, seed)` in `iso` gives `count` different 16-digit cards, always the same for the same
   arguments (`java.util.Random`, whose algorithm is part of its documentation).
 - `issuer-sim --port 9001 --bin 99000101 [--bind 127.0.0.1] [--cards 100] [--seed 1] [--balance 1000000]
-[--limit 50000] [--decline-percent 0] [--latency-ms 20] [--slow-percent 0] [--slow-ms 15000]`. Amounts are in
-  minor units. Exit code 2 for wrong arguments or a port that is taken.
+[--limit 50000] [--decline-percent 0] [--latency-ms 20] [--slow-percent 0] [--slow-ms 15000]`. T19 adds `[--drop-percent 0]`.
+  Amounts are in minor units. Exit code 2 for wrong arguments or a port that is taken.
 - **Rules for an `0100`, first match:** card not in the set, `14`; amount above the limit for one purchase, `61`;
   above the balance, `51`; picked by `--decline-percent`, `05`; else `00` with an authorization code, and the
   balance goes down. Check and change of a balance happen under one lock, which the reversals share.
 - **Random choices** (`05`, slow answers) depend on the seed and the RRN, not on the order of arrival, so a run
   can be repeated although requests arrive in any order.
-- An `0800` with field 70 = `301` gets `00`. Other requests get `12`. Outages come in T19.
+- An `0800` with field 70 = `301` gets `00`. Other requests get `12`.
+- **Outages (T19)** are switched while the simulator runs, because its balances and its memory of requests are lost when it ends. A
+  test calls `IssuerSim.outage(...)`; a person types a line into its console:
+
+| Line      | `Outage`  | What the simulator does                                                                                        |
+| --------- | --------- | -------------------------------------------------------------------------------------------------------------- |
+| `refuse`  | `REFUSE`  | Closes its port and all connections. A connect is refused by the system                                        |
+| `hang-up` | `HANG_UP` | Closes all connections. Accepts new ones and closes them at once                                               |
+| `silent`  | `SILENT`  | Keeps and accepts connections, reads and **decides** every request, changes balances, and answers nothing      |
+| `up`      | `NONE`    | Works again. After `refuse` it opens the same port, and tries for 5 s if somebody has taken it in the meantime |
+
+`silent` also drops the answers that were waiting, and answers no echo. It approves purchases that nobody hears of, which is the
+case that reversals exist for. An unknown line is not repeated, as it could be a card number. The end of the input changes nothing, so
+the simulator also runs without a console. Rejected: options with a start time and a length, which can't follow a test or
+a demo; a port for commands, which needs a protocol; ending the program, which loses the balances.
+
+- **Lost answers (T19).** `--drop-percent` loses the answer to that share of the authorizations, and to the first `0420` of a share of
+  the advices, picked apart from each other by the seed and the RRN. The request is decided all the same. An `0421` always gets
+  its answer, or a chosen advice would never end.
 - **Reversals.** An `0420` or `0421` always gets `00`. The simulator remembers its last 100,000 requests by
   fields 11, 7 and 32, and finds the one to undo by field 90. An approved one gives its amount back to the card, **once**,
   however often the advice comes. A declined one changes nothing. An unknown one is remembered as reversed, and an
@@ -1576,7 +1615,8 @@ Two `authorize` runs **at the same time** can still meet on one STAN within a se
 its card or amount differs (section 33), and otherwise the answer of the first. Until T11 every run started at `000001`, and 17 of 20 pairs of runs, one right after the other, lost the second.
 
 **Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizationClientTest`,
-`AuthorizeEndToEndTest` and `CardDataLeakTest` (T10). `ChaosPlanTest` and `ChaosTest` (T16).
+`AuthorizeEndToEndTest` and `CardDataLeakTest` (T10). `ChaosPlanTest` and `ChaosTest` (T16). `OutageSwitchTest` (T19): each kind of
+outage and the way back; lost answers. `OutageTest` (T22).
 The end-to-end test sends 100 mixed transactions over four connections through the real switch, database and
 simulators, all in one JVM, and checks the answers, every column of the journal that comes from a message, and the
 issuers against each other. The leak test
@@ -1593,7 +1633,8 @@ reversed. When every row and advice has its end, the test checks that no RRN was
 answer, that each approval which does not stand is `REVERSED` with one advice `DONE`, that nothing sent after its `0410` got `00`,
 and that each card has lost exactly what stands. It also counts what happened, and each count must be above 0, so a run in
 which, say, nothing timed out fails. A failure names its seed. `-Dfuzz.seed` gives the same plans, cards and
-issuer choices again, but not the same timing. It does not lose an issuer's answer, so an advice that is repeated is not part of it (T19, T22).
+issuer choices again, but not the same timing. T22 adds lost answers of an issuer with `--drop-percent`. Until then an advice that
+is repeated is not part of it.
 
 **Open questions.** None.
 
@@ -1674,7 +1715,7 @@ handler that timed out, which is lost with the process.
 | `id`                       | `bigint`      | Identity                                                                  |
 | `journal_id`               | `bigint`      | Foreign key, **unique**: an authorization is reversed by one advice, ever |
 | `issuer_id`                | `text`        | Foreign key. Copied from the journal for the index                        |
-| `state`                    | `text`        | `PENDING` or `DONE`. T21 adds `DEAD_LETTER`                               |
+| `state`                    | `text`        | `PENDING` or `DONE`. T21 adds `DEAD_LETTER` (section 36)                  |
 | `reason`                   | `text`        | The five of section 30                                                    |
 | `stan`, `transmitted_at`   | text, instant | Fields 11 and 7 of the advice, from `issuer_stan_seq` and the clock       |
 | `attempts`                 | `integer`     | How often it was claimed                                                  |
@@ -1688,7 +1729,8 @@ A partial index `saf_due` on `(issuer_id, next_attempt_at, id)` for `PENDING` ro
   field 38 if there is one, and field 90 with `0100`, `issuer_stan`, `issuer_transmitted_at` and the acquirer ID. Fields 11
   and 7 are those of the `saf` row and are **the same in every repeat**, so a late `0430` to the first attempt also
   confirms it if it arrives while the second waits. The first attempt is an `0420`, every later one an `0421`.
-- **The claim** is one statement. It counts the attempt and moves the next one 30 s ahead, before anything is sent:
+- **The claim** is one statement. It counts the attempt and moves the next one 30 s ahead, before anything is sent. From T21 it moves
+  it further with each attempt (section 36), so every "after 30 s" below then means "after the pause":
 
 ```sql
 WITH due AS (
@@ -1700,9 +1742,9 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
 ```
 
 - **There is no state "being sent".** The 30 s are the lease. If the switch dies after the claim, the row is due again by
-  itself. An attempt takes at most about 16 s with its commits, so an advice is never on its way twice at once. If the
-  switch dies between the claim and the send, the first message the issuer sees is an `0421`. It has to treat it like
-  an `0420`.
+  itself. An attempt takes about 16 s with its commits, 28 s in the worst case (a slow database and a lost race to write down),
+  so an advice is never on its way twice at once. If the switch dies between the claim and the send, the first message the
+  issuer sees is an `0421`. It has to treat it like an `0420`.
 - **The worker** is a virtual thread, `issuer-<id>-saf`. It takes a place at the link, claims, sends, waits up to 10 s
   for the `0430` and starts again. If the link is down, or nothing is due, it waits 1 s. While the link is down it claims
   nothing, so no attempt is counted. A link that is just closing can take one attempt for nothing; the worker then
@@ -1743,12 +1785,14 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
 
 - **An issuer that does not remember** an advice for an unknown request could still hold money in that rare order. The
   switch can't see it: the late `0110` is dropped. Named, not solved.
-- **An advice that is refused for ever** is repeated every 30 s for ever. Back-off, a limit and `DEAD_LETTER` come in T21.
+- **An advice that is refused for ever** is repeated every 30 s until T21, and then becomes a `DEAD_LETTER` (section 36).
 - **The queue has no cap,** on purpose: an advice that is turned away is money held for good. In an outage it
   grows only by what acquirers reverse, at most once for each purchase that was approved before: a request that finds the
   link down gets `91` and needs no advice. An issuer that is up but silent adds at most 256 in 10 s.
-- **The clock jumps ahead and back.** An advice that was claimed in between is due again later by as much.
-- **One at a time is slow** for a silent issuer: 10 s for each advice. T18 decides about more workers.
+- **The clock jumps ahead and back.** An advice that was claimed in between is due again later by as much. Longer pauses do not
+  make it worse (section 36).
+- **One at a time is slow** for a silent issuer: 10 s for each advice. From T20 such an issuer is down after 25 s, so one worker
+  stays enough (section 36).
 
 **Tests.** `SafStoreTest` (T13): two claims at once get different rows; not due, other issuer and `DONE` are not claimed;
 finishing twice changes one row; the claim uses `saf_due`. `SafWorkerTest` (T13), against a scripted issuer: every
@@ -1756,8 +1800,8 @@ field of the `0420`; no `0430`, then an `0421` with the same fields; a restart b
 the table above; a full issuer still gets its advice; nothing is sent before the 10 s; two issuers, one silent.
 `InFlightTest` (T13): the place for the worker is apart from the 256.
 
-**Open questions.** Back-off, the retry cap, dead letters, and when an issuer counts as down: T18. While the database is
-down, each worker logs a failed claim every 1 to 2 s, up to 64 lines a round: T18 decides on fewer.
+**Open questions.** None. Until T21 each worker logs a failed claim every 1 to 2 s while the database is down, up to 64 lines a
+round. Section 36 makes that one line.
 
 ## 32. An acquirer's `0400`
 
@@ -1926,7 +1970,7 @@ message subset has no message.
 | No row                                      | The insert did not commit. Nothing was sent | Nobody. A copy is handled as new                  |
 | `FORWARDED`                                 | It may have reached the issuer              | The sweep, a copy (33) or an `0400` (32)          |
 | `TIMED_OUT`, `REVERSING`                    | There is an advice, by the same commit      | The SAF worker (31). Nothing to do at a start     |
-| `saf` `PENDING`, claimed                    | Sent or not, unknown                        | The SAF worker, when the 30 s are over            |
+| `saf` `PENDING`, claimed                    | Sent or not, unknown                        | The SAF worker, when its pause is over (31, 36)   |
 | `APPROVED`, `DECLINED`, and nobody was told | The commit worked, the answer was lost      | A copy or an `0400`. The switch can't see it (32) |
 
 - **The sweep** changes at most 100 rows in one statement, oldest first, with `FOR UPDATE SKIP LOCKED`, and goes on at once
@@ -1948,7 +1992,7 @@ message subset has no message.
 
 - **A purchase is reversed that never reached the issuer.** Harmless (section 31).
 - **A row that was made with other card keys** (section 22) is timed out like any other, because the sweep doesn't read the card. The
-  SAF worker can't: it logs `event=advice_unreadable` every 30 s, sends nothing and goes on with the others (section 31). The
+  SAF worker can't: it logs `event=advice_unreadable` at each attempt, sends nothing and goes on with the others (section 31). The
   advice stays `PENDING` until the switch runs with the old keys again.
 - **Two switches on one database.** Not supported. The compare-and-sets keep the rows right, but one could time out
   what the other waits for.
@@ -1960,5 +2004,237 @@ alone; more than 100 rows; the sweep against an answer that arrives, forced in b
 a stop while the statement runs.
 `UnfinishedRowsTest` (T15): the statement itself, to the millisecond of the age; oldest first; a locked row is passed by; all or
 none; the query uses its index. `ChaosTest` (T16): slow answers, copies and reversals at random, and the balances agree in the end.
+
+**Open questions.** None.
+
+## 35. When an issuer is up, and what happens while it is down
+
+**Decision.** An issuer is **up** while its connection has answered an echo and has not gone silent since. Otherwise it is
+**down**: its requests get `91` at once and its advices wait. Built in T20.
+
+**Why.** An open connection says little. An issuer can accept and hang up, or accept and never answer, and each time it would
+get up to 256 purchases that all end in a `68` and an advice. One question and one answer settle it. Rejected:
+
+- A number of failed connects before an issuer counts as down. Without a connection nothing can be sent, so the answer is
+  `91` from the first moment anyway.
+- One echo with a longer limit. TCP loses nothing, but an issuer can lose a single answer. A quiet link sends 8,640 echoes a day, so
+  one lost answer in a hundred would take it down about 86 times a day.
+- Counting purchases that timed out. That would also catch an issuer that answers echoes and nothing else, but it stops all
+  purchases because some are slow. See "Failure modes".
+- The state in the database. It would be wrong after a crash and written at each change, and nobody in the switch reads it.
+
+**Behaviour.**
+
+- **Heard** means: a response that matched a waiting request, an advice or an echo. A late or a wrong answer does not count.
+- **A new connection** sends an echo at once. The issuer is up when the first echo is answered, and only then does the link give
+  places, to purchases and to the SAF worker alike.
+- **An echo goes out when nothing was heard for 10 s,** whatever was sent. Until T20 it went out when nothing was _sent_ for 30 s.
+  Under load that never happens, so a silent issuer would never have been asked.
+- **Three misses close the link.** If nothing is heard within 5 s of an echo, the next one goes out. When the third has had its
+  5 s, the connection closes at once with the reason `SILENT`. So a silent issuer is down after **25 s**, and a new connection
+  that answers nothing is given up after 15 s. Anything heard sets the count back to 0.
+- **Any of the last three echoes can be answered,** not only the latest. Otherwise an issuer that takes 7 s for an echo would
+  never answer the right one.
+
+| What happens                                   | Up or down | Requests in flight                  | New requests |
+| ---------------------------------------------- | ---------- | ----------------------------------- | ------------ |
+| The switch starts                              | Down       | None                                | `91`         |
+| The first echo of a connection is answered     | Up         | None                                | Sent         |
+| One or two echoes are missed                   | Still up   | Wait on, 10 s each                  | Sent         |
+| The third echo is missed                       | Down       | End at once with `68` and an advice | `91`         |
+| The connection ends for any other reason       | Down       | The same (section 24)               | `91`         |
+| A connect fails, or its 15 s pass without echo | Still down | None                                | `91`         |
+
+- **`91` needs no reversal.** The request takes no place, so its row starts as `REFUSED` with `91` and no `saf` row (section 27).
+  If the link goes down between the place and the send, `send` says `NOT_SENT`, which gives the same end. If the request may
+  have left, it is a lost link: `TIMED_OUT`, `68` and an advice. A copy of a request that got `91` gets `91` again, also when the issuer
+  is back (section 33): the acquirer tries again with a new trace number.
+- **SAF claims nothing for an issuer that is down,** because the worker takes its place before it claims (section 31). So no attempt
+  is counted, however long the outage is. When the issuer is up, the worker sees it within its pause of 1 s.
+- **Pauses between connects** are 1, 2, 4 and then 8 s, each made longer at random by up to 25%. They start again at 1 s once an
+  issuer has been up for 30 s. The time starts when the old connection has closed. It is never below 1 s, because section 31 needs
+  that second. An issuer that comes back is so noticed within about 10 s, or 13 s if a connect hangs. Rejected: pauses of up to a
+  minute, which would refuse good purchases that much longer to save a few connects.
+- **In memory only.** After a restart every issuer is down until its first echo is answered. The advices are in the database.
+- **Log.** `event=issuer_up` at `INFO`. `event=issuer_down` at `WARNING`, with `reason=silent` or `link_lost`, only if the issuer was
+  up, so an outage is one pair of lines. `link_up` becomes `DEBUG`. A connection that ends before it was up counts as a failed
+  connect: a `WARNING` for the first, `DEBUG` for those that follow until the issuer is up.
+
+**Failure modes.**
+
+- **The 25 s before a silent issuer is down.** Its 256 places fill up to three times, so up to 768 purchases can end with `68` and
+  leave an advice. After that there are no more.
+- **An issuer that answers echoes but no purchases** stays up. It costs at most 256 places at a time, and the others are not
+  touched. The log shows `issuer_timeout` for each. Named, not solved: the switch can't tell it from a slow one.
+- **An issuer that comes and goes.** The pauses grow until it stays up for 30 s, so it gets a new chance every 10 s at most.
+- **All links down at once** is usually the switch's own network. Nothing special happens: all requests get `91`.
+
+**Tests.** `IssuerLinkTest` (T20), against a scripted issuer: no place before the first echo is answered; a silent issuer under
+constant sending goes down after three misses; one answer between them sets the count back; an answer to the first of three
+echoes counts; a wrong and a late answer do not; the pauses grow, stay within their limits and start again; an issuer that
+hangs up never counts as up. `AuthorizationHandlerTest` (T20): `91`, `REFUSED` and no `saf` row while down; `68` and an advice for what
+was in flight. `SafWorkerTest` (T20): `attempts` stays as it is during an outage. `OutageTest` (T22): all of it under load.
+
+**Open questions.** None. Milestone 5 measures whether 25 s is right under load. The console shows the state of each issuer and
+past outages: where it reads them is decided in T36.
+
+## 36. Back-off, the retry cap and dead letters
+
+**Decision.** The pause between two attempts of an advice doubles from 30 s to 30 min. After an issuer has **refused** an advice 10
+times, it becomes a `DEAD_LETTER`: the switch stops and a person has to act. Silence or a lost link never leads to one. Built in T21.
+
+**Why.** An advice is money that an issuer may hold, so giving one up needs a reason, and only the issuer can give it. A code other
+than `00` or `94` says that it has read the advice and will not do it. Silence says nothing. Rejected:
+
+- Counting attempts without an answer too. A silent issuer counts as up for its first 25 s, so a few outages could turn good advices
+  into dead letters, which someone has to put back by hand.
+- No cap, as until T21. An advice that is refused for good is then never seen by anyone.
+- A dead letter at once for codes that look final, such as `12`, `14` or `30`. A fault at the issuer can cause them too, and it
+  may be repaired within the hour.
+
+**Behaviour.**
+
+- **`V6__dead_letters.sql`** adds the state `DEAD_LETTER` and the column `refusals` (`integer`, 0 at first, never above `attempts`).
+  A dead letter has the code of its last refusal in `response_code`, never `00` or `94`.
+- **The back-off is in the claim** (section 31), so it is committed before the send and needs no second statement. The column stays
+  the lease too: the shortest pause is the lease of 30 s, and chance only makes a pause longer. An attempt with its commits takes
+  28 s at most.
+
+```sql
+next_attempt_at = ? + make_interval(secs => least(? * power(2, least(s.attempts, 20)), ?) * ?)
+-- now, 30, 1800, and a random factor from 1.0 to 1.25; attempts as it was before this claim
+```
+
+| Attempt | Pause after it | Time since the first attempt, without the random part |
+| ------- | -------------- | ----------------------------------------------------- |
+| 1       | 30 s           | 0                                                     |
+| 2       | 1 min          | 30 s                                                  |
+| 3       | 2 min          | 1.5 min                                               |
+| 4       | 4 min          | 3.5 min                                               |
+| 5       | 8 min          | 7.5 min                                               |
+| 6       | 16 min         | 15.5 min                                              |
+| 7       | 30 min         | 31.5 min                                              |
+| 8, 9    | 30 min each    | about 1 h, 1.5 h                                      |
+| 10      | 30 min         | about 2 h, or 2.5 h with the longest random parts     |
+
+- **The random part** keeps advices that failed together from coming back together. Tests pass their own source for it.
+- **What counts:**
+
+| Result of an attempt                        | `attempts` | `refusals` | Then                                           |
+| ------------------------------------------- | ---------- | ---------- | ---------------------------------------------- |
+| `0430` with `00` or `94`                    | +1         | Same       | `DONE`                                         |
+| `0430` with another code                    | +1         | +1         | Again after the pause; the 10th: `DEAD_LETTER` |
+| No answer, link lost, not sent, STAN in use | +1         | Same       | Again after the pause, without an end          |
+| The card can't be read                      | +1         | Same       | Again after the pause, without an end          |
+| The switch dies after the claim             | +1         | Same       | Again after the pause, without an end          |
+| The issuer is down (section 35)             | Same       | Same       | Not claimed                                    |
+
+- **A refusal is one statement:** it locks the journal row first, as `finish` does, then changes the `saf` row and adds the history
+  row `advice_refused` or `dead_letter`. It changes nothing unless the row is `PENDING` with the `attempts` of this claim. If the commit
+  fails, the refusal may not be counted, and the issuer is asked once more.
+
+```sql
+WITH held AS (
+  SELECT s.id FROM saf s JOIN journal j ON j.id = s.journal_id WHERE s.id = ? FOR UPDATE OF j),
+refused AS (
+  UPDATE saf s SET refusals = s.refusals + 1, updated_at = ?,
+    state = CASE WHEN s.refusals + 1 >= ? THEN 'DEAD_LETTER' ELSE s.state END,
+    response_code = CASE WHEN s.refusals + 1 >= ? THEN ? END
+  FROM held WHERE s.id = held.id AND s.state = 'PENDING' AND s.attempts = ?
+  RETURNING s.journal_id, s.state, s.refusals)
+INSERT INTO journal_event (journal_id, at, event, detail)
+SELECT journal_id, ?, CASE state WHEN 'DEAD_LETTER' THEN 'dead_letter' ELSE 'advice_refused' END,
+  'refusal ' || refusals || ' with ' || ? FROM refused
+```
+
+- **The journal row does not change.** It stays `TIMED_OUT` or `REVERSING`, because that is still true: the money may be held.
+  Rejected: a state of its own in the journal, which every statement there would have to know. The acquirer has its `68` or its
+  `0410`, and later copies get the same answers as before.
+- **What an operator sees:** `event=dead_letter` at `ERROR` with the issuer, the `saf` row, the journal row (`id`), the number of
+  refusals and the last code; the history of the authorization; and this list. T25 adds the count as a metric, T26 an alert.
+
+```sql
+SELECT s.journal_id, s.issuer_id, s.refusals, s.response_code, s.updated_at,
+  j.state, j.pan_masked, j.amount, j.currency
+FROM saf s JOIN journal j ON j.id = s.journal_id
+WHERE s.state = 'DEAD_LETTER' ORDER BY s.updated_at;
+```
+
+- **One worker for each issuer stays.** An advice took 10 s each only while an issuer was silent, and such an issuer is now down after
+  25 s. More workers would need more places in flight and a rule for their number, for a case that has gone. Milestone 5 measures.
+- **A database that is down** is one line and not one for each worker. The first claim that fails is an `ERROR`, as today. Until
+  a claim succeeds again, those of all workers are `DEBUG`; then `event=claims_work_again` says how many failed. The sweep still logs
+  its failure every 10 s, so the log shows that it goes on.
+
+**Failure modes.**
+
+- **An issuer that answers echoes and purchases but never an advice.** The advice is repeated every 30 to 37.5 min without an
+  end, and never becomes a dead letter. Each attempt is a `WARNING` with its number. T25 adds the age of the oldest advice as a
+  metric, and T26 an alert on it.
+- **An issuer that refuses everything for over two hours,** for example with `96` while its own database is down. That is a real answer,
+  so its advices become dead letters. Each needs a `requeue`.
+- **An advice waits after its fault is repaired,** up to 37.5 min. After an outage this is rare, as waiting for an issuer that is
+  down counts no attempt.
+- **A clock that jumped ahead and back** leaves an advice due late by as much. The back-off does not add to it. Named, not solved: it
+  needs a clock that is wrong by minutes.
+- **Other card keys** (section 22) stop an advice until the switch runs with the old ones, and up to 37.5 min longer. It is no
+  dead letter: one start with wrong keys would make one of every advice.
+
+**Tests.** `MigrationTest` (T21): each new constraint. `SafStoreTest` (T21): the pause after each attempt, with the smallest and the
+largest random part, never below the lease; the 10th refusal and not the 9th; an attempt that is not the current one counts
+nothing; the claim still uses `saf_due`; a dead letter is not claimed. `SafWorkerTest` (T21): each row of the table above; a dead
+letter does not hold up the next advice; one `ERROR` line for several workers without a database. `OutageTest` (T22): no dead letter
+after an outage.
+
+**Open questions.** None.
+
+## 37. `requeue`: putting a dead letter back
+
+**Decision.** `switch requeue <id>` puts one dead letter back in the queue. It is a short run of the switch program that changes the
+row in the database, and it is safe beside a running switch. Built in T21.
+
+**Why.** After a repair at the issuer, someone has to say "try again", and that should leave a trace. Rejected: a port on the
+switch for such commands, which is a new way in that needs a login; `UPDATE` by hand, which forgets the check of the state and the
+history; putting dead letters back at each start, which hides them.
+
+**Behaviour.**
+
+- **`<id>`** is the `id` of the journal row, as in `event=dead_letter` and in the list of section 36. One for each run.
+- **Who runs it:** whoever has `DB_URL`, `DB_USER` and `DB_PASSWORD`. The card keys are not needed, and there is no other login. The
+  console only shows the command (milestone 7).
+- **What it does** is one statement, which locks the journal row first. The advice is due at once. Its `refusals` start again at 0 and
+  its `attempts` at 1, so the pauses start again too and the next message is still an `0421`. `1` and not `0`, because the
+  issuer has seen this advice before. The history keeps the old numbers.
+
+```sql
+WITH held AS (
+  SELECT s.id FROM saf s JOIN journal j ON j.id = s.journal_id WHERE j.id = ? FOR UPDATE OF j),
+back AS (
+  UPDATE saf s SET state = 'PENDING', attempts = 1, refusals = 0, response_code = NULL,
+    next_attempt_at = ?, updated_at = ?
+  FROM held WHERE s.id = held.id AND s.state = 'DEAD_LETTER'
+  RETURNING s.journal_id, old.attempts, old.refusals, old.response_code)
+INSERT INTO journal_event (journal_id, at, event, detail)
+SELECT journal_id, ?, 'requeued', 'after ' || attempts || ' attempts and ' || refusals
+  || ' refusals, the last with ' || response_code FROM back
+```
+
+- **Safe beside a running switch.** No worker holds a dead letter: it became one at the end of an attempt. The worker finds the
+  row within 1 s if the issuer is up. If no switch runs, the next one sends it. Of two runs at once, one changes nothing.
+- **It never migrates.** It opens one connection with the limits of section 23, without the pool and without Flyway. A command that
+  is newer than the running switch must not change the tables under it. If a column is missing, it ends with exit code 2.
+- **Exit codes** as in section 16: `0` queued again; `1` not a dead letter, and it says what it found (`PENDING`, `DONE` or no
+  advice); `2` wrong arguments, or the database can't be used. An unknown commit is `2`, with the advice to run it again.
+- **The argument is not repeated** if it can't be read or finds no row, as it could be a card number (section 29).
+
+**Failure modes.**
+
+- **The issuer still refuses it.** After 10 more refusals, about two hours, it is a dead letter again.
+- **Many dead letters** need one run each. A loop over the list of section 36 does it. A command for a whole issuer is left out until
+  someone needs it.
+
+**Tests.** `RequeueTest` (T21): a dead letter is sent again as an `0421` by a switch that is running, and ends as `DONE`;
+`PENDING`, `DONE` and an unknown id change nothing and give `1`; two at once; a history row; nothing is migrated in an empty
+database; the argument is never printed. `SwitchMainTest` (T21): the arguments and the exit codes.
 
 **Open questions.** None.

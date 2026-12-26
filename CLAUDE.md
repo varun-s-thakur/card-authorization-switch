@@ -10,7 +10,8 @@ worker for each issuer sends as `0420` and then `0421` until the issuer confirms
 answer of the first, and a used key with other content gets `94` (T14). An acquirer's `0400` undoes its `0100` in any state,
 also if it comes first, and gets `00` once that is stored; a sweep finishes rows left `FORWARDED` (T15). `ChaosTest` mixes
 all of this at random and compares the balances (T16). Milestones 1 to 3 are done and reviewed (milestone 3: design sections
-30 to 34). Next is milestone 4, outages, with its design in T18. Current task: `.claude/plans/current-task.json`.
+30 to 34). Milestone 4, outages, is designed (sections 35 to 37) and gets built in T19 to T22. Current task:
+`.claude/plans/current-task.json`.
 
 ## Stack and modules
 

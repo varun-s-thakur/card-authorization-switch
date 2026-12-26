@@ -1568,19 +1568,31 @@ authorize ok: 1/1 answered, 1 approved
   start and stop the switch once, run `demo/routes.sql` (running it again changes nothing), start the two
   simulators, start the switch, then `authorize` with `--bin 99000101` and with `--bin 99000201`.
 
-**Failure modes.** A request that is sent twice lowers the balance twice. That is wanted: T16 finds double sends that way.
-The simulator notices it, logs `event=request_seen_before` and counts it for tests, but decides it as before.
+**Failure modes.** A request that is sent twice lowers the balance twice. That is wanted: `ChaosTest` finds double sends that way.
+The simulator notices it, logs `event=request_seen_before` and counts it for tests, but decides it as before. It knows a
+request by the switch's own STAN. A switch that forwards a **copy** gives it a new one, so the count stays 0; tests look for an
+RRN that was decided twice.
 Two `authorize` runs **at the same time** can still meet on one STAN within a second. The later request then gets `94` if
 its card or amount differs (section 33), and otherwise the answer of the first. Until T11 every run started at `000001`, and 17 of 20 pairs of runs, one right after the other, lost the second.
 
 **Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizationClientTest`,
-`AuthorizeEndToEndTest` and `CardDataLeakTest` (T10).
+`AuthorizeEndToEndTest` and `CardDataLeakTest` (T10). `ChaosPlanTest` and `ChaosTest` (T16).
 The end-to-end test sends 100 mixed transactions over four connections through the real switch, database and
 simulators, all in one JVM, and checks the answers, every column of the journal that comes from a message, and the
 issuers against each other. The leak test
 runs the same mix, refused and dropped messages and two database errors, with every logger at its finest level, and
 searches the log and every column for each card, its Base64 and its hex. The database driver logs query parameters
 at that level, so a card number passed to a query shows up in the log even if no column keeps it.
+
+`ChaosTest` plays 400 transactions over 16 pairs of connections, with 5% declines and 10% slow answers (4 s, for an answer
+timeout of 2 s). One seed draws the kind of each: sent once; sent again on the same or on another connection; connection
+closed before the answer is read, then a copy or an `0400`; an `0400` after the answer, before the `0100`, or while that waits.
+`ChaosAcquirer` keeps to the protocol and to the rule of section 32: a purchase stands only if it got `00` and was never
+reversed. When every row and advice has its end, the test checks that no RRN was decided twice, that every request and copy got its
+answer, that each approval which does not stand is `REVERSED` with one advice `DONE`, that nothing sent after its `0410` got `00`,
+and that each card has lost exactly what stands. It also counts what happened, and each count must be above 0, so a run in
+which, say, nothing timed out fails. A failure names its seed. `-Dfuzz.seed` gives the same plans, cards and
+issuer choices again, but not the same timing. It does not lose an issuer's answer, so an advice that is repeated is not part of it (T19, T22).
 
 **Open questions.** None.
 

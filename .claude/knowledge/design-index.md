@@ -29,12 +29,12 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 16  | Echo and the milestone 1 demo        | 657-703   | `EchoClient`, the `acquirer-sim echo` command and its exit codes                                     |
 | 17  | Card numbers: masking and test cards | 705-740   | Anything that holds, prints or generates a card number                                               |
 | 18  | Modules and public types             | 742-810   | Creating a class or package; module dependencies                                                     |
-| 19  | Limits and timeouts                  | 812-947   | Adding or changing any limit, queue or timeout                                                       |
-| 20  | Journal schema                       | 949-1035  | T07; any migration, table or column; T13, T15, T36                                                   |
-| 21  | States of an authorization           | 1037-1126 | T07, T09b, T13; any state change, what is sent after which commit, failed commits                    |
-| 22  | Card numbers at rest                 | 1128-1172 | T07; keys, encryption, HMAC, `.env.example`                                                          |
-| 23  | Database access                      | 1174-1247 | T07; pool, time limits, new libraries of milestone 2, migrations at the start                        |
-| 24  | Issuer links                         | 1249-1315 | T09a; connecting, what `send` reports, keep-alive echo, faults of an issuer; T20                     |
+| 19  | Limits and timeouts                  | 812-948   | Adding or changing any limit, queue or timeout                                                       |
+| 20  | Journal schema                       | 950-1036  | T07; any migration, table or column; T13, T15, T36                                                   |
+| 21  | States of an authorization           | 1038-1127 | T07, T09b, T13; any state change, what is sent after which commit, failed commits                    |
+| 22  | Card numbers at rest                 | 1129-1173 | T07; keys, encryption, HMAC, `.env.example`                                                          |
+| 23  | Database access                      | 1175-1248 | T07; pool, time limits, new libraries of milestone 2, migrations at the start                        |
+| 24  | Issuer links                         | 1250-1315 | T09a; connecting, what `send` reports, keep-alive echo, faults of an issuer; T20                     |
 | 25  | Matching an answer                   | 1317-1373 | T09a; in-flight map, its cap, late and mismatched answers; T13                                       |
 | 26  | Routing by card range                | 1375-1418 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                                              |
 | 27  | Handling an authorization            | 1420-1499 | T09b; order of the steps, handler threads, half-close, shutdown order                                |
@@ -45,6 +45,6 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 32  | An acquirer's `0400`                 | 1817-1901 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`                    |
 | 33  | Copies of a request                  | 1903-1965 | T14; a copy in flight, a copy after the end, a reused key with other content                         |
 | 34  | Unfinished rows                      | 1967-2019 | T15; crash, failed commit, the sweep and its index                                                   |
-| 35  | When an issuer is up or down         | 2021-2090 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects      |
-| 36  | Back-off and dead letters            | 2092-2200 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down |
-| 37  | `requeue`                            | 2202-2251 | T21; the command, its statement, exit codes                                                          |
+| 35  | When an issuer is up or down         | 2021-2100 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects      |
+| 36  | Back-off and dead letters            | 2102-2210 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down |
+| 37  | `requeue`                            | 2212-2261 | T21; the command, its statement, exit codes                                                          |

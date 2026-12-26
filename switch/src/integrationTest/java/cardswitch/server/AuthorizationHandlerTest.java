@@ -129,18 +129,23 @@ class AuthorizationHandlerTest {
 
   /** Opens the acquirer port and the link, and waits until both are up. */
   private void open(Duration answerTimeout) throws IOException {
-    openWithoutLink(answerTimeout);
-    atIssuer = issuer.accept();
+    open(answerTimeout, TestLinks.quick());
+  }
+
+  private void open(Duration answerTimeout, IssuerLinkConfig.Builder linkConfig)
+      throws IOException {
+    openWithoutLink(answerTimeout, linkConfig);
+    atIssuer = issuer.acceptUp();
     awaitLink();
   }
 
   private void openWithoutLink(Duration answerTimeout) throws IOException {
-    IssuerLinkConfig config =
-        IssuerLinkConfig.builder()
-            .reconnectPause(Duration.ofMillis(5))
-            .echoAfter(LONG)
-            .maxInFlight(PLACES)
-            .build();
+    openWithoutLink(answerTimeout, TestLinks.quick());
+  }
+
+  private void openWithoutLink(Duration answerTimeout, IssuerLinkConfig.Builder linkConfig)
+      throws IOException {
+    IssuerLinkConfig config = linkConfig.maxInFlight(PLACES).build();
     links =
         IssuerLinks.open(
             List.of(issuer.address("BANK_A")), config, CLOCK, linkIds::incrementAndGet);
@@ -379,6 +384,51 @@ class AuthorizationHandlerTest {
     openWithoutLink(LONG);
 
     assertRefusedByTheSwitch(newRequest(), "91", "BANK_A");
+  }
+
+  /** An open connection is not enough. One answered echo is, and then the next request goes out. */
+  @Test
+  void issuerThatHasAnsweredNoEcho_gives91_withoutAnAdvice() throws Exception {
+    openWithoutLink(LONG);
+    atIssuer = issuer.accept();
+    IsoMessage echo = atIssuer.receive().orElseThrow();
+    IsoMessage refused = newRequest();
+
+    assertRefusedByTheSwitch(refused, "91", "BANK_A");
+    assertThat(advices(refused)).isEmpty();
+    assertIssuerGotNothing();
+
+    atIssuer.send(answerTo(echo));
+    awaitLink();
+    acquirer.send(refused);
+    assertThat(acquirer.receive().orElseThrow().responseCode())
+        .as("a copy of the refused request")
+        .contains(ResponseCode.ISSUER_UNAVAILABLE);
+    IsoMessage next = newRequest();
+    acquirer.send(next);
+    approve(atIssuer.receive().orElseThrow());
+    assertThat(acquirer.receive().orElseThrow().responseCode()).contains(ResponseCode.APPROVED);
+    assertThat(row(next)).containsEntry("state", "APPROVED");
+  }
+
+  /** What may have left is reversed; what comes after that never leaves. */
+  @Test
+  void issuerThatGoesSilent_gives68ToWhatIsInFlight_andThen91() throws Exception {
+    // Long enough for a slow insert before the first echo.
+    open(LONG, TestLinks.quick().echoAfter(Duration.ofSeconds(3)).echoWait(Duration.ofMillis(300)));
+    IsoMessage request = newRequest();
+    acquirer.send(request);
+    IsoMessage received = atIssuer.receive().orElseThrow();
+    while (received.mti() == Mti.NETWORK_REQUEST) {
+      received = atIssuer.receive().orElseThrow();
+    }
+
+    // The wait for its answer would last for minutes, so only the end of the link can end it.
+    assertTimedOut(request, "link_lost");
+
+    IsoMessage next = newRequest();
+    assertRefusedByTheSwitch(next, "91", "BANK_A");
+    assertThat(advices(next)).isEmpty();
   }
 
   /** A route to an issuer that was added after the start. */
@@ -675,8 +725,9 @@ class AuthorizationHandlerTest {
       try (Logs link = Logs.of(IssuerLink.class)) {
         atIssuer.hangUp();
         // The new connection shows that the old one, on which the place was taken, has ended.
-        atIssuer = issuer.accept();
-        Await.until("the link to be up", () -> !link.all().isEmpty());
+        atIssuer = issuer.acceptUp();
+        Await.until(
+            "the link to be up", () -> !link.lines(Level.INFO, "event=issuer_up ").isEmpty());
       }
       holder.rollback();
     }

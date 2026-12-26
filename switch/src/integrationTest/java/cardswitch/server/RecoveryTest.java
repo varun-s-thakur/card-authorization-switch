@@ -99,13 +99,13 @@ class RecoveryTest {
                   .socketTimeout(Duration.ofSeconds(50))
                   .build(),
               keys,
-              IssuerLinkConfig.builder()
+              TestLinks.quick()
                   .answerTimeout(Duration.ofSeconds(29))
                   .adviceIdlePause(Duration.ofMillis(5))
                   .build(),
               clock);
-      atIssuer = issuer.accept();
-      Await.until("the link", () -> !link.lines(Level.INFO, "event=link_up ").isEmpty());
+      atIssuer = issuer.acceptUp();
+      Await.until("the link", () -> !link.lines(Level.INFO, "event=issuer_up ").isEmpty());
     }
     acquirer = Peer.connect(server.port());
   }

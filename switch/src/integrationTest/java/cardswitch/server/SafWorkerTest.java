@@ -134,9 +134,7 @@ class SafWorkerTest {
 
   private void openLinks(Duration answerTimeout) throws IOException {
     config =
-        IssuerLinkConfig.builder()
-            .reconnectPause(Duration.ofMillis(5))
-            .echoAfter(LONG)
+        TestLinks.quick()
             .maxInFlight(1)
             .answerTimeout(answerTimeout)
             .adviceLease(LEASE)
@@ -148,8 +146,8 @@ class SafWorkerTest {
             config,
             clock,
             connectionIds::incrementAndGet);
-    atA = issuerA.accept();
-    atB = issuerB.accept();
+    atA = issuerA.acceptUp();
+    atB = issuerB.acceptUp();
     for (String issuer : List.of("BANK_A", "BANK_B")) {
       Await.until(
           "the link to " + issuer,
@@ -391,7 +389,7 @@ class SafWorkerTest {
     atA.hangUp();
     awaitLine("advice_unanswered");
     assertThat(logs.all()).containsExactly(line("advice_unanswered", id, 1) + " reason=link_lost");
-    atA = issuerA.accept();
+    atA = issuerA.acceptUp();
     clock.advance(LEASE);
     IsoMessage second = atA.receive().orElseThrow();
     atA.send(answerTo(second));
@@ -434,13 +432,44 @@ class SafWorkerTest {
     assertThat(advice(waiting)).containsEntry("attempts", "0").containsEntry("state", "PENDING");
   }
 
+  /** It can be reached, but nobody knows whether it hears anything. */
+  @Test
+  void whileTheIssuerAnswersNoEcho_noAttemptIsCounted_andThenTheAdviceGoesOut() throws Exception {
+    openLinks(LONG);
+    atA.hangUp();
+    atA = issuerA.accept();
+    IsoMessage echo = atA.receive().orElseThrow();
+    long id = timedOut("BANK_A");
+    AtomicLong looks = new AtomicLong();
+    workers =
+        SafWorkers.start(
+            List.of(
+                worker(
+                    "BANK_A",
+                    () -> {
+                      looks.incrementAndGet();
+                      return links.get("BANK_A").orElseThrow().tryAcquireAdvice();
+                    })));
+    Await.until("the worker to look again", () -> looks.get() >= 3);
+    assertThat(advice(id)).containsEntry("attempts", "0").containsEntry("state", "PENDING");
+    atA.assertNothingArrivesFor(QUIET);
+
+    atA.send(answerTo(echo));
+
+    IsoMessage sent = atA.receive().orElseThrow();
+    assertThat(sent.mti()).as("the first attempt").isEqualTo(Mti.REVERSAL_ADVICE);
+    assertThat(advice(id)).containsEntry("attempts", "1");
+    atA.send(answerTo(sent));
+    awaitReversed(id);
+  }
+
   /** A link that is closing still gives a place for a moment. */
   @Test
   void adviceThatNeverLeft_staysInTheQueue_andTheNextOneIsNotClaimed() throws Exception {
     config = IssuerLinkConfig.builder().adviceIdlePause(LONG).build();
     long id = timedOut("BANK_A");
     long next = timedOut("BANK_A");
-    InFlight.Requests closing = new InFlight(1).newConnection();
+    InFlight.Requests closing = TestLinks.proven(new InFlight(1).newConnection());
     CountDownLatch askedAgain = new CountDownLatch(2);
     SafWorker worker =
         worker(

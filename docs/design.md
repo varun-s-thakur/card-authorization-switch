@@ -848,8 +848,8 @@ Added in milestone 2:
 | Requests in flight per issuer                  | 256                 | `91` at once                                            | 25      |
 | Wait for an issuer's answer (`answerTimeout`)  | 10 s                | `68` to the acquirer, and an advice (section 30)        | 21, 25  |
 | Connect to an issuer                           | 3 s                 | Try again after the pause                               | 24      |
-| Pause between connects                         | 1 s, until T20      | Try again. From T20: 1 to 8 s, and up to 25% more       | 24, 35  |
-| Issuer link: nothing sent, before an echo      | 30 s, until T20     | Send an echo. From T20: nothing heard for 10 s          | 24, 35  |
+| Pause between connects                         | 1 to 8 s            | Try again; the table of milestone 4 has the steps       | 24, 35  |
+| Issuer link: nothing heard, before an echo     | 10 s                | Send an echo; the table of milestone 4 has the rest     | 24, 35  |
 | Issuer link: outbound queue                    | 320 frames          | `NOT_SENT`, and the link closes                         | 24      |
 | Issuer link: idle, frame, write, faults, drain | As above            | As above                                                | 24      |
 | Database connections                           | 10, and 1 to listen | Wait 1 s                                                | 23      |
@@ -927,8 +927,9 @@ The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `Iss
 The waits for something to stop, a copy's wait, the rounds and time of an `0400`, the 64 issuers and the limits of `acquirer-sim` are constants or option
 limits.
 The configs refuse a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
-count of 0. `IssuerLinkConfig` also refuses a queue that is not longer than the requests in flight and one advice, and a
-lease that is not longer than the wait for an answer.
+count of 0. `IssuerLinkConfig` also refuses a queue without room for the requests in flight, one advice and three echoes, a
+lease that is not longer than the wait for an answer, a longest pause between connects below the first, and an idle limit that
+is not longer than the silence before an echo and the three waits after it.
 Only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
@@ -936,7 +937,7 @@ listener. The lookup of an issuer's host name has only the system's limit (secti
 limit: the operator writes them, a row costs a few dozen bytes, and a read that takes over 2 s is cancelled.
 
 **Failure modes.** The idle timeout must be longer than the time between a peer's echoes, or a healthy
-quiet link closes. The switch sends echoes on its issuer links from T09a. On the acquirer port no peer does yet.
+quiet link closes. The switch sends echoes on its issuer links. On the acquirer port no peer does yet.
 
 **Tests.** Each limit is tested where its section says.
 
@@ -1259,12 +1260,12 @@ acquirers can use the same one at the same time.
 
 **Behaviour.**
 
-- **Connecting.** One virtual thread per issuer: connect (3 s at most), run the connection until it ends, wait 1 s, start again.
-  From T20 the pauses grow (section 35). The start of the switch does not wait for the links. Host and port are read once, at
+- **Connecting.** One virtual thread per issuer: connect (3 s at most), run the connection until it ends, wait, start again.
+  The pauses grow from 1 s to 8 s (section 35). The start of the switch does not wait for the links. Host and port are read once, at
   the start; a new issuer needs a restart. More than 64 issuers stop the start with exit code 2, as each one costs threads and a
   connection. A host name is looked up again for each connect.
-- **Events.** `link_up` at `INFO`. `link_connect_failed` is a `WARNING` for the first failure and `DEBUG` for those that follow
-  it, as an issuer that is away is tried again and again. T20 adds `issuer_up` and `issuer_down` (section 35). The links share
+- **Events.** `issuer_up` and `issuer_down` (section 35). `link_connect_failed` is a `WARNING` for the first failure and `DEBUG` for
+  those that follow it, as an issuer that is away is tried again and again. `link_up` and `link_pause` are `DEBUG`. The links share
   one counter for the numbers of their connections with the acquirer port, so a `conn` names one connection.
 - **The message.** The `0100` to the issuer has the acquirer's fields, but field 11 from the sequence, field 7
   from the switch's clock and field 32 filled to 11 digits. The code that sends gets the exact message back
@@ -1272,10 +1273,9 @@ acquirers can use the same one at the same time.
 - **What `send` reports.** Rule 2 needs to know whether a message left:
   - `NOT_SENT`: the link was not open, or its queue was full. The message is in no queue. Certain.
   - `MAYBE_SENT`: it was put in the queue. Even if the link fails before the write, this does not change back.
-- **Keep-alive.** The link sends an echo when it has sent nothing for 30 s, so that neither side reaches the
-  120 s idle limit. An answer is logged at `DEBUG`. Echoes have a STAN count of their own, take no place in flight, and only the
-  last one sent can be answered. T20 changes this: an echo goes out when nothing was _heard_ for 10 s, and three without an answer
-  close the link (section 35).
+- **Echoes.** The link sends one at once on a new connection, and then when it has heard nothing for 10 s. That keeps both sides from
+  the 120 s idle limit, and three without an answer close the link (section 35). An answer is logged at `DEBUG`. Echoes have a STAN
+  count of their own and take no place in flight. Any of the last three can be answered.
 - **What an issuer may send:** an `0110` or `0810`, matched as section 25 says; an `0800`, answered like on the
   acquirer port; any other request gets `12`.
 - **Faults.** The same limit of 10 in a row as on the acquirer port, with the same counting (section 14). Ten
@@ -1302,13 +1302,13 @@ acquirers can use the same one at the same time.
 - **A host name that takes long to look up.** The JDK has no limit for a lookup, and closing the socket does not
   end one. It holds up only that issuer's link thread; at shutdown the close goes on after 1 s with
   `event=bug error=link_threads_left_at_shutdown`. An address instead of a name avoids it.
-- **An issuer that accepts and hangs up** gives one attempt a second until T20, and then one in 8 to 10 s (section 35).
+- **An issuer that accepts and hangs up** gives one attempt in 8 to 10 s once the pauses have grown (section 35).
 - **An issuer that is up but does not answer** fills its 256 places in 10 s. After that its requests get `91`
-  at once. The other issuer has places of its own and is not touched. From T20 it is down after 25 s (section 35).
+  at once. The other issuer has places of its own and is not touched. After 25 s it is down (section 35).
 
 **Tests.** `IssuerLinkTest` (T09a), against a scripted issuer: reconnects; `NOT_SENT` when down; `MAYBE_SENT`
-and an early end of the wait when the link breaks after the send; the 10th fault closes it; the echo goes out
-with a short interval and not on a busy link; a close ends the waits, the pause and a connect under way. The
+and an early end of the wait when the link breaks after the send; the 10th fault closes it; an echo goes out
+after each silence and not on a link that hears answers; a close ends the waits, the pause and a connect under way. The
 writer is a platform thread. An issuer that hangs up at random moments never has a request that was reported as
 `NOT_SENT`. One that ends its output while the writer is stuck never gets the requests behind it (T09b).
 
@@ -1327,7 +1327,7 @@ old request could meet a new one with the same STAN.
 **Behaviour.**
 
 1. Before the journal insert, the handler takes one of 256 **places** of that issuer (a semaphore, no
-   waiting). None free: `REFUSED` with `91`. The SAF worker has one place apart from these (section 31).
+   waiting). None free, or the issuer is down (section 35): `REFUSED` with `91`. The SAF worker has one place apart from these (section 31).
 2. After the insert has committed, it puts its entry in the map, then sends.
 3. The link's reader thread takes the entry **out** of the map when an answer matches, and hands the answer
    over. It never touches the database.
@@ -1802,7 +1802,7 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
   link down gets `91` and needs no advice. An issuer that is up but silent adds at most 256 in 10 s.
 - **The clock jumps ahead and back.** An advice that was claimed in between is due again later by as much. Longer pauses do not
   make it worse (section 36).
-- **One at a time is slow** for a silent issuer: 10 s for each advice. From T20 such an issuer is down after 25 s, so one worker
+- **One at a time is slow** for a silent issuer: 10 s for each advice. Such an issuer is down after 25 s, so one worker
   stays enough (section 36).
 
 **Tests.** `SafStoreTest` (T13): two claims at once get different rows; not due, other issuer and `DONE` are not claimed;
@@ -2021,7 +2021,7 @@ none; the query uses its index. `ChaosTest` (T16): slow answers, copies and reve
 ## 35. When an issuer is up, and what happens while it is down
 
 **Decision.** An issuer is **up** while its connection has answered an echo and has not gone silent since. Otherwise it is
-**down**: its requests get `91` at once and its advices wait. Built in T20.
+**down**: its requests get `91` at once and its advices wait.
 
 **Why.** An open connection says little. An issuer can accept and hang up, or accept and never answer, and each time it would
 get up to 256 purchases that all end in a `68` and an advice. One question and one answer settle it. Rejected:
@@ -2039,11 +2039,17 @@ get up to 256 purchases that all end in a `68` and an advice. One question and o
 - **Heard** means: a response that matched a waiting request, an advice or an echo. A late or a wrong answer does not count.
 - **A new connection** sends an echo at once. The issuer is up when the first echo is answered, and only then does the link give
   places, to purchases and to the SAF worker alike.
-- **An echo goes out when nothing was heard for 10 s,** whatever was sent. Until T20 it went out when nothing was _sent_ for 30 s.
-  Under load that never happens, so a silent issuer would never have been asked.
+- **An echo goes out when nothing was heard for 10 s,** whatever was sent. Rejected: asking when nothing was _sent_ for a while, as
+  milestone 2 did. Under load that never happens, so a silent issuer would never be asked.
 - **Three misses close the link.** If nothing is heard within 5 s of an echo, the next one goes out. When the third has had its
   5 s, the connection closes at once with the reason `SILENT`. So a silent issuer is down after **25 s**, and a new connection
-  that answers nothing is given up after 15 s. Anything heard sets the count back to 0.
+  that answers nothing is given up after 15 s. Anything heard sets the count back to 0. Each miss needs its own 5 s, so a machine that
+  slept can't count three at once.
+- **Who does what.** The reader thread sees an answer first and makes the issuer up by itself, so no request waits for the link
+  thread. The link thread counts the misses. An answer that comes just as the third is counted has lost: the link closes, its requests
+  end without an answer, and the reversal covers what the issuer did.
+- **At once and not in order,** as when an issuer ends its output (section 24): what waits for the writer must not go out any more,
+  because its request has ended with a `68`.
 - **Any of the last three echoes can be answered,** not only the latest. Otherwise an issuer that takes 7 s for an echo would
   never answer the right one.
 
@@ -2068,8 +2074,10 @@ get up to 256 purchases that all end in a `68` and an advice. One question and o
   minute, which would refuse good purchases that much longer to save a few connects.
 - **In memory only.** After a restart every issuer is down until its first echo is answered. The advices are in the database.
 - **Log.** `event=issuer_up` at `INFO`. `event=issuer_down` at `WARNING`, with `reason=silent` or `link_lost`, only if the issuer was
-  up, so an outage is one pair of lines. `link_up` becomes `DEBUG`. A connection that ends before it was up counts as a failed
-  connect: a `WARNING` for the first, `DEBUG` for those that follow until the issuer is up.
+  up, so an outage is one pair of lines. The link thread writes both, so they can't change places. A shutdown is no outage and writes
+  no `issuer_down`. `link_up` is `DEBUG`, and so is `link_pause` with the length of each pause. A connection that ends before it was up
+  counts as a failed connect, with the reason of its end as the `error`: a `WARNING` for the first, `DEBUG` for those that follow until
+  the issuer is up.
 
 **Failure modes.**
 
@@ -2082,9 +2090,11 @@ get up to 256 purchases that all end in a `68` and an advice. One question and o
 
 **Tests.** `IssuerLinkTest` (T20), against a scripted issuer: no place before the first echo is answered; a silent issuer under
 constant sending goes down after three misses; one answer between them sets the count back; an answer to the first of three
-echoes counts; a wrong and a late answer do not; the pauses grow, stay within their limits and start again; an issuer that
-hangs up never counts as up. `AuthorizationHandlerTest` (T20): `91`, `REFUSED` and no `saf` row while down; `68` and an advice for what
-was in flight. `SafWorkerTest` (T20): `attempts` stays as it is during an outage. `OutageTest` (T22): all of it under load.
+echoes counts; a wrong and a late answer do not; an answer that loses against the third miss; a silent issuer is left at once and
+not in order; an issuer that hangs up 100 times never counts as up and costs no place. `ReconnectPausesTest` (T20): the pauses grow,
+stay within their limits and start again. `InFlightTest` (T20): the first answer and the end of the connection in both orders.
+`AuthorizationHandlerTest` (T20): `91`, `REFUSED` and no `saf` row while down; `68` and an advice for what was in flight.
+`SafWorkerTest` (T20): `attempts` stays as it is during an outage. `OutageTest` (T22): all of it under load.
 
 **Open questions.** None. Milestone 5 measures whether 25 s is right under load. The console shows the state of each issuer and
 past outages: where it reads them is decided in T36.

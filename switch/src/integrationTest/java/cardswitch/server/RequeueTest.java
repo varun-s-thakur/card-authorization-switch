@@ -24,6 +24,7 @@ import java.sql.Connection;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -257,13 +259,7 @@ class RequeueTest {
     try (Connection holder = server.connect();
         Connection own = Database.connect(patient());
         ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
-      holder.setAutoCommit(false);
-      TestDatabase.run(holder, "SELECT id FROM journal WHERE id = " + id + " FOR UPDATE");
-      TestDatabase.run(
-          holder,
-          "UPDATE saf SET state = 'DEAD_LETTER', attempts = 10, refusals = 10, response_code = '12'"
-              + " WHERE journal_id = "
-              + id);
+      becomesADeadLetter(holder, id);
       Future<RequeueResult> requeue = threads.submit(() -> DeadLetters.requeue(own, id, CLOCK));
       try {
         Await.until("it to wait for the lock", () -> server.waitingForALock() == 1);
@@ -274,6 +270,62 @@ class RequeueTest {
       assertThat(requeue.get(20, TimeUnit.SECONDS)).isEqualTo(new RequeueResult.Queued());
     }
     assertThat(advice(id)).containsEntry("state", "PENDING").containsEntry("refusals", "0");
+  }
+
+  /** The same, but another run is first with the new dead letter, just before the second try. */
+  @Test
+  void adviceThatAnotherRunPutBackFirst_isReportedAsPending() throws Exception {
+    long id = timedOut();
+    AtomicInteger looks = new AtomicInteger();
+    AtomicInteger otherRun = new AtomicInteger(-1);
+    // Each try looks at the clock before its statement.
+    Clock clock =
+        new Clock() {
+          @Override
+          public Instant instant() {
+            if (looks.incrementAndGet() == 2) {
+              otherRun.set(requeue(server, Long.toString(id)));
+            }
+            return CLOCK.instant();
+          }
+
+          @Override
+          public ZoneId getZone() {
+            return CLOCK.getZone();
+          }
+
+          @Override
+          public Clock withZone(ZoneId zone) {
+            throw new UnsupportedOperationException();
+          }
+        };
+    try (Connection holder = server.connect();
+        Connection own = Database.connect(patient());
+        ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+      becomesADeadLetter(holder, id);
+      Future<RequeueResult> requeue = threads.submit(() -> DeadLetters.requeue(own, id, clock));
+      try {
+        Await.until("it to wait for the lock", () -> server.waitingForALock() == 1);
+      } finally {
+        holder.commit();
+      }
+
+      assertThat(requeue.get(20, TimeUnit.SECONDS))
+          .isEqualTo(new RequeueResult.OtherState("PENDING"));
+    }
+    assertThat(otherRun).as("exit code of the other run").hasValue(0);
+    assertThat(requeuedEvents(id)).isEqualTo(1);
+  }
+
+  /** As the last refusal does, up to its commit. */
+  private static void becomesADeadLetter(Connection holder, long id) throws Exception {
+    holder.setAutoCommit(false);
+    TestDatabase.run(holder, "SELECT id FROM journal WHERE id = " + id + " FOR UPDATE");
+    TestDatabase.run(
+        holder,
+        "UPDATE saf SET state = 'DEAD_LETTER', attempts = 10, refusals = 10, response_code = '12'"
+            + " WHERE journal_id = "
+            + id);
   }
 
   @Test

@@ -224,8 +224,11 @@ class OutageTest {
     return second;
   }
 
-  /** An advice that is new since {@code before} has not been tried at all. */
+  /** Each is still there, and one that is new since {@code before} has not been tried at all. */
   private static void checkNoMoreAttempts(Map<Long, Waiting> before, Map<Long, Waiting> after) {
+    assertThat(after.keySet())
+        .as("advices while their issuer is down")
+        .containsAll(before.keySet());
     after.forEach((id, advice) ->
         assertThat(advice.attempts())
             .as("attempts of advice %s while its issuer is down", id)
@@ -296,9 +299,8 @@ class OutageTest {
 
     for (Outcome outcome : outcomes) {
       Row row = rows.get(outcome.plan().rrn());
-      assertThat(!outcome.answers().isEmpty() || outcome.reversed())
-          .as("an answer or a confirmed 0400, %s", outcome)
-          .isTrue();
+      // An 0400 of the acquirer would put the balances right, and hide a request without one.
+      assertThat(outcome.answers()).as("answers, %s", outcome).hasSize(1);
       if (isAt(outcome, Network.BIN_B)) {
         assertThat(outcome.answers())
             .as("the other issuer, %s", outcome)

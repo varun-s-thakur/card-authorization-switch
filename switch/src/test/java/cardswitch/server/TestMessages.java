@@ -49,12 +49,16 @@ final class TestMessages {
   /** The messages as frames, one after another, so that a test can send them in one write. */
   static byte[] frames(List<IsoMessage> messages) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
-    for (IsoMessage message : messages) {
-      byte[] body = IsoCodec.encode(message);
-      out.write(body.length >>> 8);
-      out.write(body.length);
-      out.writeBytes(body);
-    }
+    messages.forEach(message -> out.writeBytes(frame(IsoCodec.encode(message))));
+    return out.toByteArray();
+  }
+
+  /** The length prefix and these bytes, for a message that the encoder refuses. */
+  static byte[] frame(byte[] body) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    out.write(body.length >>> 8);
+    out.write(body.length);
+    out.writeBytes(body);
     return out.toByteArray();
   }
 

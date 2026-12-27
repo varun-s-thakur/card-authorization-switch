@@ -395,6 +395,34 @@ class SafWorkerTest {
     awaitReversed(id, 1);
   }
 
+  /**
+   * Such a code makes the {@code 0430} invalid, so the advice waits on as if nothing had come
+   * (docs/design.md section 36).
+   */
+  @Test
+  void codeThatTheSwitchDoesNotKnow_isNoAnswer_andNoRefusal() throws Exception {
+    long id = timedOut("BANK_A");
+    open(LONG);
+    try (Logs answers = Logs.of(IssuerHandler.class)) {
+      IsoMessage advice = atA.receive().orElseThrow();
+      SortedMap<Integer, String> fields = Wire.fields(answerTo(advice));
+      fields.put(39, "57");
+      atA.send(TestMessages.frame(Wire.message("0430", fields)));
+      Await.until(
+          "the code to be read",
+          () -> !answers.lines(Level.WARNING, "event=invalid_response ").isEmpty());
+      assertThat(answers.lines(Level.WARNING, "event=invalid_response "))
+          .singleElement()
+          .asString()
+          .endsWith(" violations=39:BAD_FORMAT");
+      assertThat(logs.all()).as("lines about the advice").isEmpty();
+
+      atA.send(answerTo(advice));
+    }
+    awaitReversed(id);
+    assertThat(advice(id)).containsEntry("attempts", "1");
+  }
+
   /** Nine refusals are behind the first advice. The next one waits behind it. */
   @Test
   void deadLetter_isAnError_andDoesNotHoldUpTheNextAdvice() throws Exception {

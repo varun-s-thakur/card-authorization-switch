@@ -494,6 +494,36 @@ class ReversalHandlerTest {
     assertStoredFor(reversal, request);
   }
 
+  /** The authorization does not know that its advice was given up. */
+  @ParameterizedTest
+  @EnumSource(names = {"TIMED_OUT", "REVERSING"})
+  void originalWithADeadLetter_getsTheSameAnswersAsBefore(Original state) throws Exception {
+    open();
+    IsoMessage request = original(state);
+    acquirer.send(request);
+    IsoMessage copyBefore = acquirer.receive().orElseThrow();
+    server.run(
+        "UPDATE saf SET state = 'DEAD_LETTER', attempts = 10, refusals = 10, response_code = '30'"
+            + " WHERE journal_id = "
+            + row(request).get("id"));
+    Map<String, String> before = row(request);
+    List<Map<String, String>> advicesBefore = advices(request);
+    IsoMessage reversal = reversalOf(request);
+
+    acquirer.send(request);
+    IsoMessage copyAfter = acquirer.receive().orElseThrow();
+    acquirer.send(reversal);
+
+    assertCode(acquirer.receive().orElseThrow(), reversal, "00");
+    assertThat(Wire.fields(copyAfter).equals(Wire.fields(copyBefore)))
+        .as("the copy gets the same answer")
+        .isTrue();
+    assertThat(row(request)).isEqualTo(before);
+    assertThat(advices(request)).isEqualTo(advicesBefore);
+    assertStoredFor(reversal, request);
+    assertIssuerGotNothing();
+  }
+
   @Test
   void originalThatIsNotThere_isStoredAsRefused_withTheFieldsOfTheReversal() throws Exception {
     open();

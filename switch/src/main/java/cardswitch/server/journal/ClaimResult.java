@@ -3,7 +3,7 @@ package cardswitch.server.journal;
 /** What {@link SafStore#claim} found. Only {@link Claimed} allows an advice to go out. */
 public sealed interface ClaimResult {
 
-  /** Committed: the attempt is counted, and the next one is a lease away. */
+  /** Committed: the attempt is counted, and the next one is a pause away. */
   record Claimed(Advice advice) implements ClaimResult {}
 
   /** No advice of this issuer is due. */

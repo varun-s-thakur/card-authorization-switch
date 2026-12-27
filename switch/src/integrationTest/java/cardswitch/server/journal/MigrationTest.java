@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,7 +46,7 @@ class MigrationTest {
         database.rows("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
     assertThat(history)
         .extracting(row -> row.get("version"))
-        .containsExactly("1", "2", "3", "4", "5");
+        .containsExactly("1", "2", "3", "4", "5", "6");
 
     Database.open(database.config().build()).close();
 
@@ -98,6 +99,7 @@ class MigrationTest {
     row.put("stan", "'000003'");
     row.put("transmitted_at", "'2026-12-24 10:00:09Z'");
     row.put("attempts", "0");
+    row.put("refusals", "0");
     row.put("next_attempt_at", "now()");
     row.put("created_at", "now()");
     row.put("updated_at", "now()");
@@ -225,6 +227,12 @@ class MigrationTest {
                 "saf",
                 null,
                 Map.of("state", "'DONE'", "response_code", "'05'")),
+            bad("saf_refusals_range", "saf", "refusals", "-1"),
+            new Case("saf_refusals_range", "saf", null, Map.of("attempts", "3", "refusals", "4")),
+            deadLetter("0", "'05'"),
+            deadLetter("1", "NULL"),
+            deadLetter("1", "'00'"),
+            deadLetter("1", "'94'"),
             new Case(
                 "reversal_pkey",
                 "reversal",
@@ -257,6 +265,22 @@ class MigrationTest {
 
   private static Case bad(String constraint, String table, String column, String value) {
     return new Case(constraint, table, null, Map.of(column, value));
+  }
+
+  private static Case deadLetter(String refusals, String code) {
+    return new Case(
+        "saf_dead_letter_was_refused",
+        "saf",
+        null,
+        Map.of(
+            "state",
+            "'DEAD_LETTER'",
+            "attempts",
+            "1",
+            "refusals",
+            refusals,
+            "response_code",
+            code));
   }
 
   private static Case answered(
@@ -305,6 +329,41 @@ class MigrationTest {
       assertThat(refusedBy(connection, test)).as("refused without its constraint").isNull();
       connection.rollback();
     }
+  }
+
+  /** Advices of T13 to T20 go on as they were, with no refusal counted. */
+  @Test
+  void databaseWithAdvices_keepsThem_whenTheDeadLettersCome() throws Exception {
+    TestDatabase old = TestDatabase.create();
+    DatabaseConfig config = old.config().build();
+    Flyway.configure()
+        .dataSource(config.url(), config.user(), config.password())
+        .target("5")
+        .load()
+        .migrate();
+    try (Connection connection = old.connect()) {
+      insert(connection, "issuer", Map.of("id", "'BANK_A'"));
+      for (String id : List.of("1000", "1001")) {
+        String stan = "'00" + id + "'";
+        insert(connection, "journal", Map.of("id", id, "stan", stan, "issuer_stan", stan));
+      }
+      for (String values :
+          List.of("(1000, 'BANK_A', 'PENDING', 7, NULL,", "(1001, 'BANK_A', 'DONE', 2, '94',")) {
+        TestDatabase.run(
+            connection,
+            "INSERT INTO saf (journal_id, issuer_id, state, attempts, response_code, reason, stan,"
+                + " transmitted_at, next_attempt_at, created_at, updated_at) VALUES "
+                + values
+                + " 'timeout', '000003', now(), now(), now(), now())");
+      }
+    }
+    List<Map<String, String>> before = old.rows("SELECT * FROM saf ORDER BY id");
+    assertThat(before).as("premise").hasSize(2).noneMatch(row -> row.containsKey("refusals"));
+
+    Database.open(config).close();
+
+    before.forEach(row -> row.put("refusals", "0"));
+    assertThat(old.rows("SELECT * FROM saf ORDER BY id")).isEqualTo(before);
   }
 
   @Test

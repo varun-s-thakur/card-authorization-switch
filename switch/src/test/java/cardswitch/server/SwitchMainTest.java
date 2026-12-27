@@ -12,6 +12,7 @@ import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -27,6 +28,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class SwitchMainTest {
 
   private static final String[] NO_ARGUMENTS = {};
+  private static final String[] REQUEUE = {"requeue", "1"};
 
   private final ByteArrayOutputStream errors = new ByteArrayOutputStream();
 
@@ -63,7 +65,8 @@ class SwitchMainTest {
         "--speed 3"
       })
   void wrongArguments_exitWith2AndShowTheUsage(String arguments) {
-    assertThat(SwitchMain.run(arguments.split(" "), environment(), stream())).isEqualTo(2);
+    assertThat(SwitchMain.run(arguments.split(" "), environment(), stream(), stream()))
+        .isEqualTo(2);
     assertThat(errors.toString(UTF_8)).contains("usage: switch ");
   }
 
@@ -74,11 +77,64 @@ class SwitchMainTest {
     // In brackets it is a bad IPv6 address, which is refused without asking the resolver.
     for (String[] arguments :
         new String[][] {{digits, "1"}, {"--port", digits}, {"--bind", "[" + digits + "]"}}) {
-      assertThat(SwitchMain.run(arguments, environment(), stream())).isEqualTo(2);
+      assertThat(SwitchMain.run(arguments, environment(), stream(), stream())).isEqualTo(2);
     }
 
     // A boolean, so that a failure can't print the number.
     assertThat(errors.toString(UTF_8).contains(digits)).as("the full number is printed").isFalse();
+  }
+
+  @Test
+  void requeueWithoutOneId_exitsWith2AndShowsTheUsage_withoutRepeatingIt() {
+    String tooLong = "1".repeat(12);
+    String digits = TestCards.deck("99000101", 1, 1).getFirst().digits();
+    for (String[] arguments :
+        new String[][] {
+          {"requeue"},
+          {"requeue", "1", "2"},
+          {"requeue", ""},
+          {"requeue", "-1"},
+          {"requeue", "x7"},
+          {"requeue", tooLong},
+          {"requeue", digits}
+        }) {
+      errors.reset();
+
+      assertThat(SwitchMain.run(arguments, environment(), stream(), stream())).isEqualTo(2);
+
+      String printed = errors.toString(UTF_8);
+      assertThat(printed).startsWith("switch: requeue needs one id").contains("requeue <id>");
+      assertThat(printed.contains(digits)).as("the full number is printed").isFalse();
+      assertThat(printed).doesNotContain(tooLong, "x7");
+    }
+  }
+
+  @Test
+  void requeue_needsTheDatabaseFromTheEnvironment() {
+    for (String name : List.of("DB_URL", "DB_USER", "DB_PASSWORD")) {
+      Map<String, String> incomplete = environment();
+      incomplete.remove(name);
+      errors.reset();
+
+      assertThat(SwitchMain.run(REQUEUE, incomplete, stream(), stream())).as(name).isEqualTo(2);
+
+      assertThat(errors.toString(UTF_8)).startsWith("switch: " + name + " ");
+    }
+  }
+
+  /** Without the card keys too: they are not asked for. */
+  @Test
+  void requeueWithoutADatabase_exitsWith2_withTheSqlState() throws IOException {
+    Map<String, String> environment = environment();
+    environment.keySet().removeIf(name -> name.startsWith("PAN_"));
+    try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      environment.put("DB_URL", "jdbc:postgresql://127.0.0.1:" + free.getLocalPort() + "/none");
+    }
+
+    assertThat(SwitchMain.run(REQUEUE, environment, stream(), stream())).isEqualTo(2);
+
+    assertThat(errors.toString(UTF_8).strip())
+        .isEqualTo("switch: can't connect to the database (sqlstate=08001)");
   }
 
   @Test
@@ -88,7 +144,9 @@ class SwitchMainTest {
       incomplete.remove(name);
       errors.reset();
 
-      assertThat(SwitchMain.run(NO_ARGUMENTS, incomplete, stream())).as(name).isEqualTo(2);
+      assertThat(SwitchMain.run(NO_ARGUMENTS, incomplete, stream(), stream()))
+          .as(name)
+          .isEqualTo(2);
 
       assertThat(errors.toString(UTF_8)).startsWith("switch: " + name + " ");
     }
@@ -99,7 +157,7 @@ class SwitchMainTest {
     Map<String, String> environment = environment();
     environment.put("PAN_HMAC_KEY", "not a key");
 
-    assertThat(SwitchMain.run(NO_ARGUMENTS, environment, stream())).isEqualTo(2);
+    assertThat(SwitchMain.run(NO_ARGUMENTS, environment, stream(), stream())).isEqualTo(2);
 
     assertThat(errors.toString(UTF_8))
         .startsWith("switch: PAN_HMAC_KEY must be 32 bytes")
@@ -114,7 +172,7 @@ class SwitchMainTest {
       environment.put("DB_URL", "jdbc:postgresql://127.0.0.1:" + free.getLocalPort() + "/none");
     }
 
-    assertThat(SwitchMain.run(NO_ARGUMENTS, environment, stream())).isEqualTo(2);
+    assertThat(SwitchMain.run(NO_ARGUMENTS, environment, stream(), stream())).isEqualTo(2);
 
     assertThat(errors.toString(UTF_8).strip())
         .isEqualTo("switch: the migration of the database failed (sqlstate=08001)");

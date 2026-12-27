@@ -57,7 +57,14 @@ class SafWorkerTest {
 
   private static final Duration SHORT = Duration.ofMillis(200);
   private static final Duration LEASE = Duration.ofMinutes(10);
+
+  /** Even pauses, so that one lease later an advice is always due again. */
+  private static final SafStore.Limits LIMITS = new SafStore.Limits(LEASE, LEASE, 10);
+
   private static final Duration ISSUER_TIME = Duration.ofSeconds(10);
+
+  /** As short as the pool allows. */
+  private static final Duration SHORTEST_WAIT = Duration.ofMillis(250);
 
   /** How long a test looks for a message that must not come. A correct switch can't fail it. */
   private static final Duration QUIET = Duration.ofMillis(200);
@@ -67,7 +74,7 @@ class SafWorkerTest {
 
   private final TestClock clock = new TestClock(FORWARDED_AT.plus(ISSUER_TIME));
   private final Journal journal = new Journal(database, clock, ISSUER_TIME);
-  private final SafStore saf = new SafStore(database, journal, clock, LEASE);
+  private final SafStore saf = new SafStore(database, journal, clock, LIMITS, () -> 0);
   private final AtomicLong connectionIds = new AtomicLong();
   private final Logs logs = Logs.of(SafWorker.class);
   private ScriptedIssuer issuerA;
@@ -190,9 +197,16 @@ class SafWorkerTest {
     return server.rows("SELECT * FROM journal WHERE id = " + id).getFirst();
   }
 
+  /** At the end of an advice that no issuer has refused, whatever else went wrong. */
   private static void awaitReversed(long id) {
+    awaitReversed(id, 0);
+  }
+
+  private static void awaitReversed(long id, int refusals) {
     Await.until("the row to be reversed", () -> row(id).get("state").equals("REVERSED"));
-    assertThat(advice(id)).containsEntry("state", "DONE");
+    assertThat(advice(id))
+        .containsEntry("state", "DONE")
+        .containsEntry("refusals", Integer.toString(refusals));
   }
 
   private void awaitLine(String event) {
@@ -376,8 +390,75 @@ class SafWorkerTest {
     clock.advance(LEASE);
     IsoMessage second = atA.receive().orElseThrow();
     assertThat(second.mti()).isEqualTo(Mti.REVERSAL_ADVICE_REPEAT);
+    assertThat(advice(id)).containsEntry("refusals", "1");
     atA.send(answerTo(second));
-    awaitReversed(id);
+    awaitReversed(id, 1);
+  }
+
+  /** Nine refusals are behind the first advice. The next one waits behind it. */
+  @Test
+  void deadLetter_isAnError_andDoesNotHoldUpTheNextAdvice() throws Exception {
+    long refused = timedOut("BANK_A");
+    long next = timedOut("BANK_A");
+    server.run("UPDATE saf SET attempts = 9, refusals = 9 WHERE journal_id = " + refused);
+    open(LONG);
+
+    IsoMessage tenth = atA.receive().orElseThrow();
+    assertThat(tenth.get(Field.STAN)).as("premise").contains(advice(refused).get("stan"));
+    atA.send(refusal(answerTo(tenth), "12"));
+    IsoMessage other = atA.receive().orElseThrow();
+    atA.send(answerTo(other));
+    awaitReversed(next);
+
+    assertThat(other.get(Field.STAN)).contains(advice(next).get("stan"));
+    assertThat(logs.lines(Level.WARNING, ""))
+        .containsExactly(line("advice_refused", refused, 10) + " rc=12");
+    assertThat(logs.lines(Level.SEVERE, ""))
+        .containsExactly(line("dead_letter", refused, 10) + " refusals=10 rc=12");
+    assertThat(advice(refused)).containsEntry("state", "DEAD_LETTER");
+    assertThat(row(refused)).containsEntry("state", "TIMED_OUT");
+    clock.advance(LEASE.multipliedBy(100));
+    atA.assertNothingArrivesFor(QUIET);
+  }
+
+  /** The database gives no connection. Both workers ask again and again. */
+  @Test
+  void workersWithoutADatabase_logOneError() throws Exception {
+    openLinks(LONG);
+    Database small =
+        Database.open(server.config().poolSize(1).connectionWait(SHORTEST_WAIT).build());
+    try (small;
+        Logs store = Logs.ofEveryLevel(SafStore.class)) {
+      SafStore failing = new SafStore(small, journal, clock, LIMITS, () -> 0);
+      try (java.sql.Connection taken = small.connection()) {
+        assertThat(taken.isValid(1)).isTrue();
+        workers =
+            SafWorkers.start(
+                List.of("BANK_A", "BANK_B").stream()
+                    .map(id ->
+                        new SafWorker(
+                            id,
+                            links.get(id).orElseThrow()::tryAcquireAdvice,
+                            failing,
+                            StoredRequests.VAULT,
+                            config))
+                    .toList());
+        for (String issuer : List.of("BANK_A", "BANK_B")) {
+          Await.until(
+              "failures of " + issuer,
+              () ->
+                  store.all().stream()
+                          .filter(line -> line.contains(" issuer=" + issuer + " "))
+                          .count()
+                      >= 3);
+        }
+        assertThat(store.lines(Level.SEVERE, "")).hasSize(1);
+      }
+      Await.until(
+          "the claims to work again",
+          () -> !store.lines(Level.INFO, "event=claims_work_again failed=").isEmpty());
+      workers.close();
+    }
   }
 
   @Test
@@ -484,7 +565,7 @@ class SafWorkerTest {
 
     assertThat(askedAgain.await(QUIET.toMillis(), TimeUnit.MILLISECONDS)).as("no pause").isFalse();
     assertThat(logs.all()).containsExactly(line("advice_unanswered", id, 1) + " reason=not_sent");
-    assertThat(advice(id)).containsEntry("state", "PENDING");
+    assertThat(advice(id)).containsEntry("state", "PENDING").containsEntry("refusals", "0");
     assertThat(advice(next)).containsEntry("attempts", "0");
   }
 
@@ -562,7 +643,7 @@ class SafWorkerTest {
     assertThat(sent.get(Field.STAN)).contains(advice(good).get("stan"));
     assertThat(logs.lines(Level.SEVERE, "event="))
         .containsExactly(line("advice_unreadable", unreadable, 1));
-    assertThat(advice(unreadable)).containsEntry("state", "PENDING");
+    assertThat(advice(unreadable)).containsEntry("state", "PENDING").containsEntry("refusals", "0");
   }
 
   static List<Throwable> faults() {
@@ -629,7 +710,7 @@ class SafWorkerTest {
     long id = ((Inserted) atOnce.insertForwarded(request, "BANK_A", FORWARDED_AT)).id();
     assertThat(atOnce.timeOut(id, ReversalReason.LINK_LOST)).isEqualTo(new ChangeResult.Changed());
     openLinks(LONG);
-    SafStore store = new SafStore(database, atOnce, early, LEASE);
+    SafStore store = new SafStore(database, atOnce, early, LIMITS, () -> 0);
     workers =
         SafWorkers.start(
             List.of(

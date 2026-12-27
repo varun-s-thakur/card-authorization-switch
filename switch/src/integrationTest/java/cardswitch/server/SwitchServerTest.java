@@ -283,7 +283,8 @@ class SwitchServerTest {
     assertThat(stateOf(1)).isEqualTo("TIMED_OUT");
     assertThat(adviceOf(1, "state")).isEqualTo("PENDING");
 
-    clock.advance(Duration.ofSeconds(30));
+    // The first pause with its largest random part.
+    clock.advance(Duration.ofMillis(37_500));
     open(Duration.ofMillis(300));
     IsoMessage repeat = atA.receive().orElseThrow();
     assertThat(repeat.mti()).isEqualTo(Mti.REVERSAL_ADVICE_REPEAT);

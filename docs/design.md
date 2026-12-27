@@ -872,22 +872,22 @@ Added in milestone 2:
 
 Added in milestone 3:
 
-| Limit                                                     | Value                           | When it is hit                                     | Section |
-| --------------------------------------------------------- | ------------------------------- | -------------------------------------------------- | ------- |
-| Places in flight for the SAF worker                       | 1 per issuer, beside the 256    | Can't be hit: the worker is the only user          | 31      |
-| SAF workers                                               | 1 thread per issuer             | One advice at a time; the others wait in the table | 31      |
-| SAF worker: pause when the link is down or nothing is due | 1 s                             | Look again                                         | 31      |
-| Wait for an `0430`                                        | 10 s, as for an `0110`          | Again when the next attempt is due                 | 31      |
-| Time between two attempts (also the lease of a claim)     | 30 s                            | Send again as `0421`. T21 adds longer pauses       | 31, 36  |
-| SAF workers: wait for their threads to end                | 500 ms in all, within the 2 s   | Log `event=bug` and go on                          | 31      |
-| Earliest advice after an `0100` without an answer         | 10 s after its field 7          | Stays in the table                                 | 31      |
-| Advices waiting (rows of `saf`)                           | No cap                          | Section 31 says why                                | 31      |
-| Working on an `0400`                                      | 5 rounds; none starts after 5 s | Send nothing, `event=reversal_given_up`            | 32      |
-| A copy's wait for the first (`COPY_WAIT`)                 | 25 s                            | `event=copy_gave_up`, send nothing                 | 33      |
-| Requests in hand (map)                                    | 64 × 64, by the permits         | Can't be hit                                       | 33      |
-| Sweep: pause; age of a row; rows in one statement         | 10 s; 60 s; 100                 | The next run; left alone; run again at once        | 34      |
-| Sweep: wait for its thread to end                         | 500 ms, within the 2 s          | Log `event=sweep_still_running` and go on          | 34      |
-| `issuer-sim`: requests and reversals remembered           | 100,000                         | Forget the oldest                                  | 29      |
+| Limit                                                     | Value                           | When it is hit                                      | Section |
+| --------------------------------------------------------- | ------------------------------- | --------------------------------------------------- | ------- |
+| Places in flight for the SAF worker                       | 1 per issuer, beside the 256    | Can't be hit: the worker is the only user           | 31      |
+| SAF workers                                               | 1 thread per issuer             | One advice at a time; the others wait in the table  | 31      |
+| SAF worker: pause when the link is down or nothing is due | 1 s                             | Look again                                          | 31      |
+| Wait for an `0430`                                        | 10 s, as for an `0110`          | Again when the next attempt is due                  | 31      |
+| Shortest time between two attempts (the lease of a claim) | 30 s                            | Send again as `0421`; the pause grows (milestone 4) | 31, 36  |
+| SAF workers: wait for their threads to end                | 500 ms in all, within the 2 s   | Log `event=bug` and go on                           | 31      |
+| Earliest advice after an `0100` without an answer         | 10 s after its field 7          | Stays in the table                                  | 31      |
+| Advices waiting (rows of `saf`)                           | No cap                          | Section 31 says why                                 | 31      |
+| Working on an `0400`                                      | 5 rounds; none starts after 5 s | Send nothing, `event=reversal_given_up`             | 32      |
+| A copy's wait for the first (`COPY_WAIT`)                 | 25 s                            | `event=copy_gave_up`, send nothing                  | 33      |
+| Requests in hand (map)                                    | 64 × 64, by the permits         | Can't be hit                                        | 33      |
+| Sweep: pause; age of a row; rows in one statement         | 10 s; 60 s; 100                 | The next run; left alone; run again at once         | 34      |
+| Sweep: wait for its thread to end                         | 500 ms, within the 2 s          | Log `event=sweep_still_running` and go on           | 34      |
+| `issuer-sim`: requests and reversals remembered           | 100,000                         | Forget the oldest                                   | 29      |
 
 Added in milestone 4:
 
@@ -929,7 +929,7 @@ limits.
 The configs refuse a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
 count of 0. `IssuerLinkConfig` also refuses a queue without room for the requests in flight, one advice and three echoes, a
 lease that is not longer than the wait for an answer, a longest pause between connects below the first, and an idle limit that
-is not longer than the silence before an echo and the three waits after it.
+is not longer than the silence before an echo and the three waits after it. It refuses a longest pause of an advice below the lease too.
 Only the address and port can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
@@ -966,6 +966,7 @@ message, which no constraint can check.
 | `V3__notify_route_changes.sql`      | The trigger that sends `NOTIFY`                              | T09b |
 | `V4__reversal_advice.sql`           | The states of section 30, `saf` and its index (section 31)   | T13  |
 | `V5__acquirer_reversals.sql`        | `reversal` (section 32), the index of the sweep (section 34) | T15  |
+| `V6__dead_letters.sql`              | `DEAD_LETTER` and `refusals` in `saf` (section 36)           | T21  |
 
 `issuer`: `id` (text key, 1 to 20 of `A-Z`, `0-9` and `_`), `host`, `port`.
 
@@ -995,7 +996,8 @@ exclusion constraint on the range makes two overlapping routes impossible, so a 
 `journal_event`: `id`, `journal_id` (foreign key), `at`, `event`, `from_state`, `to_state`, `detail`. The two
 states are null for an event that changed nothing. They have no `CHECK` of their own: they are copied from
 `journal.state`, which has one, and a new state then means replacing one constraint and not three. The journal writes `received` for a new row, `state_changed` and
-`lost_race`, and `reversed_before_request` for a new row that an `0400` made; the SAF worker adds `advice_refused`. A
+`lost_race`, and `reversed_before_request` for a new row that an `0400` made; the SAF worker adds `advice_refused` and
+`dead_letter`, and the command of section 37 `requeued`. A
 `state_changed` to `TIMED_OUT`, `REVERSING` or `REVERSED` has its reason in `detail`,
 which has at most 200 characters.
 
@@ -1719,19 +1721,20 @@ each issuer is the simplest thing that keeps issuers apart. Rejected: one worker
 issuer would stop for 10 s at a time; a worker for each advice, which needs a cap of its own; sending from the
 handler that timed out, which is lost with the process.
 
-**Behaviour.** The table, made by `V4__reversal_advice.sql` (T13):
+**Behaviour.** The table, made by `V4__reversal_advice.sql` (T13) and `V6__dead_letters.sql` (T21):
 
 | Column                     | Type          | Notes                                                                     |
 | -------------------------- | ------------- | ------------------------------------------------------------------------- |
 | `id`                       | `bigint`      | Identity                                                                  |
 | `journal_id`               | `bigint`      | Foreign key, **unique**: an authorization is reversed by one advice, ever |
 | `issuer_id`                | `text`        | Foreign key. Copied from the journal for the index                        |
-| `state`                    | `text`        | `PENDING` or `DONE`. T21 adds `DEAD_LETTER` (section 36)                  |
+| `state`                    | `text`        | `PENDING`, `DONE` or `DEAD_LETTER` (section 36)                           |
 | `reason`                   | `text`        | The five of section 30                                                    |
 | `stan`, `transmitted_at`   | text, instant | Fields 11 and 7 of the advice, from `issuer_stan_seq` and the clock       |
 | `attempts`                 | `integer`     | How often it was claimed                                                  |
+| `refusals`                 | `integer`     | How often the issuer refused it (section 36)                              |
 | `next_attempt_at`          | `timestamptz` | Not before this time                                                      |
-| `response_code`            | `text`        | The code that finished it; null until then                                |
+| `response_code`            | `text`        | The code that finished it or made it a dead letter; null until then       |
 | `created_at`, `updated_at` | `timestamptz` | From the injected `Clock`                                                 |
 
 A partial index `saf_due` on `(issuer_id, next_attempt_at, id)` for `PENDING` rows serves the claim.
@@ -1740,14 +1743,14 @@ A partial index `saf_due` on `(issuer_id, next_attempt_at, id)` for `PENDING` ro
   field 38 if there is one, and field 90 with `0100`, `issuer_stan`, `issuer_transmitted_at` and the acquirer ID. Fields 11
   and 7 are those of the `saf` row and are **the same in every repeat**, so a late `0430` to the first attempt also
   confirms it if it arrives while the second waits. The first attempt is an `0420`, every later one an `0421`.
-- **The claim** is one statement. It counts the attempt and moves the next one 30 s ahead, before anything is sent. From T21 it moves
-  it further with each attempt (section 36), so every "after 30 s" below then means "after the pause":
+- **The claim** is one statement. It counts the attempt and moves the next one ahead, before anything is sent: by 30 s at
+  first and further with each attempt (section 36). Every "after 30 s" below means "after the pause":
 
 ```sql
 WITH due AS (
   SELECT id FROM saf WHERE issuer_id = ? AND state = 'PENDING' AND next_attempt_at <= ?
   ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-UPDATE saf s SET attempts = s.attempts + 1, next_attempt_at = ?, updated_at = ?
+UPDATE saf s SET attempts = s.attempts + 1, updated_at = ?, next_attempt_at = ? + ... -- section 36
 FROM due, journal j WHERE s.id = due.id AND j.id = s.journal_id
 RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
 ```
@@ -1764,13 +1767,13 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
   them, an issuer that answers nothing would be full of purchases, and its reversals would never get in.
 - **What ends an advice:**
 
-| Result                                      | What the switch does                                                                        |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| A matching `0430` with `00` or `94`         | One statement, all or nothing: `saf` to `DONE`, journal to `REVERSED`, history row          |
-| A matching `0430` with another code         | `event=advice_refused` with the code, in the log and the history. Again after 30 s          |
-| No answer, link lost, not sent, STAN in use | `event=advice_unanswered`. Again after 30 s                                                 |
-| The commit fails or is unknown              | `event=journal_failed`. Again after 30 s if it is still `PENDING`; the issuer sees a repeat |
-| The card number can't be read (section 22)  | `event=advice_unreadable`, `ERROR`. Again after 30 s; the others go on meanwhile            |
+| Result                                      | What the switch does                                                                                              |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| A matching `0430` with `00` or `94`         | One statement, all or nothing: `saf` to `DONE`, journal to `REVERSED`, history row                                |
+| A matching `0430` with another code         | `event=advice_refused` with the code, in the log and the history. Again after 30 s; the 10th ends it (section 36) |
+| No answer, link lost, not sent, STAN in use | `event=advice_unanswered`. Again after 30 s                                                                       |
+| The commit fails or is unknown              | `event=journal_failed`. Again after 30 s if it is still `PENDING`; the issuer sees a repeat                       |
+| The card number can't be read (section 22)  | `event=advice_unreadable`, `ERROR`. Again after 30 s; the others go on meanwhile                                  |
 
 - **`94` to an advice counts as done.** Unlike a purchase, an advice is repeated on purpose, and `94` says that the issuer
   already has it.
@@ -1796,7 +1799,7 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
 
 - **An issuer that does not remember** an advice for an unknown request could still hold money in that rare order. The
   switch can't see it: the late `0110` is dropped. Named, not solved.
-- **An advice that is refused for ever** is repeated every 30 s until T21, and then becomes a `DEAD_LETTER` (section 36).
+- **An advice that is refused for ever** becomes a `DEAD_LETTER` (section 36).
 - **The queue has no cap,** on purpose: an advice that is turned away is money held for good. In an outage it
   grows only by what acquirers reverse, at most once for each purchase that was approved before: a request that finds the
   link down gets `91` and needs no advice. An issuer that is up but silent adds at most 256 in 10 s.
@@ -1811,8 +1814,7 @@ field of the `0420`; no `0430`, then an `0421` with the same fields; a restart b
 the table above; a full issuer still gets its advice; nothing is sent before the 10 s; two issuers, one silent.
 `InFlightTest` (T13): the place for the worker is apart from the 256.
 
-**Open questions.** None. Until T21 each worker logs a failed claim every 1 to 2 s while the database is down, up to 64 lines a
-round. Section 36 makes that one line.
+**Open questions.** None.
 
 ## 32. An acquirer's `0400`
 
@@ -2109,13 +2111,14 @@ than `00` or `94` says that it has read the advice and will not do it. Silence s
 
 - Counting attempts without an answer too. A silent issuer counts as up for its first 25 s, so a few outages could turn good advices
   into dead letters, which someone has to put back by hand.
-- No cap, as until T21. An advice that is refused for good is then never seen by anyone.
+- No cap. An advice that is refused for good is then never seen by anyone.
 - A dead letter at once for codes that look final, such as `12`, `14` or `30`. A fault at the issuer can cause them too, and it
   may be repaired within the hour.
 
 **Behaviour.**
 
 - **`V6__dead_letters.sql`** adds the state `DEAD_LETTER` and the column `refusals` (`integer`, 0 at first, never above `attempts`).
+  Advices from before start with 0.
   A dead letter has the code of its last refusal in `response_code`, never `00` or `94`.
 - **The back-off is in the claim** (section 31), so it is committed before the send and needs no second statement. The column stays
   the lease too: the shortest pause is the lease of 30 s, and chance only makes a pause longer. An attempt with its commits takes
@@ -2152,7 +2155,8 @@ next_attempt_at = ? + make_interval(secs => least(? * power(2, least(s.attempts,
 
 - **A refusal is one statement:** it locks the journal row first, as `finish` does, then changes the `saf` row and adds the history
   row `advice_refused` or `dead_letter`. It changes nothing unless the row is `PENDING` with the `attempts` of this claim. If the commit
-  fails, the refusal may not be counted, and the issuer is asked once more.
+  fails, the refusal may not be counted, and the issuer is asked once more. No row back means a lost race: the history gets a
+  `lost_race` event.
 
 ```sql
 WITH held AS (
@@ -2162,17 +2166,19 @@ refused AS (
     state = CASE WHEN s.refusals + 1 >= ? THEN 'DEAD_LETTER' ELSE s.state END,
     response_code = CASE WHEN s.refusals + 1 >= ? THEN ? END
   FROM held WHERE s.id = held.id AND s.state = 'PENDING' AND s.attempts = ?
-  RETURNING s.journal_id, s.state, s.refusals)
-INSERT INTO journal_event (journal_id, at, event, detail)
-SELECT journal_id, ?, CASE state WHEN 'DEAD_LETTER' THEN 'dead_letter' ELSE 'advice_refused' END,
-  'refusal ' || refusals || ' with ' || ? FROM refused
+  RETURNING s.journal_id, s.state, s.refusals),
+noted AS (
+  INSERT INTO journal_event (journal_id, at, event, detail)
+  SELECT journal_id, ?, CASE state WHEN 'DEAD_LETTER' THEN 'dead_letter' ELSE 'advice_refused' END,
+    'refusal ' || refusals || ' with ' || ? FROM refused)
+SELECT state, refusals FROM refused
 ```
 
 - **The journal row does not change.** It stays `TIMED_OUT` or `REVERSING`, because that is still true: the money may be held.
   Rejected: a state of its own in the journal, which every statement there would have to know. The acquirer has its `68` or its
   `0410`, and later copies get the same answers as before.
 - **What an operator sees:** `event=dead_letter` at `ERROR` with the issuer, the `saf` row, the journal row (`id`), the number of
-  refusals and the last code; the history of the authorization; and this list. T25 adds the count as a metric, T26 an alert.
+  refusals and the last code, after the `event=advice_refused` that every refusal gets; the history of the authorization; and this list. T25 adds the count as a metric, T26 an alert.
 
 ```sql
 SELECT s.journal_id, s.issuer_id, s.refusals, s.response_code, s.updated_at,
@@ -2194,6 +2200,11 @@ WHERE s.state = 'DEAD_LETTER' ORDER BY s.updated_at;
   metric, and T26 an alert on it.
 - **An issuer that refuses everything for over two hours,** for example with `96` while its own database is down. That is a real answer,
   so its advices become dead letters. Each needs a `requeue`.
+- **A dead letter without its `ERROR` line.** If the last refusal commits but the reply is lost, or the switch dies right after it, the
+  log has at most `event=journal_failed step=refuse_advice`. The row, the history and the list above are right. T25's metric counts the
+  rows, so it shows such a one too.
+- **A late refusal of an earlier attempt** counts for the attempt that waits, because all have the same fields 7 and 11. It would have to
+  be later than a whole pause. The worst end is a dead letter for an advice that was confirmed; a `requeue` gets a `00` or `94` then.
 - **An advice waits after its fault is repaired,** up to 37.5 min. After an outage this is rare, as waiting for an issuer that is
   down counts no attempt.
 - **A clock that jumped ahead and back** leaves an advice due late by as much. The back-off does not add to it. Named, not solved: it
@@ -2220,7 +2231,9 @@ history; putting dead letters back at each start, which hides them.
 
 **Behaviour.**
 
-- **`<id>`** is the `id` of the journal row, as in `event=dead_letter` and in the list of section 36. One for each run.
+- **`<id>`** is the `id` of the journal row, as in `event=dead_letter` and in the list of section 36. One for each run. It has at most 11
+  digits. No journal gets that far, and a card number has 12 or more: one typed by mistake is refused before the database or its driver,
+  which log values at their finest levels, can see it.
 - **Who runs it:** whoever has `DB_URL`, `DB_USER` and `DB_PASSWORD`. The card keys are not needed, and there is no other login. The
   console only shows the command (milestone 7).
 - **What it does** is one statement, which locks the journal row first. The advice is due at once. Its `refusals` start again at 0 and
@@ -2242,20 +2255,25 @@ SELECT journal_id, ?, 'requeued', 'after ' || attempts || ' attempts and ' || re
 
 - **Safe beside a running switch.** No worker holds a dead letter: it became one at the end of an attempt. The worker finds the
   row within 1 s if the issuer is up. If no switch runs, the next one sends it. Of two runs at once, one changes nothing.
+  If the 10th refusal commits while the command waits for the journal row, its statement does not see it, so it runs a second time.
 - **It never migrates.** It opens one connection with the limits of section 23, without the pool and without Flyway. A command that
   is newer than the running switch must not change the tables under it. If a column is missing, it ends with exit code 2.
 - **Exit codes** as in section 16: `0` queued again; `1` not a dead letter, and it says what it found (`PENDING`, `DONE` or no
   advice); `2` wrong arguments, or the database can't be used. An unknown commit is `2`, with the advice to run it again.
+  It is unknown unless the server itself reported the error and is not one that may be stopping (SQLStates
+  `08`, `53`, `57P` and `58`).
 - **The argument is not repeated** if it can't be read or finds no row, as it could be a card number (section 29).
 
 **Failure modes.**
 
 - **The issuer still refuses it.** After 10 more refusals, about two hours, it is a dead letter again.
+- **Another clock.** The time of the command's machine says when the advice is due. If it is ahead of the switch's, the advice waits that
+  much longer.
 - **Many dead letters** need one run each. A loop over the list of section 36 does it. A command for a whole issuer is left out until
   someone needs it.
 
 **Tests.** `RequeueTest` (T21): a dead letter is sent again as an `0421` by a switch that is running, and ends as `DONE`;
 `PENDING`, `DONE` and an unknown id change nothing and give `1`; two at once; a history row; nothing is migrated in an empty
-database; the argument is never printed. `SwitchMainTest` (T21): the arguments and the exit codes.
+or an older database; an advice that becomes a dead letter while the command waits; an unknown outcome; the argument is never printed. `SwitchMainTest` (T21): the arguments and the exit codes.
 
 **Open questions.** None.

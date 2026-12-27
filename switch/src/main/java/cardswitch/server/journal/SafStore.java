@@ -1,5 +1,8 @@
 package cardswitch.server.journal;
 
+import static java.lang.System.Logger.Level.DEBUG;
+import static java.lang.System.Logger.Level.ERROR;
+import static java.lang.System.Logger.Level.INFO;
 import static java.lang.System.Logger.Level.WARNING;
 
 import cardswitch.iso.ResponseCode;
@@ -14,11 +17,13 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.DoubleSupplier;
 
 /**
- * The reversal advices that wait for their issuer (docs/design.md section 31). The statements of
- * {@link Journal} that time out or reverse a request put them in. Each step here is one statement
- * that commits by itself.
+ * The reversal advices that wait for their issuer (docs/design.md sections 31 and 36). The
+ * statements of {@link Journal} that time out or reverse a request put them in. Each step here is
+ * one statement that commits by itself.
  *
  * <p>Every method blocks, for as long as the limits of {@link DatabaseConfig} allow. Safe for use
  * by many threads.
@@ -29,14 +34,17 @@ public final class SafStore {
 
   /**
    * Counts the attempt and moves the next one ahead before anything is sent. So there is no state
-   * "being sent" that a crash could leave behind: the row is due again by itself.
+   * "being sent" that a crash could leave behind: the row is due again by itself. The pause doubles
+   * with each attempt up to the longest one, and is never shorter than the lease.
    */
   static final String CLAIM =
       """
       WITH due AS (
         SELECT id FROM saf WHERE issuer_id = ? AND state = 'PENDING' AND next_attempt_at <= ?
         ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-      UPDATE saf s SET attempts = s.attempts + 1, next_attempt_at = ?, updated_at = ?
+      UPDATE saf s SET attempts = s.attempts + 1, updated_at = ?,
+        next_attempt_at =
+          ? + make_interval(secs => least(? * power(2, least(s.attempts, 20)), ?) * ?)
       FROM due, journal j WHERE s.id = due.id AND j.id = s.journal_id
       RETURNING s.id, s.journal_id, old.attempts AS earlier_attempts,
         s.stan AS advice_stan, s.transmitted_at AS advice_transmitted_at,
@@ -69,21 +77,76 @@ public final class SafStore {
       SELECT id, ?, 'state_changed', from_state, to_state, ? FROM changed
       """;
 
+  /**
+   * Counts one refusal of this attempt, and ends the advice if there were too many. The journal row
+   * stays as it is, because the issuer may still hold the money. It is locked first all the same,
+   * as in {@link #FINISH}.
+   */
+  private static final String REFUSE =
+      """
+      WITH held AS (
+        SELECT s.id FROM saf s JOIN journal j ON j.id = s.journal_id
+        WHERE s.id = ? FOR UPDATE OF j),
+      refused AS (
+        UPDATE saf s SET refusals = s.refusals + 1, updated_at = ?,
+          state = CASE WHEN s.refusals + 1 >= ? THEN 'DEAD_LETTER' ELSE s.state END,
+          response_code = CASE WHEN s.refusals + 1 >= ? THEN ? END
+        FROM held WHERE s.id = held.id AND s.state = 'PENDING' AND s.attempts = ?
+        RETURNING s.journal_id, s.state, s.refusals),
+      noted AS (
+        INSERT INTO journal_event (journal_id, at, event, detail)
+        SELECT journal_id, ?,
+          CASE state WHEN 'DEAD_LETTER' THEN 'dead_letter' ELSE 'advice_refused' END,
+          'refusal ' || refusals || ' with ' || ? FROM refused)
+      SELECT state, refusals FROM refused
+      """;
+
+  /** The largest random part of a pause, of the pause itself. */
+  private static final double LARGEST_EXTRA = 0.25;
+
+  private static final double NANOS_PER_SECOND = 1e9;
+
+  /**
+   * How long and how often an advice is tried.
+   *
+   * @param lease the shortest time between two attempts. Longer than one attempt can take, or an
+   *     advice could be on its way twice at once
+   * @param longestPause where the doubling of that time stops, not counting the random part
+   * @param mostRefusals after so many refusals of its issuer an advice is a dead letter
+   */
+  public record Limits(Duration lease, Duration longestPause, int mostRefusals) {
+
+    public Limits {
+      if (longestPause.compareTo(lease) < 0) {
+        throw new IllegalArgumentException("longestPause must not be shorter than lease");
+      }
+      if (mostRefusals < 1) {
+        throw new IllegalArgumentException("mostRefusals must be at least 1");
+      }
+    }
+  }
+
   private final Database database;
   private final Journal journal;
   private final Clock clock;
-  private final Duration lease;
+  private final Limits limits;
+  private final DoubleSupplier random;
+  // Claims that failed since the last one that worked, of all workers together. Counting and
+  // logging
+  // are two steps, so at the end of an outage two workers can write their lines in the other order.
+  private final AtomicLong failedClaims = new AtomicLong();
 
   /**
    * @param journal takes the history of a refusal and of a lost race
-   * @param lease the time between two attempts. Longer than one attempt can take, or an advice
-   *     could be on its way twice at once
+   * @param random from 0 to below 1, for the pauses. Called by every worker's thread
    */
-  public SafStore(Database database, Journal journal, Clock clock, Duration lease) {
+  public SafStore(
+      Database database, Journal journal, Clock clock, Limits limits, DoubleSupplier random) {
     this.database = Objects.requireNonNull(database, "database");
     this.journal = Objects.requireNonNull(journal, "journal");
     this.clock = Objects.requireNonNull(clock, "clock");
-    this.lease = Objects.requireNonNull(lease, "lease");
+    this.limits = Objects.requireNonNull(limits, "limits");
+    this.random = Objects.requireNonNull(random, "random");
   }
 
   /** Takes the advice of this issuer that has been due for longest, for one attempt. */
@@ -94,15 +157,42 @@ public final class SafStore {
       int i = 0;
       claim.setString(++i, issuerId);
       claim.setObject(++i, Journal.utc(now));
-      claim.setObject(++i, Journal.utc(now.plus(lease)));
       claim.setObject(++i, Journal.utc(now));
+      claim.setObject(++i, Journal.utc(now));
+      claim.setDouble(++i, seconds(limits.lease()));
+      claim.setDouble(++i, seconds(limits.longestPause()));
+      claim.setDouble(++i, 1 + LARGEST_EXTRA * random.getAsDouble());
       try (ResultSet row = claim.executeQuery()) {
-        return row.next() ? new ClaimResult.Claimed(advice(row)) : new ClaimResult.NothingDue();
+        ClaimResult result =
+            row.next() ? new ClaimResult.Claimed(advice(row)) : new ClaimResult.NothingDue();
+        claimWorked();
+        return result;
       }
     } catch (SQLException e) {
-      Journal.logFailure(LOG, "claim", "issuer=" + issuerId, e);
+      claimFailed(issuerId, e);
       return new ClaimResult.Failed();
     }
+  }
+
+  /** While the database is down every worker fails every second or two. One line says it. */
+  private void claimFailed(String issuerId, SQLException e) {
+    boolean first = failedClaims.getAndIncrement() == 0;
+    Journal.logFailure(LOG, first ? ERROR : DEBUG, "claim", "issuer=" + issuerId, e);
+  }
+
+  private void claimWorked() {
+    // Read first: this is the usual case, and all workers share the counter.
+    if (failedClaims.get() == 0) {
+      return;
+    }
+    long failed = failedClaims.getAndSet(0);
+    if (failed > 0) {
+      LOG.log(INFO, "event=claims_work_again failed=" + failed);
+    }
+  }
+
+  private static double seconds(Duration time) {
+    return time.toNanos() / NANOS_PER_SECOND;
   }
 
   /**
@@ -141,9 +231,43 @@ public final class SafStore {
     return new ChangeResult.Changed();
   }
 
-  /** The issuer has refused the advice. It stays in the queue; this adds why to the history. */
-  public void noteRefusal(Advice advice, ResponseCode code) {
-    journal.addEvent(advice.journalId(), "advice_refused", "with " + code.code());
+  /**
+   * The issuer has refused the advice. It stays in the queue, or becomes a dead letter if that was
+   * one refusal too many. If the advice is no longer in this attempt it stays as it is, and the
+   * history gets a {@code lost_race} event.
+   *
+   * @param code the issuer's code, neither {@code 00} nor {@code 94}
+   */
+  public RefusalResult refuse(Advice advice, ResponseCode code) {
+    OffsetDateTime now = Journal.utc(clock.instant());
+    try (Connection connection = database.connection();
+        PreparedStatement refuse = connection.prepareStatement(REFUSE)) {
+      int i = 0;
+      refuse.setLong(++i, advice.id());
+      refuse.setObject(++i, now);
+      refuse.setInt(++i, limits.mostRefusals());
+      refuse.setInt(++i, limits.mostRefusals());
+      refuse.setString(++i, code.code());
+      refuse.setInt(++i, advice.earlierAttempts() + 1);
+      refuse.setObject(++i, now);
+      refuse.setString(++i, code.code());
+      try (ResultSet row = refuse.executeQuery()) {
+        if (row.next()) {
+          return row.getString("state").equals("DEAD_LETTER")
+              ? new RefusalResult.DeadLetter(row.getInt("refusals"))
+              : new RefusalResult.Counted();
+        }
+      }
+    } catch (SQLException e) {
+      Journal.logFailure(LOG, "refuse_advice", which(advice), e);
+      return new RefusalResult.Failed();
+    }
+    LOG.log(WARNING, "event=lost_race step=refuse_advice " + which(advice));
+    journal.addEvent(
+        advice.journalId(),
+        "lost_race",
+        "wanted to count the refusal of attempt " + (advice.earlierAttempts() + 1));
+    return new RefusalResult.LostRace();
   }
 
   private static String which(Advice advice) {

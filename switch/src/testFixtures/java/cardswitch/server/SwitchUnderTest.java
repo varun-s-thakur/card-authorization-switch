@@ -4,6 +4,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 
 import cardswitch.server.card.PanKeys;
 import cardswitch.server.journal.DatabaseConfig;
+import java.io.PrintStream;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
@@ -25,6 +26,7 @@ public final class SwitchUnderTest implements AutoCloseable {
    * @param answerTimeout how long an issuer has for an answer
    * @param adviceLease the time between two attempts of one reversal advice, longer than {@code
    *     answerTimeout}
+   * @param longestAdvicePause where the doubling of that time stops; the same for even pauses
    * @param adviceIdlePause how long the sender of the advices waits when nothing is due
    * @param sweepPause the wait between two looks for unfinished rows
    * @param sweepAge how old an unfinished row has to be
@@ -32,6 +34,7 @@ public final class SwitchUnderTest implements AutoCloseable {
   public record Limits(
       Duration answerTimeout,
       Duration adviceLease,
+      Duration longestAdvicePause,
       Duration adviceIdlePause,
       Duration sweepPause,
       Duration sweepAge) {}
@@ -79,6 +82,7 @@ public final class SwitchUnderTest implements AutoCloseable {
         IssuerLinkConfig.builder()
             .answerTimeout(limits.answerTimeout())
             .adviceLease(limits.adviceLease())
+            .longestAdvicePause(limits.longestAdvicePause())
             .adviceIdlePause(limits.adviceIdlePause())
             .build());
   }
@@ -125,6 +129,21 @@ public final class SwitchUnderTest implements AutoCloseable {
         server.close();
       }
     }
+  }
+
+  /**
+   * Runs {@code switch requeue <id>}, which needs no switch and no card keys.
+   *
+   * @param output gets all that it prints
+   * @return its exit code
+   */
+  public static int requeue(DatabaseConfig database, String id, PrintStream output) {
+    Map<String, String> environment =
+        Map.of(
+            "DB_URL", database.url(),
+            "DB_USER", database.user(),
+            "DB_PASSWORD", database.password());
+    return SwitchMain.run(new String[] {"requeue", id}, environment, output, output);
   }
 
   public int port() {

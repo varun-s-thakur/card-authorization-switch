@@ -1,0 +1,8 @@
+# The file in the repository is the dashboard: a change made in the browser can't be saved over it.
+apiVersion: 1
+providers:
+  - name: switch
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana-dashboards

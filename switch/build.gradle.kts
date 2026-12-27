@@ -21,3 +21,11 @@ dependencies {
 }
 
 application { mainClass = "cardswitch.server.SwitchMain" }
+
+// MonitoringTest reads these. Without this Gradle would not run it again after a change to them.
+tasks.integrationTest {
+    inputs.dir(rootProject.file("monitoring"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.file("compose.yaml"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}

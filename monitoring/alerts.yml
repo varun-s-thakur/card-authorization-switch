@@ -1,0 +1,44 @@
+# What needs a person (docs/design.md section 40). Tested by alerts.test.yml.
+groups:
+  - name: switch
+    rules:
+      - alert: SwitchDeadLetter
+        expr: switch_reversal_advices{state="dead_letter"} > 0
+        annotations:
+          summary: "{{ $value }} dead letter(s) for issuer {{ $labels.issuer }}"
+          description: >-
+            The issuer refused an advice too often and may still hold the money. Find it in the log
+            (event=dead_letter) or in the table saf, settle it with the issuer, then run
+            switch requeue <id>.
+
+      # A healthy advice can be tens of minutes old: the pause between attempts grows to 30 min,
+      # 37.5 with the random part. After an hour it is stuck or its issuer is down for that long.
+      - alert: SwitchReversalAdviceOld
+        expr: switch_reversal_advice_oldest_age_seconds > 3600
+        annotations:
+          summary: "A reversal advice for issuer {{ $labels.issuer }} has waited {{ $value | humanizeDuration }}"
+          description: >-
+            Silence and codes the switch does not know never make a dead letter. Look for
+            event=advice_unanswered or event=invalid_response for this issuer.
+
+      # While the database is down the values of the queue are NaN, which no ">" matches, so the two
+      # alerts above are then silent. Only NaN differs from itself. The count of failures also
+      # catches a database that answers every other read.
+      - alert: SwitchAdviceQueueUnreadable
+        expr: >-
+          sum by (job, instance) (increase(switch_queue_read_failures_total[10m])) > 5
+          or count by (job, instance)
+          (switch_reversal_advice_oldest_age_seconds != switch_reversal_advice_oldest_age_seconds) > 0
+        for: 2m
+        annotations:
+          summary: "The switch can't read its reversal advice queue"
+          description: >-
+            Check the database (event=journal_failed). Until this ends, the alerts on dead letters
+            and old advices say nothing.
+
+      - alert: SwitchNotScraped
+        expr: up{job="switch"} == 0
+        for: 1m
+        annotations:
+          summary: "Prometheus can't scrape the switch at {{ $labels.instance }}"
+          description: "Check that the switch runs and serves /metrics. The other alerts have no fresh data."

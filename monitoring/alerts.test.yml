@@ -1,0 +1,111 @@
+# promtool test rules alerts.test.yml. Each alert fires on its series and is quiet just below.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: a dead letter
+    interval: 30s
+    input_series:
+      - series: 'switch_reversal_advices{issuer="A",state="dead_letter",job="switch"}'
+        values: "0 0 1 1"
+      - series: 'switch_reversal_advices{issuer="A",state="pending",job="switch"}'
+        values: "5 5 5 5"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: SwitchDeadLetter
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: SwitchDeadLetter
+        exp_alerts:
+          - exp_labels: { issuer: A, state: dead_letter, job: switch }
+            exp_annotations:
+              summary: "1 dead letter(s) for issuer A"
+              description: >-
+                The issuer refused an advice too often and may still hold the money. Find it in the
+                log (event=dead_letter) or in the table saf, settle it with the issuer, then run
+                switch requeue <id>.
+
+  - name: an advice older than an hour
+    interval: 30s
+    input_series:
+      - series: 'switch_reversal_advice_oldest_age_seconds{issuer="A",job="switch"}'
+        values: "3600 3630"
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: SwitchReversalAdviceOld
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: SwitchReversalAdviceOld
+        exp_alerts:
+          - exp_labels: { issuer: A, job: switch }
+            exp_annotations:
+              summary: "A reversal advice for issuer A has waited 1h 0m 30s"
+              description: >-
+                Silence and codes the switch does not know never make a dead letter. Look for
+                event=advice_unanswered or event=invalid_response for this issuer.
+
+  - name: the age is NaN
+    interval: 30s
+    input_series:
+      - series: 'switch_reversal_advice_oldest_age_seconds{issuer="A",job="switch",instance="s"}'
+        values: "NaN NaN NaN NaN NaN NaN"
+      - series: 'switch_reversal_advice_oldest_age_seconds{issuer="B",job="switch",instance="s"}'
+        values: "NaN NaN NaN NaN NaN NaN"
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: SwitchAdviceQueueUnreadable
+        exp_alerts: []
+      # One alert, not one for each issuer.
+      - eval_time: 2m
+        alertname: SwitchAdviceQueueUnreadable
+        exp_alerts:
+          - exp_labels: { job: switch, instance: s }
+            exp_annotations: &unreadable
+              summary: "The switch can't read its reversal advice queue"
+              description: >-
+                Check the database (event=journal_failed). Until this ends, the alerts on dead
+                letters and old advices say nothing.
+
+  # Reads that fail now and then, while the last one worked: the age is a number.
+  - name: reads keep failing
+    interval: 30s
+    input_series:
+      - series: 'switch_queue_read_failures_total{job="switch",instance="s"}'
+        values: "0+1x20"
+      - series: 'switch_reversal_advice_oldest_age_seconds{issuer="A",job="switch",instance="s"}'
+        values: "0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SwitchAdviceQueueUnreadable
+        exp_alerts:
+          - exp_labels: { job: switch, instance: s }
+            exp_annotations: *unreadable
+
+  - name: a few failed reads
+    interval: 30s
+    input_series:
+      - series: 'switch_queue_read_failures_total{job="switch",instance="s"}'
+        values: "0 1 2 3 4 5 5x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SwitchAdviceQueueUnreadable
+        exp_alerts: []
+
+  - name: the switch is not scraped
+    interval: 30s
+    input_series:
+      - series: 'up{job="switch",instance="s"}'
+        values: "1 0 0 0"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SwitchNotScraped
+        exp_alerts: []
+      - eval_time: 1m30s
+        alertname: SwitchNotScraped
+        exp_alerts:
+          - exp_labels: { job: switch, instance: s }
+            exp_annotations:
+              summary: "Prometheus can't scrape the switch at s"
+              description: "Check that the switch runs and serves /metrics. The other alerts have no fresh data."

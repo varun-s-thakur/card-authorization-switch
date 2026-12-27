@@ -20,7 +20,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * An acquirer that keeps to the protocol while everything around it goes wrong: it plays a list of
@@ -101,6 +104,60 @@ final class ChaosAcquirer {
       } finally {
         // Without this, closing the executor would wait for a lane that is stuck.
         threads.shutdownNow();
+      }
+    }
+  }
+
+  /**
+   * The lanes of an acquirer that sends one transaction after the other without a stop, until it is
+   * told to.
+   */
+  static final class Load implements AutoCloseable {
+
+    private final ExecutorService threads = Executors.newFixedThreadPool(LANES);
+    private final List<CompletableFuture<Void>> lanes = new ArrayList<>();
+    private final AtomicBoolean stopping = new AtomicBoolean();
+
+    /**
+     * Starts to send and returns.
+     *
+     * @param next the plan of the next transaction; called by every lane
+     * @param done gets each transaction when it has ended; called by every lane
+     */
+    Load(int port, Supplier<ChaosPlan> next, Consumer<Outcome> done) {
+      for (int lane = 0; lane < LANES; lane++) {
+        lanes.add(CompletableFuture.runAsync(() -> send(port, next, done), threads));
+      }
+    }
+
+    /** Throws what has ended a lane, so that a wait for more transactions does not go on. */
+    void check() {
+      lanes.stream().filter(CompletableFuture::isDone).forEach(CompletableFuture::join);
+    }
+
+    /** Returns when every lane has ended the transaction it had in hand. */
+    void stop() throws Exception {
+      stopping.set(true);
+      long deadline = System.nanoTime() + RUN_WAIT.toNanos();
+      for (CompletableFuture<Void> lane : lanes) {
+        lane.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+      }
+    }
+
+    @Override
+    public void close() {
+      stopping.set(true);
+      threads.shutdownNow();
+      threads.close();
+    }
+
+    private void send(int port, Supplier<ChaosPlan> next, Consumer<Outcome> done) {
+      try (Connections connections = new Connections(port)) {
+        while (!stopping.get() && !Thread.currentThread().isInterrupted()) {
+          done.accept(new Transaction(connections, next.get()).play());
+        }
+      } catch (IOException e) {
+        throw new UncheckedIOException("can't connect to the switch", e);
       }
     }
   }

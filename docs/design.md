@@ -1629,7 +1629,7 @@ its card or amount differs (section 33), and otherwise the answer of the first. 
 **Tests.** `IssuerRulesTest`, `IssuerSimTest`, `IssuerSimMainTest`, `TestCardsTest` (T08). `AuthorizationClientTest`,
 `AuthorizeEndToEndTest` and `CardDataLeakTest` (T10). `ChaosPlanTest` and `ChaosTest` (T16). `OutageSwitchTest` (T19): each kind of
 outage and the way back; lost answers. `IssuerConnectionTest` (T19): a silence waits for the answer that is on its way.
-`OutageTest` (T22).
+`OutageTest` (T22): an issuer goes down under load and comes back, once with each kind of outage.
 The end-to-end test sends 100 mixed transactions over four connections through the real switch, database and
 simulators, all in one JVM, and checks the answers, every column of the journal that comes from a message, and the
 issuers against each other. The leak test
@@ -1646,8 +1646,17 @@ reversed. When every row and advice has its end, the test checks that no RRN was
 answer, that each approval which does not stand is `REVERSED` with one advice `DONE`, that nothing sent after its `0410` got `00`,
 and that each card has lost exactly what stands. It also counts what happened, and each count must be above 0, so a run in
 which, say, nothing timed out fails. A failure names its seed. `-Dfuzz.seed` gives the same plans, cards and
-issuer choices again, but not the same timing. T22 adds lost answers of an issuer with `--drop-percent`. Until then an advice that
-is repeated is not part of it.
+issuer choices again, but not the same timing. Since T22 the issuers there also lose 10% of their answers (`--drop-percent`), so
+advices are repeated, and lost answers and advices that came twice are two of the counts.
+
+`OutageTest` has two issuers that take 200 ms and 16 lanes that send purchases without a stop, by the same rules of the acquirer.
+The switch has short waits: 2 s for an answer, an echo after 1 s and 2 s for it, and 6 s between two attempts of an advice.
+Issuer A is taken down while it has a purchase in hand. It stays down until 50 requests got `91` and every advice that waited has
+been due for a second. Then the switch is stopped and started again, A stays down for 50 more, and comes back. Each phase ends on
+something that is seen, not after a time. The test checks that no advice is tried while A is down; that after the restart nothing
+goes to A before it has answered an echo; that each `91` is `REFUSED`, has no advice and never reached A; that B answers only
+`00`; and that in the end the queue is empty without a dead letter, each approval that does not stand is reversed, and each card
+has lost exactly what stands. After a silence an advice must also have reached A twice.
 
 **Open questions.** None.
 
@@ -2096,7 +2105,8 @@ echoes counts; a wrong and a late answer do not; an answer that loses against th
 not in order; an issuer that hangs up 100 times never counts as up and costs no place. `ReconnectPausesTest` (T20): the pauses grow,
 stay within their limits and start again. `InFlightTest` (T20): the first answer and the end of the connection in both orders.
 `AuthorizationHandlerTest` (T20): `91`, `REFUSED` and no `saf` row while down; `68` and an advice for what was in flight.
-`SafWorkerTest` (T20): `attempts` stays as it is during an outage. `OutageTest` (T22): all of it under load.
+`SafWorkerTest` (T20): `attempts` stays as it is during an outage. `OutageTest` (T22, section 29): under load, `91` while the
+issuer is down, no attempt counted, also over a restart, and nothing sent to an issuer that has answered no echo.
 
 **Open questions.** None. Milestone 5 measures whether 25 s is right under load. The console shows the state of each issuer and
 past outages: where it reads them is decided in T36.
@@ -2216,7 +2226,10 @@ WHERE s.state = 'DEAD_LETTER' ORDER BY s.updated_at;
 largest random part, never below the lease; the 10th refusal and not the 9th; an attempt that is not the current one counts
 nothing; the claim still uses `saf_due`; a dead letter is not claimed. `SafWorkerTest` (T21): each row of the table above; a dead
 letter does not hold up the next advice; one `ERROR` line for several workers without a database. `OutageTest` (T22): no dead letter
-after an outage.
+after an outage, and the queue drains to zero. Over 10 seeds on 16 CPUs and 10 on 2, with the issuer of section 29 and the load
+still running, the queue was empty 1.1 to 3.6 s after the issuer came back from `refuse` or `hang-up` (3 to 12 advices waiting),
+and 12.8 to 14.2 s after `silent` (55 to 61 advices). That is one worker at about one advice each 200 ms. These are figures of a
+test, not load numbers.
 
 **Open questions.** None.
 

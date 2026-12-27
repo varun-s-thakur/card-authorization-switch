@@ -24,8 +24,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Slow answers, copies, reversals and lost connections at random, through the real switch, database
- * and issuer simulators: in the end no money is lost or doubled (docs/design.md section 29).
+ * Slow and lost answers, copies, reversals and lost connections at random, through the real switch,
+ * database and issuer simulators: in the end no money is lost or doubled, also if an advice is
+ * repeated (docs/design.md section 29).
  *
  * <p>Another run: {@code .\gradlew.bat :acquirer-sim:integrationTest --tests ChaosTest
  * "-Dfuzz.seed=<n>"}. The seed gives the same plans, cards and choices of the issuers again. When
@@ -49,7 +50,7 @@ class ChaosTest {
   }
 
   @Test
-  void slowAnswersCopiesReversalsAndLostConnections_loseAndDoubleNoMoney() throws Exception {
+  void slowAndLostAnswersCopiesReversalsAndLostConnections_loseAndDoubleNoMoney() throws Exception {
     System.out.println("chaos run, fuzz.seed=" + SEED);
     try {
       run();
@@ -286,6 +287,12 @@ class ChaosTest {
     counts.put("late answers", lines(log, "event=unmatched_response"));
     counts.put("copies", lines(log, "event=duplicate_request"));
     counts.put("advices confirmed", lines(log, "event=advice_confirmed"));
+    counts.put(
+        "answers lost by an issuer",
+        network.issuerA.answersDropped() + network.issuerB.answersDropped());
+    counts.put(
+        "advices that came twice",
+        network.issuerA.advicesSeenBefore() + network.issuerB.advicesSeenBefore());
     return counts;
   }
 

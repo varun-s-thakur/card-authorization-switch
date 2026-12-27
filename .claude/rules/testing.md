@@ -9,7 +9,8 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
 # Testing rules
 
 - **Each test fails without the change it covers.** Before trusting a new test, break the code (or
-  stash the fix) and watch it fail for the right reason.
+  stash the fix) and watch it fail for the right reason. A guard that two
+  callers share is broken for each of them apart (lesson L41).
 - **Assert on what happened, never on elapsed time.** No "took under 50 ms". If timing matters, inject a
   `Clock` or fake scheduler and advance it.
 - **No `Thread.sleep` for synchronisation.** Wait for a condition with a deadline (latch, future, poll

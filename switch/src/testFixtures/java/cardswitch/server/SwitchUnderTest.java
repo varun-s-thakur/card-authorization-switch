@@ -30,6 +30,10 @@ public final class SwitchUnderTest implements AutoCloseable {
    * @param adviceIdlePause how long the sender of the advices waits when nothing is due
    * @param sweepPause the wait between two looks for unfinished rows
    * @param sweepAge how old an unfinished row has to be
+   * @param echoAfter how long nothing may be heard from an issuer before it gets an echo
+   * @param echoWait how long the link then waits; after three such waits in vain the issuer is down
+   * @param longestReconnectPause where the doubling of the pause between two connects stops; the
+   *     first pause stays the default, which a reversal relies on
    */
   public record Limits(
       Duration answerTimeout,
@@ -37,7 +41,10 @@ public final class SwitchUnderTest implements AutoCloseable {
       Duration longestAdvicePause,
       Duration adviceIdlePause,
       Duration sweepPause,
-      Duration sweepAge) {}
+      Duration sweepAge,
+      Duration echoAfter,
+      Duration echoWait,
+      Duration longestReconnectPause) {}
 
   private static final int LINK_WAIT_SECONDS = 20;
 
@@ -84,6 +91,9 @@ public final class SwitchUnderTest implements AutoCloseable {
             .adviceLease(limits.adviceLease())
             .longestAdvicePause(limits.longestAdvicePause())
             .adviceIdlePause(limits.adviceIdlePause())
+            .echoAfter(limits.echoAfter())
+            .echoWait(limits.echoWait())
+            .longestReconnectPause(limits.longestReconnectPause())
             .build());
   }
 

@@ -15,8 +15,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.DoubleSupplier;
 
@@ -101,6 +104,16 @@ public final class SafStore {
       SELECT state, refusals FROM refused
       """;
 
+  /** One row for each issuer that has an advice still open, so at most one for each issuer. */
+  static final String QUEUES =
+      """
+      SELECT issuer_id,
+        count(*) FILTER (WHERE state = 'PENDING') AS pending,
+        count(*) FILTER (WHERE state = 'DEAD_LETTER') AS dead_letters,
+        min(created_at) FILTER (WHERE state = 'PENDING') AS oldest_pending
+      FROM saf WHERE state <> 'DONE' GROUP BY issuer_id
+      """;
+
   /** The largest random part of a pause, of the pause itself. */
   private static final double LARGEST_EXTRA = 0.25;
 
@@ -135,6 +148,7 @@ public final class SafStore {
   // logging
   // are two steps, so at the end of an outage two workers can write their lines in the other order.
   private final AtomicLong failedClaims = new AtomicLong();
+  private final AtomicBoolean queueReadFails = new AtomicBoolean();
 
   /**
    * @param journal takes the history of a refusal and of a lost race
@@ -188,6 +202,36 @@ public final class SafStore {
     long failed = failedClaims.getAndSet(0);
     if (failed > 0) {
       LOG.log(INFO, "event=claims_work_again failed=" + failed);
+    }
+  }
+
+  /**
+   * What waits for each issuer, as it is committed now. An issuer with nothing open is not in the
+   * map.
+   *
+   * @return empty if the database did not say
+   */
+  public Optional<Map<String, IssuerQueue>> queues() {
+    try (Connection connection = database.connection();
+        PreparedStatement select = connection.prepareStatement(QUEUES);
+        ResultSet rows = select.executeQuery()) {
+      Map<String, IssuerQueue> queues = new HashMap<>();
+      while (rows.next()) {
+        OffsetDateTime oldest = rows.getObject("oldest_pending", OffsetDateTime.class);
+        queues.put(
+            rows.getString("issuer_id"),
+            new IssuerQueue(
+                rows.getLong("pending"),
+                rows.getLong("dead_letters"),
+                Optional.ofNullable(oldest).map(OffsetDateTime::toInstant)));
+      }
+      queueReadFails.set(false);
+      return Optional.of(Map.copyOf(queues));
+    } catch (SQLException e) {
+      // As with the claims: one line says it, and the rest of an outage is detail.
+      Journal.logFailure(
+          LOG, queueReadFails.getAndSet(true) ? DEBUG : WARNING, "read_queue", "of=saf", e);
+      return Optional.empty();
     }
   }
 

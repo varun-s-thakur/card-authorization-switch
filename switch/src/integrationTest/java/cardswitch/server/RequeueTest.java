@@ -151,7 +151,7 @@ class RequeueTest {
       server.run("UPDATE issuer SET port = " + issuer.address("BANK_A").port());
       try (SwitchServer _ =
           SwitchServer.open(
-              SwitchConfig.builder().port(0).build(),
+              SwitchConfig.builder().port(0).metricsPort(0).build(),
               server.config().build(),
               PanKeys.fromEnvironment(StoredRequests.KEYS),
               TestLinks.quick().adviceIdlePause(Duration.ofMillis(5)).build(),

@@ -40,7 +40,8 @@ class SwitchProgramTest {
   /** java.util.logging has a shutdown hook of its own, which must not take the handlers first. */
   @Test
   void atShutdown_theLinesOfTheCloseAreStillLogged() throws Exception {
-    try (TestProgram program = TestProgram.start(SwitchProcess.class, environment, "--port", "0")) {
+    try (TestProgram program =
+        TestProgram.start(SwitchProcess.class, environment, "--port", "0", "--metrics-port", "0")) {
       Await.until("the switch to start", () -> port(program.lines()) > 0);
       try (Peer peer = Peer.connect(port(program.lines()))) {
         peer.send(TestMessages.request(1));
@@ -63,7 +64,9 @@ class SwitchProgramTest {
   void aPortInUse_exitsWith2() throws Exception {
     ByteArrayOutputStream errors = new ByteArrayOutputStream();
     try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-      String[] arguments = {"--port", Integer.toString(taken.getLocalPort())};
+      String[] arguments = {
+        "--port", Integer.toString(taken.getLocalPort()), "--metrics-port", "0"
+      };
 
       PrintStream stream = new PrintStream(errors, true, UTF_8);
       int code = SwitchMain.run(arguments, environment, stream, stream);

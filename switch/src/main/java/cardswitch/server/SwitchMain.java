@@ -22,9 +22,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Entry point of the switch: {@code switch [--bind 127.0.0.1] [--port 8583]}. The database and the
- * card keys come from the environment, so that no secret is on a command line. It runs until Ctrl+C
- * or a kill signal, then closes in order.
+ * Entry point of the switch: {@code switch [--bind 127.0.0.1] [--port 8583] [--metrics-bind
+ * 127.0.0.1] [--metrics-port 9464]}. The database and the card keys come from the environment, so
+ * that no secret is on a command line. It runs until Ctrl+C or a kill signal, then closes in order.
  *
  * <p>{@code switch requeue <id>} is a short run beside it ({@link RequeueCommand}).
  */
@@ -33,6 +33,7 @@ public final class SwitchMain {
   static final String USAGE =
       """
       usage: switch [--bind 127.0.0.1] [--port 8583]
+                    [--metrics-bind 127.0.0.1] [--metrics-port 9464]
              switch requeue <id>\
       """;
 
@@ -146,7 +147,8 @@ public final class SwitchMain {
 
   private static void awaitShutdown(Runnable close, CountDownLatch stopped) {
     try {
-      // The threads of the switch are daemons, so this one keeps the program alive. There is no
+      // The threads of the switch are daemons, all but the one of the metrics server, so this one
+      // waits for the stop. There is no
       // time after which it should give up, so the timed wait is repeated.
       while (!stopped.await(1, MINUTES)) {
         // Still running.
@@ -158,12 +160,15 @@ public final class SwitchMain {
     }
   }
 
+  private static final Set<String> OPTIONS =
+      Set.of("--bind", "--port", "--metrics-bind", "--metrics-port");
+
   static SwitchConfig parse(String[] args) {
     SwitchConfig.Builder config = SwitchConfig.builder();
     Set<String> seen = new HashSet<>();
     for (int i = 0; i < args.length; i += 2) {
       String option = args[i];
-      if (!option.equals("--bind") && !option.equals("--port")) {
+      if (!OPTIONS.contains(option)) {
         // Not repeated: it could be a card number typed by mistake.
         throw new IllegalArgumentException("unknown argument at position " + (i + 1));
       }
@@ -174,29 +179,31 @@ public final class SwitchMain {
         throw new IllegalArgumentException(option + " is given twice");
       }
       String value = args[i + 1];
-      if (option.equals("--bind")) {
-        config.address(address(value));
-      } else {
-        config.port(port(value));
+      switch (option) {
+        case "--bind" -> config.address(address(option, value));
+        case "--port" -> config.port(port(option, value));
+        case "--metrics-bind" -> config.metricsAddress(address(option, value));
+        // The last of the set.
+        default -> config.metricsPort(port(option, value));
       }
     }
     return config.build();
   }
 
-  private static InetAddress address(String value) {
+  private static InetAddress address(String option, String value) {
     try {
       // May ask the system's resolver, which is acceptable once at start-up.
       return InetAddress.getByName(value);
     } catch (UnknownHostException e) {
-      throw new IllegalArgumentException("--bind names an unknown address", e);
+      throw new IllegalArgumentException(option + " names an unknown address", e);
     }
   }
 
-  private static int port(String value) {
+  private static int port(String option, String value) {
     try {
       return Integer.parseInt(value);
     } catch (NumberFormatException e) {
-      throw new IllegalArgumentException("--port needs a whole number", e);
+      throw new IllegalArgumentException(option + " needs a whole number", e);
     }
   }
 }

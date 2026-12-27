@@ -46,7 +46,7 @@ class MigrationTest {
         database.rows("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
     assertThat(history)
         .extracting(row -> row.get("version"))
-        .containsExactly("1", "2", "3", "4", "5", "6");
+        .containsExactly("1", "2", "3", "4", "5", "6", "7");
 
     Database.open(database.config().build()).close();
 

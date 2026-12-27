@@ -17,6 +17,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongSupplier;
 
 /**
@@ -45,6 +46,8 @@ public final class AcquirerListener implements AutoCloseable {
   private final SocketSetup socketSetup;
   private final ServerSocket server;
   private final Semaphore permits;
+  // Since the start. For the metrics.
+  private final LongAdder refusedAtCap = new LongAdder();
   // Capped by the permits: a connection takes one before it is added and gives it back after it
   // was removed.
   private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
@@ -110,6 +113,11 @@ public final class AcquirerListener implements AutoCloseable {
   /** The port listened on, which the system chose if the configured one was 0. */
   public int port() {
     return server.getLocalPort();
+  }
+
+  /** Connections that were closed at once because the port was full, since it was opened. */
+  public long refusedConnections() {
+    return refusedAtCap.sum();
   }
 
   /**
@@ -219,6 +227,7 @@ public final class AcquirerListener implements AutoCloseable {
 
   private void admit(Socket socket) {
     if (!permits.tryAcquire()) {
+      refusedAtCap.increment();
       LOG.log(WARNING, "event=connection_refused reason=cap");
       discard(socket);
       return;

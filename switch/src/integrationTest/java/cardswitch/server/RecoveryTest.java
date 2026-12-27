@@ -88,6 +88,7 @@ class RecoveryTest {
           SwitchServer.open(
               SwitchConfig.builder()
                   .port(0)
+                  .metricsPort(0)
                   .drainTimeout(Duration.ofMillis(300))
                   .sweepLimits(OFTEN)
                   .build(),

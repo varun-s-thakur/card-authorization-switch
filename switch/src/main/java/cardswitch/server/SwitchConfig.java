@@ -9,8 +9,8 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * Where the switch listens, the limits of its acquirer port and those of its sweep. The defaults
- * are those of docs/design.md section 19.
+ * Where the switch listens, the limits of its acquirer port and those of its sweep, and where its
+ * metrics are served. The defaults are those of docs/design.md section 19.
  *
  * @param address what to listen on; the loopback address by default, as there is no authentication
  * @param port 0 picks a free one
@@ -18,6 +18,7 @@ import java.util.Objects;
  * @param acceptRetryPause the wait after a failed {@code accept}
  * @param connectionLimits the limits of each connection
  * @param sweepLimits how the unfinished rows of the journal are looked for
+ * @param metrics where the metrics are served
  */
 public record SwitchConfig(
     InetAddress address,
@@ -25,7 +26,8 @@ public record SwitchConfig(
     int maxConnections,
     Duration acceptRetryPause,
     ConnectionLimits connectionLimits,
-    JournalSweep.Limits sweepLimits) {
+    JournalSweep.Limits sweepLimits,
+    MetricsConfig metrics) {
 
   public static final int DEFAULT_PORT = 8583;
 
@@ -35,6 +37,7 @@ public record SwitchConfig(
     Objects.requireNonNull(address, "address");
     Objects.requireNonNull(connectionLimits, "connectionLimits");
     Objects.requireNonNull(sweepLimits, "sweepLimits");
+    Objects.requireNonNull(metrics, "metrics");
     if (port < 0 || port > LARGEST_PORT) {
       throw new IllegalArgumentException("port must be 0 to " + LARGEST_PORT);
     }
@@ -59,6 +62,9 @@ public record SwitchConfig(
     private Duration acceptRetryPause = Duration.ofMillis(100);
     private final ConnectionLimits.Builder connectionLimits = ConnectionLimits.builder();
     private JournalSweep.Limits sweepLimits = JournalSweep.Limits.DEFAULTS;
+    private InetAddress metricsAddress = InetAddress.getLoopbackAddress();
+    private int metricsPort = MetricsConfig.DEFAULT_PORT;
+    private Duration queueReadPause = MetricsConfig.DEFAULT_QUEUE_READ_PAUSE;
 
     private Builder() {}
 
@@ -132,9 +138,30 @@ public record SwitchConfig(
       return this;
     }
 
+    public Builder metricsAddress(InetAddress value) {
+      this.metricsAddress = value;
+      return this;
+    }
+
+    public Builder metricsPort(int value) {
+      this.metricsPort = value;
+      return this;
+    }
+
+    Builder queueReadPause(Duration value) {
+      this.queueReadPause = value;
+      return this;
+    }
+
     public SwitchConfig build() {
       return new SwitchConfig(
-          address, port, maxConnections, acceptRetryPause, connectionLimits.build(), sweepLimits);
+          address,
+          port,
+          maxConnections,
+          acceptRetryPause,
+          connectionLimits.build(),
+          sweepLimits,
+          new MetricsConfig(metricsAddress, metricsPort, queueReadPause));
     }
   }
 }

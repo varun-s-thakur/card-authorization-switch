@@ -2,7 +2,9 @@ package cardswitch.server.journal;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.metrics.micrometer.MicrometerMetricsTrackerFactory;
 import com.zaxxer.hikari.pool.HikariPool.PoolInitializationException;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -50,6 +52,14 @@ public final class Database implements AutoCloseable {
     } catch (PoolInitializationException e) {
       throw new DatabaseException("no connection to the database" + sqlState(e), e);
     }
+  }
+
+  /**
+   * Counts what the pool does from now on in {@code registry}: connections in use, idle and waited
+   * for, waits that timed out, and how long one takes. Only once.
+   */
+  public void publishPoolUse(MeterRegistry registry) {
+    pool.setMetricsTrackerFactory(new MicrometerMetricsTrackerFactory(registry));
   }
 
   /**

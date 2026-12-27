@@ -13,7 +13,7 @@ all of this at random and compares the balances (T16). Milestones 1 to 3 are don
 30 to 34). Milestone 4, outages, is designed (sections 35 to 37) and gets built in T19 to T22: `issuer-sim` can be
 taken down and brought back (T19), and an issuer is up only while it answers echoes; when it is down its requests get `91` at once and
 its advices wait (T20). The pause between attempts of an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter,
-which `switch requeue <id>` puts back (T21). Current task:
+which `switch requeue <id>` puts back (T21). `OutageTest` takes an issuer down under load and brings it back (T22). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules

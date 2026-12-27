@@ -16,8 +16,9 @@ Read before running tests. The coding rules for test code are in `rules/testing.
 | One test class | `.\gradlew.bat :<module>:test --tests <Class>` | Reproducing a failure                                                                               |
 
 A failed random test names its seed. Repeat it with `.\gradlew.bat :iso:test "-Dfuzz.seed=<n>"`; the
-quotes matter, PowerShell splits the argument at the dot without them. The chaos test takes the same property:
-`.\gradlew.bat :acquirer-sim:integrationTest --tests "*ChaosTest" "-Dfuzz.seed=<n>"` (about 30 s, needs Docker).
+quotes matter, PowerShell splits the argument at the dot without them. The chaos and outage tests take the same property:
+`.\gradlew.bat :acquirer-sim:integrationTest --tests "*ChaosTest" "-Dfuzz.seed=<n>"`, or `"*OutageTest"` (about 40 s each,
+need Docker).
 
 Use PowerShell or Claude's Bash tool. `bash` typed into PowerShell starts WSL, which has no JDK here.
 

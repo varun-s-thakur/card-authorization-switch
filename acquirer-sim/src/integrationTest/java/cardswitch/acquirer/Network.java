@@ -59,14 +59,48 @@ final class Network implements AutoCloseable {
           /* longestAdvicePause= */ Duration.ofSeconds(6),
           /* adviceIdlePause= */ Duration.ofMillis(100),
           /* sweepPause= */ Duration.ofMillis(500),
-          /* sweepAge= */ Duration.ofSeconds(45));
+          /* sweepAge= */ Duration.ofSeconds(45),
+          /* echoAfter= */ Duration.ofSeconds(10),
+          /* echoWait= */ Duration.ofSeconds(5),
+          /* longestReconnectPause= */ Duration.ofSeconds(8));
+
+  /** Of the answers of an issuer in a chaos run, so that advices are repeated too. */
+  private static final int CHAOS_DROP_PERCENT = 10;
+
+  /**
+   * How long a simulator of an outage run takes, so that purchases are on their way at any time.
+   */
+  private static final Duration OUTAGE_LATENCY = Duration.ofMillis(200);
+
+  /** More than a run sends to one issuer, so that no decision of it is forgotten. */
+  private static final int OUTAGE_KEPT = 100_000;
+
+  /**
+   * A silent issuer is down after 7 s: 5 s after the answer timeout, so the sender of the advices
+   * reaches it while it still counts as up, also on a slow machine. The pause of an advice does not
+   * grow, or the queue would take minutes to drain.
+   */
+  private static final SwitchUnderTest.Limits OUTAGE_LIMITS =
+      new SwitchUnderTest.Limits(
+          /* answerTimeout= */ Duration.ofSeconds(2),
+          /* adviceLease= */ Duration.ofSeconds(6),
+          /* longestAdvicePause= */ Duration.ofSeconds(6),
+          /* adviceIdlePause= */ Duration.ofMillis(100),
+          /* sweepPause= */ Duration.ofMillis(500),
+          /* sweepAge= */ Duration.ofSeconds(45),
+          /* echoAfter= */ Duration.ofSeconds(1),
+          /* echoWait= */ Duration.ofSeconds(2),
+          /* longestReconnectPause= */ Duration.ofSeconds(1));
 
   final TestDatabase database;
   final Map<String, String> keys;
   final IssuerSim issuerA;
   final IssuerSim issuerB;
   final IssuerSim issuerSilent;
-  final SwitchUnderTest server;
+  SwitchUnderTest server;
+
+  private final DatabaseConfig config;
+  private final Optional<SwitchUnderTest.Limits> limits;
 
   private Network(
       TestDatabase database,
@@ -74,7 +108,11 @@ final class Network implements AutoCloseable {
       IssuerSim issuerA,
       IssuerSim issuerB,
       IssuerSim issuerSilent,
-      SwitchUnderTest server) {
+      SwitchUnderTest server,
+      DatabaseConfig config,
+      Optional<SwitchUnderTest.Limits> limits) {
+    this.config = config;
+    this.limits = limits;
     this.database = database;
     this.keys = keys;
     this.issuerA = issuerA;
@@ -104,6 +142,22 @@ final class Network implements AutoCloseable {
    */
   static Network startChaos(long seed) throws Exception {
     return start(chaotic(BIN_A, seed), chaotic(BIN_B, seed), Optional.of(CHAOS_LIMITS));
+  }
+
+  /** Two issuers that can be taken down, and a switch that notices it soon. */
+  static Network startOutage(long seed) throws Exception {
+    return start(steady(BIN_A, seed), steady(BIN_B, seed), Optional.of(OUTAGE_LIMITS));
+  }
+
+  /**
+   * Stops the switch and starts another one with the same database and limits, on a port of its
+   * own.
+   *
+   * @param issuersUp how many issuers to wait for
+   */
+  void restartSwitch(int issuersUp) throws Exception {
+    server.close();
+    server = SwitchUnderTest.start(config, keys, issuersUp, limits.orElseThrow());
   }
 
   private static Network start(
@@ -144,7 +198,9 @@ final class Network implements AutoCloseable {
               issuerSilent,
               limits.isPresent()
                   ? SwitchUnderTest.start(config, keys, 3, limits.get())
-                  : SwitchUnderTest.start(config, keys, 3));
+                  : SwitchUnderTest.start(config, keys, 3),
+              config,
+              limits);
       complete = true;
       return network;
     } finally {
@@ -174,6 +230,17 @@ final class Network implements AutoCloseable {
         .latency(Duration.ofMillis(50))
         .slowPercent(10)
         .slowDelay(CHAOS_LIMITS.answerTimeout().multipliedBy(2))
+        .dropPercent(CHAOS_DROP_PERCENT)
+        .build();
+  }
+
+  private static IssuerSimConfig steady(String bin, long seed) {
+    return IssuerSimConfig.builder(bin)
+        .cards(CHAOS_CARDS)
+        .seed(seed)
+        .balance(CHAOS_BALANCE)
+        .latency(OUTAGE_LATENCY)
+        .keptDecisions(OUTAGE_KEPT)
         .build();
   }
 

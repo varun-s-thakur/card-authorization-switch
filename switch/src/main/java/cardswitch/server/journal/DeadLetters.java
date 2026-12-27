@@ -35,11 +35,14 @@ public final class DeadLetters {
 
   private static final String STATE = "SELECT state FROM saf WHERE journal_id = ?";
 
+  /** A dead letter that the first try did not see is there for the second. */
+  private static final int TRIES = 2;
+
   private DeadLetters() {}
 
   /**
-   * One statement that commits by itself, and a second one to say why if it changed nothing. Blocks
-   * for as long as the limits of the connection allow.
+   * One statement that commits by itself, and a second one to say why if it changed nothing. Both
+   * run twice at most. Blocks for as long as the limits of the connection allow.
    *
    * @param connection with {@code autoCommit} on, from {@link Database#connect}
    * @param journalId the row of the authorization that the advice undoes
@@ -47,14 +50,18 @@ public final class DeadLetters {
    */
   public static RequeueResult requeue(Connection connection, long journalId, Clock clock)
       throws SQLException {
-    if (putBack(connection, journalId, clock)) {
-      return new RequeueResult.Queued();
-    }
-    Optional<String> state = state(connection, journalId);
-    // It became one while the statement waited for the journal row, too late for it to see.
-    if (state.filter("DEAD_LETTER"::equals).isPresent() && putBack(connection, journalId, clock)) {
-      return new RequeueResult.Queued();
-    }
+    Optional<String> state;
+    int tries = 0;
+    do {
+      if (putBack(connection, journalId, clock)) {
+        return new RequeueResult.Queued();
+      }
+      // Read after each try, as another run may have been first.
+      state = state(connection, journalId);
+      tries++;
+      // A dead letter now: it became one while the statement waited for the journal row, too late
+      // for it to see.
+    } while (tries < TRIES && state.filter("DEAD_LETTER"::equals).isPresent());
     return state
         .<RequeueResult>map(RequeueResult.OtherState::new)
         .orElseGet(RequeueResult.NoAdvice::new);

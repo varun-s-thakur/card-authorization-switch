@@ -9,11 +9,11 @@ the issuer and passes the answer on. Without a usable answer it says `68` and qu
 worker for each issuer sends as `0420` and then `0421` until the issuer confirms it (T13). A copy of a request gets the
 answer of the first, and a used key with other content gets `94` (T14). An acquirer's `0400` undoes its `0100` in any state,
 also if it comes first, and gets `00` once that is stored; a sweep finishes rows left `FORWARDED` (T15). `ChaosTest` mixes
-all of this at random and compares the balances (T16). Milestones 1 to 3 are done and reviewed (milestone 3: design sections
-30 to 34). Milestone 4, outages, is designed (sections 35 to 37) and gets built in T19 to T22: `issuer-sim` can be
-taken down and brought back (T19), and an issuer is up only while it answers echoes; when it is down its requests get `91` at once and
-its advices wait (T20). The pause between attempts of an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter,
-which `switch requeue <id>` puts back (T21). `OutageTest` takes an issuer down under load and brings it back (T22). Current task:
+all of this at random and compares the balances (T16). `issuer-sim` can be taken down and brought back (T19). An issuer is up only
+while it answers echoes; when it is down its requests get `91` at once and its advices wait (T20). The pause between attempts of
+an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter, which `switch requeue <id>` puts back (T21).
+`OutageTest` takes an issuer down under load and brings it back (T22). Milestones 1 to 4 are done and reviewed (milestone 4: design
+sections 35 to 37). Next is milestone 5, load and measure. Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules

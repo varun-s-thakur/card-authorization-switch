@@ -905,13 +905,19 @@ Added in milestone 4:
 | `requeue`: connect, statement, lock, socket         | As for the switch (section 23)           | Exit code 2                                  | 37      |
 | `issuer-sim`: opening the port again after `refuse` | 5 s                                      | `event=listen_failed`, the port stays closed | 29      |
 | `issuer-sim`: a line on standard input              | 64 characters                            | The whole line is an unknown command         | 29      |
+| `issuer-sim`: pause between tries to open that port | 100 ms                                   | Try again                                    | 29      |
+| `issuer-sim`: threads and answers at an outage      | 2 s                                      | Log it and go on                             | 29      |
+| `issuer-sim`: a change waits for the one before     | 17 s                                     | The change fails; `close` logs `event=bug`   | 29      |
+| `issuer-sim`: an answer waits for its lock          | 10 s                                     | Log `event=bug`, close the connection        | 29      |
+| `issuer-sim`: decisions kept for tests              | 10,000                                   | Forget the oldest                            | 29      |
+| The id given to `requeue`                           | 11 digits                                | Exit code 2                                  | 37      |
 
 Three of these depend on others. 10 s and three times 5 s are 25 s, well below the 120 s of an idle connection. The shortest pause of an
 advice is the lease of the table above, and the random part never shortens it. The first pause between connects is the second that
 section 31 needs between two connections.
 
-Two of the limits of milestone 3 depend on others. The lease of 30 s must be longer than an attempt with its commits (16 s, or
-22 s if the database is slow), or an advice could be on its way twice. The 25 s of a copy lie between the 22 s that the first
+Two of the limits of milestone 3 depend on others. The lease of 30 s must be longer than an attempt with its commits, or an advice
+could be on its way twice. That is 16 s, 22 s if the database is slow, and 28 s if there is a lost race to write down too. The 25 s of a copy lie between the 22 s that the first
 can take and the 30 s after which a connection without a free permit closes. Only a first that also loses a race for its row can
 take longer than 25 s (section 33). The last round of an `0400` starts before its 5 s are over and has four database calls at
 most, of 6 s each with the wait for a connection. That makes 29 s, below the 30 s too.
@@ -927,7 +933,8 @@ The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `Iss
 The waits for something to stop, a copy's wait, the rounds and time of an `0400`, the 64 issuers and the limits of `acquirer-sim` are constants or option
 limits.
 The configs refuse a time below 1 ms, which would become a socket timeout of 0, or above 1 day, and a
-count of 0. `IssuerLinkConfig` also refuses a queue without room for the requests in flight, one advice and three echoes, a
+count of 0. `IssuerSimConfig` differs: its delays and its wait for a taken port are 0 to 10 minutes, and its idle
+limit has no longest value. `IssuerLinkConfig` also refuses a queue without room for the requests in flight, one advice and three echoes, a
 lease that is not longer than the wait for an answer, a longest pause between connects below the first, and an idle limit that
 is not longer than the silence before an echo and the three waits after it. It refuses a longest pause of an advice below the lease too.
 Only the address and port can be set on the switch's command line.
@@ -1651,9 +1658,10 @@ advices are repeated, and lost answers and advices that came twice are two of th
 
 `OutageTest` has two issuers that take 200 ms and 16 lanes that send purchases without a stop, by the same rules of the acquirer.
 The switch has short waits: 2 s for an answer, an echo after 1 s and 2 s for it, and 6 s between two attempts of an advice.
-Issuer A is taken down while it has a purchase in hand. It stays down until 50 requests got `91` and every advice that waited has
+Issuer A is taken down while it has a purchase in hand. It stays down until 50 requests got `91`, at least one got `68`, and every advice that waited has
 been due for a second. Then the switch is stopped and started again, A stays down for 50 more, and comes back. Each phase ends on
-something that is seen, not after a time. The test checks that no advice is tried while A is down; that after the restart nothing
+something that is seen, not after a time. The test checks that every purchase gets one answer, as an `0400` of
+the acquirer would hide a missing one (T23); that no advice is tried while A is down; that after the restart nothing
 goes to A before it has answered an echo; that each `91` is `REFUSED`, has no advice and never reached A; that B answers only
 `00`; and that in the end the queue is empty without a dead letter, each approval that does not stand is reversed, and each card
 has lost exactly what stands. After a silence an advice must also have reached A twice.
@@ -1797,7 +1805,9 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
   is there, while the handler still waits for the reply to its insert. That can take 5 s of the 10 s, the wait for a
   database connection before it 1 s, and field 7 up to 1 s, so 3 s are left in the worst case. So an issuer has to confirm an advice for a request it does not know with `00`,
   **remember it, and decline that request if it comes later**. `issuer-sim` does (section 29).
-- **Shutdown.** The workers are interrupted before the links close. An advice in hand stays `PENDING`.
+- **Shutdown.** The workers are interrupted before the links close. An advice in hand stays `PENDING`. An interrupt in the
+  middle of a claim closes that database connection (section 23) and is logged as `event=journal_failed step=claim`, an `ERROR`,
+  although the stop was planned. The claim may or may not have been committed: at worst the next attempt comes after its pause.
 - **A lost race** at the end (the authorization changed after the claim) changes neither row and adds a `lost_race`
   event. The advice stays `PENDING` and is claimed again with the new state.
 - **A fault in the worker** ends the attempt and not the thread: `event=bug`, a pause, and on to the next advice.
@@ -2157,7 +2167,8 @@ next_attempt_at = ? + make_interval(secs => least(? * power(2, least(s.attempts,
 | Result of an attempt                        | `attempts` | `refusals` | Then                                           |
 | ------------------------------------------- | ---------- | ---------- | ---------------------------------------------- |
 | `0430` with `00` or `94`                    | +1         | Same       | `DONE`                                         |
-| `0430` with another code                    | +1         | +1         | Again after the pause; the 10th: `DEAD_LETTER` |
+| `0430` with another code of section 10      | +1         | +1         | Again after the pause; the 10th: `DEAD_LETTER` |
+| `0430` that is not valid (failure modes)    | +1         | Same       | Again after the pause, without an end          |
 | No answer, link lost, not sent, STAN in use | +1         | Same       | Again after the pause, without an end          |
 | The card can't be read                      | +1         | Same       | Again after the pause, without an end          |
 | The switch dies after the claim             | +1         | Same       | Again after the pause, without an end          |
@@ -2208,10 +2219,13 @@ WHERE s.state = 'DEAD_LETTER' ORDER BY s.updated_at;
 - **An issuer that answers echoes and purchases but never an advice.** The advice is repeated every 30 to 37.5 min without an
   end, and never becomes a dead letter. Each attempt is a `WARNING` with its number. T25 adds the age of the oldest advice as a
   metric, and T26 an alert on it.
+- **A refusal with a code that the switch does not know,** such as `57`. Section 10 has 11 codes, and a response with any other is not
+  valid (section 14). It is dropped with `event=invalid_response`, so the attempt ends as one without an answer: no refusal is
+  counted, and the advice is repeated as in the case above. The age of the oldest advice shows this one too.
 - **An issuer that refuses everything for over two hours,** for example with `96` while its own database is down. That is a real answer,
   so its advices become dead letters. Each needs a `requeue`.
 - **A dead letter without its `ERROR` line.** If the last refusal commits but the reply is lost, or the switch dies right after it, the
-  log has at most `event=journal_failed step=refuse_advice`. The row, the history and the list above are right. T25's metric counts the
+  log has the last `event=advice_refused` and at most `event=journal_failed step=refuse_advice`. The row, the history and the list above are right. T25's metric counts the
   rows, so it shows such a one too.
 - **A late refusal of an earlier attempt** counts for the attempt that waits, because all have the same fields 7 and 11. It would have to
   be later than a whole pause. The worst end is a dead letter for an advice that was confirmed; a `requeue` gets a `00` or `94` then.
@@ -2225,7 +2239,7 @@ WHERE s.state = 'DEAD_LETTER' ORDER BY s.updated_at;
 **Tests.** `MigrationTest` (T21): each new constraint. `SafStoreTest` (T21): the pause after each attempt, with the smallest and the
 largest random part, never below the lease; the 10th refusal and not the 9th; an attempt that is not the current one counts
 nothing; the claim still uses `saf_due`; a dead letter is not claimed. `SafWorkerTest` (T21): each row of the table above; a dead
-letter does not hold up the next advice; one `ERROR` line for several workers without a database. `OutageTest` (T22): no dead letter
+letter does not hold up the next advice; a code that the switch does not know counts no refusal (T23); one `ERROR` line for several workers without a database. `OutageTest` (T22): no dead letter
 after an outage, and the queue drains to zero. Over 10 seeds on 16 CPUs and 10 on 2, with the issuer of section 29 and the load
 still running, the queue was empty 1.1 to 3.6 s after the issuer came back from `refuse` or `hang-up` (3 to 12 advices waiting),
 and 12.8 to 14.2 s after `silent` (55 to 61 advices). That is one worker at about one advice each 200 ms. These are figures of a
@@ -2269,6 +2283,7 @@ SELECT journal_id, ?, 'requeued', 'after ' || attempts || ' attempts and ' || re
 - **Safe beside a running switch.** No worker holds a dead letter: it became one at the end of an attempt. The worker finds the
   row within 1 s if the issuer is up. If no switch runs, the next one sends it. Of two runs at once, one changes nothing.
   If the 10th refusal commits while the command waits for the journal row, its statement does not see it, so it runs a second time.
+  If another run was first with that one, the command says what it left: `PENDING`, or `DONE` if the issuer was quick.
 - **It never migrates.** It opens one connection with the limits of section 23, without the pool and without Flyway. A command that
   is newer than the running switch must not change the tables under it. If a column is missing, it ends with exit code 2.
 - **Exit codes** as in section 16: `0` queued again; `1` not a dead letter, and it says what it found (`PENDING`, `DONE` or no
@@ -2287,6 +2302,6 @@ SELECT journal_id, ?, 'requeued', 'after ' || attempts || ' attempts and ' || re
 
 **Tests.** `RequeueTest` (T21): a dead letter is sent again as an `0421` by a switch that is running, and ends as `DONE`;
 `PENDING`, `DONE` and an unknown id change nothing and give `1`; two at once; a history row; nothing is migrated in an empty
-or an older database; an advice that becomes a dead letter while the command waits; an unknown outcome; the argument is never printed. `SwitchMainTest` (T21): the arguments and the exit codes.
+or an older database; an advice that becomes a dead letter while the command waits, and one that another run puts back first (T23); an unknown outcome; the argument is never printed. `SwitchMainTest` (T21): the arguments and the exit codes.
 
 **Open questions.** None.

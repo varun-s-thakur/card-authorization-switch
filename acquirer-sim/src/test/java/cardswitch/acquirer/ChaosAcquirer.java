@@ -148,7 +148,14 @@ final class ChaosAcquirer {
     public void close() {
       stopping.set(true);
       threads.shutdownNow();
-      threads.close();
+      try {
+        // A lane that waits at a socket ends with that wait.
+        if (!threads.awaitTermination(RUN_WAIT.toNanos(), TimeUnit.NANOSECONDS)) {
+          throw new AssertionError("a lane did not end within " + RUN_WAIT.toSeconds() + " s");
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
     }
 
     private void send(int port, Supplier<ChaosPlan> next, Consumer<Outcome> done) {

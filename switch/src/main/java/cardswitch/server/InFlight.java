@@ -22,6 +22,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * The requests that wait for one issuer (docs/design.md section 25). The places belong to the
@@ -67,8 +68,30 @@ final class InFlight {
   // reversals would never get in.
   private final Semaphore advicePlaces = new Semaphore(ADVICE_PLACES);
 
+  private final int maxPlaces;
+
+  // Since the start, over all connections of the issuer. For the metrics.
+  private final LongAdder timeouts = new LongAdder();
+  private final LongAdder adviceTimeouts = new LongAdder();
+
   InFlight(int maxPlaces) {
+    this.maxPlaces = maxPlaces;
     this.places = new Semaphore(maxPlaces);
+  }
+
+  /** Places for purchases that are taken now. */
+  int taken() {
+    return maxPlaces - places.availablePermits();
+  }
+
+  /** Purchases that waited their whole time for an answer. */
+  long timeouts() {
+    return timeouts.sum();
+  }
+
+  /** The same for reversal advices. */
+  long adviceTimeouts() {
+    return adviceTimeouts.sum();
   }
 
   Requests newConnection() {
@@ -278,6 +301,10 @@ final class InFlight {
       return waiting.size();
     }
 
+    private void countTimeout(Semaphore takenFrom) {
+      (takenFrom.equals(places) ? timeouts : adviceTimeouts).increment();
+    }
+
     private Match matchEcho(IsoMessage response) {
       Optional<IsoMessage> sent =
           echoes.get().stream()
@@ -341,7 +368,11 @@ final class InFlight {
         if (requests.linkLost || sender.send(request) == SendResult.NOT_SENT) {
           return new IssuerReply.NotSent();
         }
-        return await(entry.reply, timeout);
+        IssuerReply reply = await(entry.reply, timeout);
+        if (reply instanceof NoAnswer(Reason reason) && reason == Reason.TIMEOUT) {
+          requests.countTimeout(takenFrom);
+        }
+        return reply;
       } finally {
         requests.waiting.remove(stan, entry);
       }

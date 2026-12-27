@@ -11,6 +11,7 @@ dependencies {
     implementation(libs.postgresql)
     implementation(libs.hikaricp)
     implementation(libs.flyway.core)
+    implementation(libs.micrometer.prometheus)
     runtimeOnly(libs.flyway.postgresql)
     // HikariCP and Flyway log through SLF4J: this sends their lines to our log (design section 9).
     runtimeOnly(libs.slf4j.jdk14)

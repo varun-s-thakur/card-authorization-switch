@@ -52,6 +52,19 @@ class SwitchMainTest {
     assertThat(config.port()).isEqualTo(9000);
   }
 
+  @Test
+  void theMetrics_areOnTheLoopbackAddressAndPort9464_unlessToldOtherwise() throws IOException {
+    MetricsConfig byDefault = SwitchMain.parse(new String[0]).metrics();
+    MetricsConfig told =
+        SwitchMain.parse(new String[] {"--metrics-port", "9100", "--metrics-bind", "0.0.0.0"})
+            .metrics();
+
+    assertThat(byDefault.address()).isEqualTo(InetAddress.getLoopbackAddress());
+    assertThat(byDefault.port()).isEqualTo(9464);
+    assertThat(told.address()).isEqualTo(InetAddress.getByName("0.0.0.0"));
+    assertThat(told.port()).isEqualTo(9100);
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {
@@ -62,7 +75,10 @@ class SwitchMainTest {
         "--port -1",
         "--port 1 --port 2",
         "--bind",
-        "--speed 3"
+        "--speed 3",
+        "--metrics-port x",
+        "--metrics-port 65536",
+        "--metrics-bind"
       })
   void wrongArguments_exitWith2AndShowTheUsage(String arguments) {
     assertThat(SwitchMain.run(arguments.split(" "), environment(), stream(), stream()))

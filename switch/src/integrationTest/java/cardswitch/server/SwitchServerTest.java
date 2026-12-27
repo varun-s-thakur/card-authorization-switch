@@ -79,7 +79,7 @@ class SwitchServerTest {
   }
 
   private SwitchServer start(Duration drain) throws Exception {
-    return start(SwitchConfig.builder().port(0).drainTimeout(drain).build());
+    return start(SwitchConfig.builder().port(0).metricsPort(0).drainTimeout(drain).build());
   }
 
   private SwitchServer start(SwitchConfig config) throws Exception {
@@ -317,7 +317,8 @@ class SwitchServerTest {
   @Test
   void aPortInUse_stopsTheStart_andClosesWhatWasOpen() throws Exception {
     try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-      SwitchConfig config = SwitchConfig.builder().port(taken.getLocalPort()).build();
+      SwitchConfig config =
+          SwitchConfig.builder().port(taken.getLocalPort()).metricsPort(0).build();
 
       assertThatExceptionOfType(SwitchStartException.class)
           .isThrownBy(() -> start(config))

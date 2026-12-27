@@ -66,7 +66,7 @@ public final class SwitchUnderTest implements AutoCloseable {
         database,
         keys,
         issuers,
-        SwitchConfig.builder().port(0).build(),
+        SwitchConfig.builder().port(0).metricsPort(0).build(),
         IssuerLinkConfig.defaults());
   }
 
@@ -80,6 +80,7 @@ public final class SwitchUnderTest implements AutoCloseable {
         issuers,
         SwitchConfig.builder()
             .port(0)
+            .metricsPort(0)
             .sweepLimits(
                 new JournalSweep.Limits(
                     limits.sweepPause(),

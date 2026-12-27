@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -634,28 +635,7 @@ class SafStoreTest {
     long template = timedOut("BANK_A");
     try (Connection connection = server.connect()) {
       connection.setAutoCommit(false);
-      TestDatabase.run(
-          connection,
-          """
-          WITH copies AS (
-            INSERT INTO journal (acquirer_id, stan, transmitted_at, state, pan_masked,
-              pan_ciphertext, pan_hash, pan_key_version, processing_code, amount, currency,
-              local_time, local_date, rrn, terminal_id, merchant_id, issuer_id, issuer_stan,
-              issuer_transmitted_at, response_code, received_at, updated_at)
-            SELECT acquirer_id, lpad(n::text, 6, '0'), transmitted_at - interval '1 day',
-              'REVERSED', pan_masked, pan_ciphertext, pan_hash, pan_key_version, processing_code,
-              amount, currency, local_time, local_date, rrn, terminal_id, merchant_id, issuer_id,
-              lpad(n::text, 6, '0'), issuer_transmitted_at - interval '1 day', '68', received_at,
-              updated_at
-            FROM journal, generate_series(1, 5000) n WHERE id = %d
-            RETURNING id)
-          INSERT INTO saf (journal_id, issuer_id, state, reason, stan, transmitted_at, attempts,
-            next_attempt_at, response_code, created_at, updated_at)
-          SELECT id, 'BANK_A', 'DONE', 'timeout', '000001', now(), 1, now(), '00', now(), now()
-          FROM copies
-          """
-              .formatted(template));
-      TestDatabase.run(connection, "ANALYZE saf");
+      addFinishedRows(connection, template);
       StringBuilder plan = new StringBuilder();
       try (PreparedStatement explain = connection.prepareStatement("EXPLAIN " + SafStore.CLAIM)) {
         explain.setString(1, "BANK_A");
@@ -674,6 +654,99 @@ class SafStoreTest {
       connection.rollback();
 
       assertThat(plan.toString()).contains("saf_due").doesNotContain("Seq Scan on saf");
+    }
+  }
+
+  /** 5,000 finished advices, so that reading the whole table would be the dearer plan. */
+  private static void addFinishedRows(Connection connection, long template) throws Exception {
+    TestDatabase.run(
+        connection,
+        """
+        WITH copies AS (
+          INSERT INTO journal (acquirer_id, stan, transmitted_at, state, pan_masked,
+            pan_ciphertext, pan_hash, pan_key_version, processing_code, amount, currency,
+            local_time, local_date, rrn, terminal_id, merchant_id, issuer_id, issuer_stan,
+            issuer_transmitted_at, response_code, received_at, updated_at)
+          SELECT acquirer_id, lpad(n::text, 6, '0'), transmitted_at - interval '1 day',
+            'REVERSED', pan_masked, pan_ciphertext, pan_hash, pan_key_version, processing_code,
+            amount, currency, local_time, local_date, rrn, terminal_id, merchant_id, issuer_id,
+            lpad(n::text, 6, '0'), issuer_transmitted_at - interval '1 day', '68', received_at,
+            updated_at
+          FROM journal, generate_series(1, 5000) n WHERE id = %d
+          RETURNING id)
+        INSERT INTO saf (journal_id, issuer_id, state, reason, stan, transmitted_at, attempts,
+          next_attempt_at, response_code, created_at, updated_at)
+        SELECT id, 'BANK_A', 'DONE', 'timeout', '000001', now(), 1, now(), '00', now(), now()
+        FROM copies
+        """
+            .formatted(template));
+    TestDatabase.run(connection, "ANALYZE saf");
+  }
+
+  @Test
+  void queues_countWhatIsOpenForEachIssuer_andNameTheOldestPendingAdvice() throws Exception {
+    assertThat(saf.queues()).contains(Map.of());
+    timedOut("BANK_A");
+    timedOut("BANK_A");
+    long done = timedOut("BANK_A");
+    long given = timedOut("BANK_B");
+    timedOut("BANK_B");
+    // The oldest pending one of BANK_A is not the oldest of its rows.
+    server.run("UPDATE saf SET created_at = '2026-12-24T09:00:00Z' WHERE journal_id = " + done);
+    server.run("UPDATE saf SET state = 'DONE', response_code = '00' WHERE journal_id = " + done);
+    server.run(
+        "UPDATE saf SET state = 'DEAD_LETTER', response_code = '96', attempts = 10, refusals = 10,"
+            + " created_at = '2026-12-24T09:00:00Z' WHERE journal_id = "
+            + given);
+    server.run(
+        "UPDATE saf SET created_at = '2026-12-24T09:30:00Z' WHERE journal_id ="
+            + " (SELECT min(journal_id) FROM saf WHERE state = 'PENDING' AND issuer_id = 'BANK_A')");
+
+    Map<String, IssuerQueue> queues = saf.queues().orElseThrow();
+
+    assertThat(queues.get("BANK_A"))
+        .isEqualTo(new IssuerQueue(2, 0, Optional.of(Instant.parse("2026-12-24T09:30:00Z"))));
+    // Created when the clock said so.
+    assertThat(queues.get("BANK_B")).isEqualTo(new IssuerQueue(1, 1, Optional.of(clock.instant())));
+  }
+
+  @Test
+  void queuesWithoutAConnection_areUnknown_andOnlyTheFirstFailureIsAWarning() throws Exception {
+    DatabaseConfig config =
+        server.config().poolSize(1).connectionWait(Duration.ofMillis(250)).build();
+    try (Database small = Database.open(config);
+        Logs logs = Logs.of(SafStore.class)) {
+      SafStore store = new SafStore(small, journal, clock, LIMITS, () -> 0);
+      try (Connection taken = small.connection()) {
+        assertThat(taken.isValid(1)).isTrue();
+        assertThat(store.queues()).isEmpty();
+        assertThat(store.queues()).isEmpty();
+      }
+
+      assertThat(logs.all())
+          .containsExactly(
+              "event=journal_failed step=read_queue of=saf sqlstate=none"
+                  + " error=SQLTransientConnectionException");
+    }
+  }
+
+  /** The finished advices stay for good, and the metrics read the queue every few seconds. */
+  @Test
+  void queues_useTheIndexOfOpenAdvices() throws Exception {
+    long template = timedOut("BANK_A");
+    try (Connection connection = server.connect()) {
+      connection.setAutoCommit(false);
+      addFinishedRows(connection, template);
+      StringBuilder plan = new StringBuilder();
+      try (PreparedStatement explain = connection.prepareStatement("EXPLAIN " + SafStore.QUEUES);
+          ResultSet lines = explain.executeQuery()) {
+        while (lines.next()) {
+          plan.append(lines.getString(1)).append('\n');
+        }
+      }
+      connection.rollback();
+
+      assertThat(plan.toString()).contains("saf_open").doesNotContain("Seq Scan on saf");
     }
   }
 }

@@ -21,6 +21,7 @@ import cardswitch.server.journal.SafStore;
 import cardswitch.server.journal.TransmissionTime;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 
 /**
@@ -42,6 +43,8 @@ final class SafWorker implements Runnable {
   private final PanVault vault;
   private final Duration answerTimeout;
   private final Duration idlePause;
+  // Since the start. For the metrics.
+  private final LongAdder refusals = new LongAdder();
 
   /**
    * @param places takes the issuer's place for an advice, without waiting; empty if the link is
@@ -59,6 +62,15 @@ final class SafWorker implements Runnable {
     this.vault = vault;
     this.answerTimeout = config.answerTimeout();
     this.idlePause = config.adviceIdlePause();
+  }
+
+  String issuerId() {
+    return issuerId;
+  }
+
+  /** Answers of the issuer that refused an advice, since the start. */
+  long refusals() {
+    return refusals.sum();
   }
 
   String threadName() {
@@ -149,6 +161,7 @@ final class SafWorker implements Runnable {
   /** A {@code 94} says that the issuer has the advice already, which is all that is wanted. */
   private void answered(Advice advice, ResponseCode code) {
     if (code != ResponseCode.APPROVED && code != ResponseCode.DUPLICATE) {
+      refusals.increment();
       LOG.log(WARNING, line("advice_refused", advice) + " rc=" + code.code());
       if (saf.refuse(advice, code) instanceof RefusalResult.DeadLetter(int refusals)) {
         LOG.log(

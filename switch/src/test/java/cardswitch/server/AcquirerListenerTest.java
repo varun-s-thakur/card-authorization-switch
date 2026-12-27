@@ -81,6 +81,7 @@ class AcquirerListenerTest {
       try (Peer refused = Peer.connect(listener.port())) {
         refused.awaitEnd();
       }
+      assertThat(listener.refusedConnections()).isEqualTo(1);
       release.countDown();
 
       Await.until("the place to be free", () -> isAnswered(listener.port()));

@@ -128,6 +128,25 @@ final class IssuerLink implements AutoCloseable {
             shared.random());
   }
 
+  String issuerId() {
+    return issuer.id();
+  }
+
+  /** Purchases that hold one of the issuer's places now. */
+  int requestsInFlight() {
+    return inFlight.taken();
+  }
+
+  /** Purchases that got no answer in time, since the start. */
+  long answerTimeouts() {
+    return inFlight.timeouts();
+  }
+
+  /** Reversal advices that got no answer in time, since the start. */
+  long adviceAnswerTimeouts() {
+    return inFlight.adviceTimeouts();
+  }
+
   /** Starts to connect. Returns at once. */
   void start() {
     shared.threads().start(this::run);

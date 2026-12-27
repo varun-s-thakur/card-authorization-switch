@@ -217,7 +217,7 @@ which is better at asynchronous and structured output, but is two dependencies w
 **Failure modes.** The backend writes synchronously, so a slow console slows the message path. A flood of
 faulty messages could also flood the log; the fault limit in section 14 bounds that per connection.
 A connection refused at the cap logs one line, and nothing bounds how often a peer tries. That is
-acceptable while only the loopback address is served; milestone 5 counts refusals in a metric.
+acceptable while only the loopback address is served; the refusals are also a metric (section 39).
 A console that stops reading without closing would block every thread that logs, the switch's shutdown
 included; only a kill ends that.
 `java.util.logging` removes its handlers in a shutdown hook of its own, which runs at the same time as the
@@ -792,6 +792,13 @@ Added in milestone 5:
 | -------------- | --------------------- | -------------------------------------------------------------------------------------- | ---- |
 | `acquirer-sim` | `cardswitch.acquirer` | `LoadClient`, `LoadConnection`, `LoadPlan`, `LoadTally`, `Ticker`; none of them public | T24  |
 
+And for the metrics:
+
+| Module   | Package                     | Types                                                                                        | Task |
+| -------- | --------------------------- | -------------------------------------------------------------------------------------------- | ---- |
+| `switch` | `cardswitch.server.journal` | `IssuerQueue`, public                                                                        | T25  |
+| `switch` | `cardswitch.server`         | `SwitchMetrics`, `MetricsServer`, `MetricsConfig`, `AdviceQueueMonitor`; none of them public | T25  |
+
 `SwitchServer` and `AuthorizationHandler` are package-private: only `SwitchMain` and tests beside them use them. A test
 in another module starts the switch through `SwitchUnderTest`, a public test fixture in the same package.
 
@@ -948,6 +955,8 @@ read of 5 s counts and not the 2 s of a statement. A handler can then take about
 after the client has gone. That is still below the 30 s after which a connection without a free permit closes. All acquirer connections together have at most 64 × 64 messages in
 hand, because a connection keeps its place until its work has ended.
 
+The metrics endpoint, added in milestone 5, has its own limits in section 39.
+
 The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `IssuerLinkConfig`,
 `DatabaseConfig`, `RouteListener.Timing`, `JournalSweep.Limits` and `IssuerSimConfig`, with these defaults, so tests can use small ones.
 The waits for something to stop, a copy's wait, the rounds and time of an `0400`, the 64 issuers and the limits of `acquirer-sim` are constants or option
@@ -957,7 +966,7 @@ count of 0. `IssuerSimConfig` differs: its delays and its wait for a taken port 
 limit has no longest value. `IssuerLinkConfig` also refuses a queue without room for the requests in flight, one advice and three echoes, a
 lease that is not longer than the wait for an answer, a longest pause between connects below the first, and an idle limit that
 is not longer than the silence before an echo and the three waits after it. It refuses a longest pause of an advice below the lease too.
-Only the address and port can be set on the switch's command line.
+Only the two addresses and ports, of the acquirers and of the metrics, can be set on the switch's command line.
 
 `accept` is the one call without a timeout: it waits until a connection comes or shutdown closes the
 listener. The lookup of an issuer's host name has only the system's limit (section 24). The number of routes has no
@@ -994,6 +1003,7 @@ message, which no constraint can check.
 | `V4__reversal_advice.sql`           | The states of section 30, `saf` and its index (section 31)   | T13  |
 | `V5__acquirer_reversals.sql`        | `reversal` (section 32), the index of the sweep (section 34) | T15  |
 | `V6__dead_letters.sql`              | `DEAD_LETTER` and `refusals` in `saf` (section 36)           | T21  |
+| `V7__index_open_advices.sql`        | The index `saf_open`, for the metrics (section 39)           | T25  |
 
 `issuer`: `id` (text key, 1 to 20 of `A-Z`, `0-9` and `_`), `host`, `port`.
 
@@ -1505,8 +1515,8 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
   1. The listener closes; every connection stops reading and has 5 s to finish what is in hand.
   2. Handlers still waiting are interrupted and send nothing. Their rows stay `FORWARDED`, or have the
      new state if the interrupt came during the update (section 21).
-  3. The sweep and the SAF workers are interrupted (sections 34 and 31), then the issuer links close, then the route listener,
-     then the pool. 2 s for the five together.
+  3. The metrics endpoint closes and its reader of the queue stops (section 39). The sweep and the SAF workers are interrupted
+     (sections 34 and 31), then the issuer links close, then the route listener, then the pool. 2 s for all of these together.
 
   Waiting the full 10 s for issuers was rejected: Windows ends the program after about 5 s when its window is
   closed, and a crash can leave the same rows anyway, so section 34 has to handle them.
@@ -1759,6 +1769,7 @@ issuer would stop for 10 s at a time; a worker for each advice, which needs a ca
 handler that timed out, which is lost with the process.
 
 **Behaviour.** The table, made by `V4__reversal_advice.sql` (T13) and `V6__dead_letters.sql` (T21):
+(`V7__index_open_advices.sql` adds only an index, section 39.)
 
 | Column                     | Type          | Notes                                                                     |
 | -------------------------- | ------------- | ------------------------------------------------------------------------- |
@@ -2219,7 +2230,8 @@ SELECT state, refusals FROM refused
   Rejected: a state of its own in the journal, which every statement there would have to know. The acquirer has its `68` or its
   `0410`, and later copies get the same answers as before.
 - **What an operator sees:** `event=dead_letter` at `ERROR` with the issuer, the `saf` row, the journal row (`id`), the number of
-  refusals and the last code, after the `event=advice_refused` that every refusal gets; the history of the authorization; and this list. T25 adds the count as a metric, T26 an alert.
+  refusals and the last code, after the `event=advice_refused` that every refusal gets; the history of the authorization; the count
+  as a metric (section 39), with an alert from T26; and this list.
 
 ```sql
 SELECT s.journal_id, s.issuer_id, s.refusals, s.response_code, s.updated_at,
@@ -2237,15 +2249,15 @@ WHERE s.state = 'DEAD_LETTER' ORDER BY s.updated_at;
 **Failure modes.**
 
 - **An issuer that answers echoes and purchases but never an advice.** The advice is repeated every 30 to 37.5 min without an
-  end, and never becomes a dead letter. Each attempt is a `WARNING` with its number. T25 adds the age of the oldest advice as a
-  metric, and T26 an alert on it.
+  end, and never becomes a dead letter. Each attempt is a `WARNING` with its number. The age of the oldest advice is a metric
+  (section 39), and T26 adds an alert on it.
 - **A refusal with a code that the switch does not know,** such as `57`. Section 10 has 11 codes, and a response with any other is not
   valid (section 14). It is dropped with `event=invalid_response`, so the attempt ends as one without an answer: no refusal is
   counted, and the advice is repeated as in the case above. The age of the oldest advice shows this one too.
 - **An issuer that refuses everything for over two hours,** for example with `96` while its own database is down. That is a real answer,
   so its advices become dead letters. Each needs a `requeue`.
 - **A dead letter without its `ERROR` line.** If the last refusal commits but the reply is lost, or the switch dies right after it, the
-  log has the last `event=advice_refused` and at most `event=journal_failed step=refuse_advice`. The row, the history and the list above are right. T25's metric counts the
+  log has the last `event=advice_refused` and at most `event=journal_failed step=refuse_advice`. The row, the history and the list above are right. The metric of section 39 counts the
   rows, so it shows such a one too.
 - **A late refusal of an earlier attempt** counts for the attempt that waits, because all have the same fields 7 and 11. It would have to
   be later than a whole pause. The worst end is a dead letter for an advice that was confirmed; a `requeue` gets a `00` or `94` then.
@@ -2414,5 +2426,89 @@ here would have to be chosen before the latencies are known. Rejected: Micromete
 percentiles, with a time that the test moves; answers in another order, lost, unmatched; a connection that closes; the cap and the
 last send; a write that does not end; numbering and warm-up; the histogram file; arguments and exit codes. `LoadEndToEndTest`
 (T24): the real switch answers every planned request and has its row.
+
+**Open questions.** None.
+
+## 39. Metrics
+
+**Decision.** The switch counts with Micrometer and serves the result as Prometheus text on `GET /metrics`, on the JDK's HTTP server,
+on an address and port of its own (`--metrics-bind`, `--metrics-port`; loopback and 9464). The queue of reversal advices is counted
+from the database, by a thread of its own at intervals. Built in T25.
+
+**Why.** Milestone 5 measures the switch, and T26 puts alerts on it. Two states never end by themselves and show nowhere else: an
+advice that is never answered, or refused with a code the switch does not know, never becomes a dead letter (section 36). Rejected:
+
+- Counting the queue in memory. A restart would start it at 0, and `requeue` changes it from another process.
+- Reading the queue when a scrape asks. A scrape would then wait for the database, and whoever can reach the port could add load to it.
+- A log line for Prometheus to be made from, or our own text format. Histograms are easy to get wrong.
+- The HTTP server on the acquirer port. That port speaks ISO 8583, and its limit on connections is for acquirers.
+
+**Why Micrometer** (`io.micrometer:micrometer-registry-prometheus`, only in `switch`). It has counters and histograms that many
+threads record into without a lock, and writes the format of Prometheus. The JDK has neither. HikariCP can publish its pool to it
+directly. With it come the Prometheus client, `micrometer-core` and three small libraries of theirs.
+
+**Behaviour.**
+
+| Name (as scraped)                           | Labels            | What                                                                                                     |
+| ------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------- |
+| `switch_authorizations_seconds` (histogram) | `rc`              | Each `0100` that reached a handler, by the code of its answer, `none` without one. Its count is the rate |
+| `switch_in_flight`                          | `issuer`          | Places of the issuer taken by purchases now                                                              |
+| `switch_answer_timeouts_total`              | `issuer`, `kind`  | Sent, and no answer in time; `kind` is `authorization` or `reversal_advice`                              |
+| `switch_reversal_advices`                   | `issuer`, `state` | Rows of `saf`; `state` is `pending` or `dead_letter`                                                     |
+| `switch_reversal_advice_oldest_age_seconds` | `issuer`          | Now less the `created_at` of the oldest `PENDING` advice; 0 with none                                    |
+| `switch_advice_refusals_total`              | `issuer`          | Answers to an advice with a code other than `00` or `94`                                                 |
+| `switch_queue_read_failures_total`          |                   | Reads of the queue that gave nothing                                                                     |
+| `switch_connections_refused_total`          | `reason="cap"`    | Connections closed at once on the acquirer port                                                          |
+| `hikaricp_connections_*`                    | `pool="journal"`  | HikariCP's own: in use, idle, waited for, timed out waiting, and how long taking one and using it took   |
+
+- **The latency** starts when the handler has the message and ends when its answer is decided. It holds the database steps and the wait for
+  the issuer, or for the first request if this is a copy. It does not hold the reader's checks, the wait for one of the 64 permits of a
+  connection (section 27) or the outbound queue. A load run (section 38) sees those too. Its buckets end at 1, 2, 5, 10, 25, 50, 100,
+  250 and 500 ms and at 1, 2.5, 5, 10, 15 and 25 s.
+- **Not counted as an authorization:** what the reader thread answers by itself, such as a `30` for a message that is not valid, and an `0400`.
+- **A label** is a response code, an issuer ID (the table allows `[A-Z0-9_]{1,20}`, at most 64 rows) or a fixed word. Nothing that a peer
+  sends becomes a label, so no card number can, and the number of series is fixed at the start.
+- **The message path** gains one timer around the handler and nothing else: no database call and no lock of ours. The parts keep plain
+  counters (`LongAdder`) and the registry reads them when it is scraped.
+- **The queue** is read by the thread `metrics-queue`: one statement, 10 s after the last one ended, with a connection of the pool and the
+  limits of section 23. `V7__index_open_advices.sql` adds `saf_open` on `(issuer_id, state, created_at)` for the rows that are not `DONE`,
+  so the finished ones, which stay for good, are not read.
+- **After a read that failed,** and before the first one, the values of the queue are `NaN`, not the old ones: an old 0 would look like a queue
+  that is doing well. The first failure of an outage is a `WARNING` (`event=journal_failed step=read_queue`), the rest are `DEBUG`.
+- **The age** is taken at the scrape from the time that was read, so it goes on growing between reads. It is of the advice, not of one
+  attempt: after a `requeue` it is as old as the money has been held.
+- **Every count but those of the queue starts at 0 with the process.** Prometheus expects that of a counter.
+- **The endpoint** answers `GET /metrics` only: another path is `404`, another method `405`. There is no authentication, which is why it
+  listens on the loopback address unless told otherwise. A port that is taken stops the start with exit code 2, as the acquirer port does.
+- **Order.** It opens after the sweep and before the acquirer port, and closes after that port has drained, with the other parts.
+
+| Limit (set on the JDK's server or its own)            | Value                                       | When it is hit               |
+| ----------------------------------------------------- | ------------------------------------------- | ---------------------------- |
+| Connections (`jdk.httpserver.maxConnections`)         | 16                                          | A new one is closed at once  |
+| Time to send the request (`maxReqTime`)               | 5 s                                         | Closed, within a second more |
+| A new connection that sends nothing (`clockTick` 1 s) | 5 s                                         | Closed, within a second more |
+| Idle after an answer (the JDK's default)              | 30 s                                        | Closed, within a second more |
+| Time to take the answer (`maxRspTime`)                | 10 s                                        | Closed, within a second more |
+| Request headers                                       | 50, and 8 KiB                               | Refused                      |
+| Threads                                               | 1 virtual thread for each request under way | Capped by the connections    |
+| Pause between reads of the queue                      | 10 s                                        | The next read                |
+| Stop: wait for the reader thread; for the requests    | 500 ms each                                 | Left behind, or `event=bug`  |
+
+The JDK reads those properties once, when the first server of the process is made, so `MetricsServer` sets them before it makes one. A
+`-D` on the command line wins.
+
+**Failure modes.**
+
+- **A caller that holds all 16 connections** keeps Prometheus out for as long as it goes on. The switch itself is not affected.
+- **A database that is down** turns the queue's values into `NaN`. An alert on the age alone would then be silent, so T26 also needs one on
+  the failed reads.
+- **An issuer added to the table** while the switch runs has no series until a restart, as it has no link either (section 24).
+- **The age follows the clock of the switch.** A clock set back gives 0 and not less than that.
+- **A scrape at shutdown** may be cut off.
+
+**Tests.** `MetricsTest` (T25), over HTTP against the whole switch with a scripted issuer: each value changes when the thing happens; the
+age with a moved clock; dead letters after a restart; `NaN` when the table can't be read; the port taken; no card number in the text.
+`MetricsServerTest`: paths and methods, a request that does not end, a caller that does not read, the cap, the port taken.
+`AdviceQueueMonitorTest`, `SwitchMetricsTest`, `InFlightTest`; `SafStoreTest`: the statement, and that it uses `saf_open`.
 
 **Open questions.** None.

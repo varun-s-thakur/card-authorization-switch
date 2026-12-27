@@ -88,6 +88,34 @@ class InFlightTest {
     return reply.get(20, SECONDS);
   }
 
+  @Test
+  void aRequestWithoutAnAnswerInTime_isCountedByWhatItWas() throws Exception {
+    try (Place purchase = requests.tryAcquire(_ -> SendResult.MAYBE_SENT).orElseThrow();
+        Place advice = requests.tryAcquireAdvice(_ -> SendResult.MAYBE_SENT).orElseThrow()) {
+      assertThat(inFlight.taken()).as("the advice has a place of its own").isEqualTo(1);
+
+      advice.exchange(request(2), SHORT);
+      assertThat(inFlight.adviceTimeouts()).isEqualTo(1);
+      assertThat(inFlight.timeouts()).isZero();
+
+      purchase.exchange(request(1), SHORT);
+      assertThat(inFlight.timeouts()).isEqualTo(1);
+    }
+    assertThat(inFlight.taken()).isZero();
+  }
+
+  @Test
+  void anAnswerOrALostLink_isNoTimeout() throws Exception {
+    Future<IssuerReply> answered = exchange(request(1));
+    requests.match(answerTo(request(1)));
+    result(answered);
+    Future<IssuerReply> lost = exchange(request(2));
+    requests.linkLost();
+    result(lost);
+
+    assertThat(inFlight.timeouts()).isZero();
+  }
+
   // The table of docs/design.md section 25.
 
   @Test

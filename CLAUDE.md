@@ -13,7 +13,8 @@ all of this at random and compares the balances (T16). `issuer-sim` can be taken
 while it answers echoes; when it is down its requests get `91` at once and its advices wait (T20). The pause between attempts of
 an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter, which `switch requeue <id>` puts back (T21).
 `OutageTest` takes an issuer down under load and brings it back (T22). Milestones 1 to 4 are done and reviewed (milestone 4: design
-sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim load` (T24, design 38). Current task:
+sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim load` (T24, design 38) and the switch's metrics on `/metrics`
+(T25, design 39). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -104,7 +105,7 @@ not what you want.
 | `docker compose up -d --wait`                                                                                                  | PostgreSQL 18 on 127.0.0.1:5433                                      |
 | `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                       |
 | `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                          |
-| `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583 until Ctrl+C                        |
+| `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C      |
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                                          | Send an echo to the running switch                                   |
 | `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                                                    | Put a dead letter back; `<id>` as in `event=dead_letter`             |
 | `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                                          | One simulated issuer until Ctrl+C; type an outage (below)            |
@@ -116,7 +117,7 @@ not what you want.
 
 Compose takes `DB_USER` and `DB_PASSWORD` from the environment. The switch needs those two and `DB_URL`,
 `PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`), and rows in the tables `issuer`
-(read at the start) and `route` (a change counts at once). It takes `--bind` and `--port`; `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
+(read at the start) and `route` (a change counts at once). It takes `--bind`, `--port`, `--metrics-bind` and `--metrics-port` (`GET /metrics`, design 39); `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
 (design sections 15 and 16); `issuer-sim` also takes settings for cards, declines, delays and lost answers
 (`--drop-percent`), and reads `refuse`, `hang-up`, `silent` and `up` from its standard input while it runs (section 29).
 Later tasks add more.

@@ -29,9 +29,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The whole switch: database, routes, issuer links, SAF workers, sweep and acquirer port, started
- * in this order and stopped in the opposite one (docs/design.md section 27). The port opens last,
- * so no request arrives before everything it needs is there.
+ * The whole switch: database, routes, issuer links, SAF workers, sweep, metrics and acquirer port,
+ * started in this order and stopped in the opposite one (docs/design.md sections 27 and 39). The
+ * port opens last, so no request arrives before everything it needs is there.
  */
 final class SwitchServer implements AutoCloseable {
 
@@ -43,8 +43,8 @@ final class SwitchServer implements AutoCloseable {
   static final int MOST_ISSUERS = 64;
 
   /**
-   * For the sweep, the workers, the links, the route listener and the pool, after the acquirer
-   * port.
+   * For the metrics, the sweep, the workers, the links, the route listener and the pool, after the
+   * acquirer port.
    */
   private static final Duration PARTS_WAIT = Duration.ofSeconds(2);
 
@@ -54,6 +54,8 @@ final class SwitchServer implements AutoCloseable {
   private final SafWorkers safWorkers;
   private final JournalSweep sweep;
   private final AcquirerListener listener;
+  private final MetricsServer metricsServer;
+  private final AdviceQueueMonitor adviceQueue;
   private final AtomicBoolean closing = new AtomicBoolean();
   private final CountDownLatch closed = new CountDownLatch(1);
 
@@ -63,13 +65,17 @@ final class SwitchServer implements AutoCloseable {
       IssuerLinks links,
       SafWorkers safWorkers,
       JournalSweep sweep,
-      AcquirerListener listener) {
+      AcquirerListener listener,
+      MetricsServer metricsServer,
+      AdviceQueueMonitor adviceQueue) {
     this.database = database;
     this.routes = routes;
     this.links = links;
     this.safWorkers = safWorkers;
     this.sweep = sweep;
     this.listener = listener;
+    this.metricsServer = metricsServer;
+    this.adviceQueue = adviceQueue;
   }
 
   /**
@@ -90,8 +96,10 @@ final class SwitchServer implements AutoCloseable {
     Deque<Runnable> started = new ArrayDeque<>();
     boolean complete = false;
     try {
+      SwitchMetrics metrics = new SwitchMetrics();
       Database database = Database.open(databaseConfig);
       started.push(database::close);
+      database.publishPoolUse(metrics.registry());
       RouteListener routes = RouteListener.open(database);
       started.push(routes::close);
       List<IssuerAddress> issuers = issuers(database);
@@ -107,18 +115,15 @@ final class SwitchServer implements AutoCloseable {
               clock,
               linkConfig.adviceLimits(),
               () -> ThreadLocalRandom.current().nextDouble());
-      SafWorkers safWorkers =
-          SafWorkers.start(
-              issuers.stream()
-                  .map(IssuerAddress::id)
-                  .map(id ->
-                      new SafWorker(
-                          id,
-                          links.get(id).orElseThrow()::tryAcquireAdvice,
-                          saf,
-                          vault,
-                          linkConfig))
-                  .toList());
+      List<String> issuerIds = issuers.stream().map(IssuerAddress::id).toList();
+      List<SafWorker> workers = new ArrayList<>();
+      for (String id : issuerIds) {
+        IssuerLink link = links.get(id).orElseThrow();
+        SafWorker worker = new SafWorker(id, link::tryAcquireAdvice, saf, vault, linkConfig);
+        metrics.issuer(link, worker);
+        workers.add(worker);
+      }
+      SafWorkers safWorkers = SafWorkers.start(workers);
       started.push(safWorkers::close);
       JournalSweep sweep = JournalSweep.start(journal, config.sweepLimits());
       started.push(sweep::close);
@@ -132,17 +137,26 @@ final class SwitchServer implements AutoCloseable {
               inHand,
               clock,
               linkConfig.answerTimeout());
+      AdviceQueueMonitor adviceQueue =
+          AdviceQueueMonitor.start(saf::queues, config.metrics().queueReadPause());
+      started.push(adviceQueue::close);
+      metrics.adviceQueue(adviceQueue, issuerIds, clock);
+      MetricsServer metricsServer = serve(config.metrics(), metrics);
+      started.push(metricsServer::close);
       AcquirerListener listener =
           AcquirerListener.open(
               config,
               new AcquirerHandler(
                   clock,
-                  authorizations,
+                  metrics.timed(authorizations),
                   new ReversalHandler(journal, vault, inHand, ReversalHandler.TIME_FOR_ROUNDS)),
               connectionIds::incrementAndGet,
               socket -> {});
+      started.push(listener::close);
+      metrics.refusedConnections(listener::refusedConnections);
       complete = true;
-      return new SwitchServer(database, routes, links, safWorkers, sweep, listener);
+      return new SwitchServer(
+          database, routes, links, safWorkers, sweep, listener, metricsServer, adviceQueue);
     } catch (DatabaseException e) {
       throw new SwitchStartException(e.getMessage(), e);
     } catch (SQLException e) {
@@ -166,6 +180,22 @@ final class SwitchServer implements AutoCloseable {
           LOG.log(WARNING, "event=parts_left_at_failed_start");
         }
       }
+    }
+  }
+
+  private static MetricsServer serve(MetricsConfig config, SwitchMetrics metrics)
+      throws SwitchStartException {
+    try {
+      return MetricsServer.open(config.address(), config.port(), metrics::scrape);
+    } catch (IOException e) {
+      throw new SwitchStartException(
+          "can't serve metrics on "
+              + config.address().getHostAddress()
+              + ":"
+              + config.port()
+              + ": "
+              + e.getMessage(),
+          e);
     }
   }
 
@@ -193,6 +223,10 @@ final class SwitchServer implements AutoCloseable {
     return listener.port();
   }
 
+  int metricsPort() {
+    return metricsServer.port();
+  }
+
   /**
    * Stops everything: first the acquirer port, which lets the messages in hand finish, then the
    * parts that these needed. Blocks for the drain timeout and about four seconds more at most. A
@@ -215,11 +249,13 @@ final class SwitchServer implements AutoCloseable {
   }
 
   /**
-   * True once no thread of the acquirer port, the sweep, the workers, the links or the listener is
-   * left.
+   * True once no thread of the acquirer port, the metrics, the sweep, the workers, the links or the
+   * listener is left.
    */
   boolean isTerminated() {
     return listener.isTerminated()
+        && metricsServer.isTerminated()
+        && adviceQueue.isTerminated()
         && sweep.isTerminated()
         && safWorkers.isTerminated()
         && links.isTerminated()
@@ -227,6 +263,10 @@ final class SwitchServer implements AutoCloseable {
   }
 
   private void closeParts() {
+    // First: it reads from all the others, and the drain that a scrape may have wanted to see is
+    // over.
+    metricsServer.close();
+    adviceQueue.close();
     sweep.close();
     // Before the links: a worker that sees its link go would only log an advice as unanswered.
     safWorkers.close();

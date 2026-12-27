@@ -188,8 +188,15 @@ public final class SafStore {
     }
   }
 
-  /** While the database is down every worker fails every second or two. One line says it. */
+  /**
+   * While the database is down every worker fails every second or two. One line says it. A claim
+   * that the stop of its worker cut off is no error, and says nothing about the database.
+   */
   private void claimFailed(String issuerId, SQLException e) {
+    if (Thread.currentThread().isInterrupted()) {
+      Journal.logFailure(LOG, INFO, "claim", "issuer=" + issuerId, e);
+      return;
+    }
     boolean first = failedClaims.getAndIncrement() == 0;
     Journal.logFailure(LOG, first ? ERROR : DEBUG, "claim", "issuer=" + issuerId, e);
   }

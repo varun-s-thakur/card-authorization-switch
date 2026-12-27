@@ -7,7 +7,7 @@ time, before the code. Sections 2 to 9 cover the stack. Sections 10 to 19 cover 
 and the acquirer simulator speak ISO 8583 over TCP and prove it with an `0800/0810` echo. Sections 20 to 29
 cover milestone 2: the journal, two issuers, routing and card encryption. Sections 30 to 34 cover milestone 3:
 timeouts, reversals, copies and unfinished rows. Sections 35 to 37 cover milestone 4: issuers that are down, back-off, dead letters
-and `requeue`. Section 19 holds the limits of all milestones. A rule of milestone 4 holds once the task named beside it (T19
+and `requeue`. Sections 38 to 40 cover milestone 5: the load mode, the metrics, and the alerts on them. Section 19 holds the limits of all milestones. A rule of milestone 4 holds once the task named beside it (T19
 to T22) is done.
 
 **Why.** A wrong decision about framing or parsing is cheap to change on paper and expensive to change
@@ -1837,8 +1837,9 @@ RETURNING s.id, old.attempts, s.stan, s.transmitted_at, j.state, ...
   database connection before it 1 s, and field 7 up to 1 s, so 3 s are left in the worst case. So an issuer has to confirm an advice for a request it does not know with `00`,
   **remember it, and decline that request if it comes later**. `issuer-sim` does (section 29).
 - **Shutdown.** The workers are interrupted before the links close. An advice in hand stays `PENDING`. An interrupt in the
-  middle of a claim closes that database connection (section 23) and is logged as `event=journal_failed step=claim`, an `ERROR`,
-  although the stop was planned. The claim may or may not have been committed: at worst the next attempt comes after its pause.
+  middle of a claim closes that database connection (section 23) and is logged as `event=journal_failed step=claim` at `INFO`
+  (T26: only a stop interrupts a worker, so it is no error). The claim may or may not have been committed: at worst the next
+  attempt comes after its pause.
 - **A lost race** at the end (the authorization changed after the claim) changes neither row and adds a `lost_race`
   event. The advice stays `PENDING` and is claimed again with the new state.
 - **A fault in the worker** ends the attempt and not the thread: `event=bug`, a pause, and on to the next advice.
@@ -2231,7 +2232,7 @@ SELECT state, refusals FROM refused
   `0410`, and later copies get the same answers as before.
 - **What an operator sees:** `event=dead_letter` at `ERROR` with the issuer, the `saf` row, the journal row (`id`), the number of
   refusals and the last code, after the `event=advice_refused` that every refusal gets; the history of the authorization; the count
-  as a metric (section 39), with an alert from T26; and this list.
+  as a metric (section 39), with an alert (section 40); and this list.
 
 ```sql
 SELECT s.journal_id, s.issuer_id, s.refusals, s.response_code, s.updated_at,
@@ -2510,5 +2511,62 @@ The JDK reads those properties once, when the first server of the process is mad
 age with a moved clock; dead letters after a restart; `NaN` when the table can't be read; the port taken; no card number in the text.
 `MetricsServerTest`: paths and methods, a request that does not end, a caller that does not read, the cap, the port taken.
 `AdviceQueueMonitorTest`, `SwitchMetricsTest`, `InFlightTest`; `SafStoreTest`: the statement, and that it uses `saf_open`.
+
+**Open questions.** None.
+
+## 40. Prometheus, the dashboard and the alerts
+
+**Decision.** `docker compose --profile monitoring up -d --wait` starts Prometheus and Grafana beside PostgreSQL. Prometheus scrapes the
+switch on the host every 5 s and evaluates four alert rules, Grafana shows one dashboard, and all of it is in `monitoring/`. No alert
+is sent anywhere: it shows at `127.0.0.1:9090/alerts` and on the dashboard. Built in T26.
+
+**Why.** Two states of the switch never end by themselves (section 39), and a person has to hear of them. Rejected:
+
+- Alertmanager. There is nobody to send to from a laptop, and it would be one more thing to set up and to test.
+- Grafana's own alerts. `promtool` can test Prometheus rules as files; a rule kept in Grafana has no such test.
+- Alerts on log lines. There is no log store, and each state has a metric.
+- A dashboard made by clicking. It would live in Grafana's database and not in the repository.
+
+**Behaviour.**
+
+| Alert                         | Fires when                                                                  | Why this threshold                                                        |
+| ----------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `SwitchDeadLetter`            | `switch_reversal_advices{state="dead_letter"} > 0`, at once                 | One is money that only a person can settle (section 36)                   |
+| `SwitchReversalAdviceOld`     | The oldest pending advice is older than 3600 s                              | A healthy one waits up to 37.5 min between attempts                       |
+| `SwitchAdviceQueueUnreadable` | For 2 min: the age is `NaN`, or more than 5 reads failed in the last 10 min | A restart gives `NaN` for a moment; a database that flaps gives no `NaN`  |
+| `SwitchNotScraped`            | `up{job="switch"} == 0` for 1 min                                           | A restart is over by then. Without a scrape the others have no fresh data |
+
+- **`NaN` matches no `>`**, so while the queue can't be read the first two alerts are silent, and the third says so. Its test for `NaN`
+  is `x != x`.
+- **Each alert names what to do** in its `description`.
+- **The dashboard** (`monitoring/grafana/dashboards/switch.json`) has the scrape, dead letters, the oldest advice, the firing alerts,
+  authorizations by response code, latency (p50, p95, p99), purchases in flight, answer timeouts, the queue, its age, refusals and
+  failed reads, the database pool and refused connections. The four figures at the top are those of now, and one that can't be read shows `unknown`, not a number. It is changed in
+  the file: Grafana can't save over it.
+- **Versions.** Prometheus 3.13.7, the older line that still gets fixes, and Grafana 13.4.1, both pinned in `compose.yaml`.
+- **Addresses.** Both ports are on 127.0.0.1 only. A container reaches the switch as `host.docker.internal:9464`. With Docker Desktop on
+  Windows this works while the switch listens on 127.0.0.1, so `--metrics-bind` stays as it is.
+- **Password.** Grafana's `admin` takes it from `GRAFANA_ADMIN_PASSWORD`. Without one the container stops, as Grafana would else keep
+  its default. It is not a required variable of the file, or `docker compose up` for the database alone would need it too.
+- **Data.** Prometheus keeps its series in a volume for 15 days, its default. Grafana keeps nothing that is not in the repository, so a
+  password set in the browser lasts until its container is made again.
+
+**Failure modes.**
+
+- **Any container on this machine can read the metrics,** loopback bind or not: Docker Desktop passes it through. They hold no card number.
+- **On Linux** `host.docker.internal` is the gateway of the Docker network, which a switch on 127.0.0.1 does not hear. It needs
+  `--metrics-bind` with that address, or the switch in a container (T31). Not tried here.
+- **A dead letter or an old advice is silent while the database is down** and fires again afterwards. `SwitchAdviceQueueUnreadable` is
+  what stands for them meanwhile.
+- **`SwitchAdviceQueueUnreadable` ends late,** up to 10 min after the database is back, as the failed reads stay in the window.
+- **After a `requeue`** `SwitchReversalAdviceOld` fires until the issuer confirms, as the age is that of the advice (section 39).
+- **A switch that is stopped on purpose** raises `SwitchNotScraped` for as long as Prometheus runs.
+- **Prometheus or Docker down** means no alert at all, and nothing says so. Named, not solved.
+
+**Tests.** `MonitoringTest` (T26): `promtool check config` and `promtool test rules` with the Prometheus of `compose.yaml`, on
+`monitoring/alerts.test.yml`, where each alert fires on its series and is quiet just below; every `switch_` and `hikaricp_` name of the
+rules and the dashboard is one a running switch serves; the scraped port is the switch's default. Run by hand in T26 against the real
+switch and simulators: the target up, all 13 panels with data under load, and each of the four alerts firing (the two on the queue's
+rows set by hand in the database). `SafStoreTest`: the claim that a stop cuts off (section 31).
 
 **Open questions.** None.

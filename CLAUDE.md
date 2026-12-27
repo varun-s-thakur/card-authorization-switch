@@ -14,7 +14,8 @@ while it answers echoes; when it is down its requests get `91` at once and its a
 an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter, which `switch requeue <id>` puts back (T21).
 `OutageTest` takes an issuer down under load and brings it back (T22). Milestones 1 to 4 are done and reviewed (milestone 4: design
 sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim load` (T24, design 38) and the switch's metrics on `/metrics`
-(T25, design 39). Current task:
+(T25, design 39). Prometheus,
+one Grafana dashboard and four alerts are in `monitoring/` (T26, design 40). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -103,6 +104,7 @@ not what you want.
 | `.\gradlew.bat test`                                                                                                           | Tests that need no Docker                                            |
 | `.\gradlew.bat integrationTest`                                                                                                | Tests against PostgreSQL 18; needs Docker                            |
 | `docker compose up -d --wait`                                                                                                  | PostgreSQL 18 on 127.0.0.1:5433                                      |
+| `docker compose --profile monitoring up -d --wait`                                                                             | Also Prometheus (9090) and Grafana (3000) (design 40)                |
 | `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                       |
 | `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                          |
 | `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C      |
@@ -115,7 +117,7 @@ not what you want.
 | `node --test .claude/hooks/test/`                                                                                              | Hook tests (about 10 s)                                              |
 | `node .claude/hooks/finish-gate.mjs --check <id>`                                                                              | Check a task's gate file by hand                                     |
 
-Compose takes `DB_USER` and `DB_PASSWORD` from the environment. The switch needs those two and `DB_URL`,
+Compose takes `DB_USER` and `DB_PASSWORD` from the environment, and for monitoring `GRAFANA_ADMIN_PASSWORD`. The switch needs those two and `DB_URL`,
 `PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`), and rows in the tables `issuer`
 (read at the start) and `route` (a change counts at once). It takes `--bind`, `--port`, `--metrics-bind` and `--metrics-port` (`GET /metrics`, design 39); `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
 (design sections 15 and 16); `issuer-sim` also takes settings for cards, declines, delays and lost answers

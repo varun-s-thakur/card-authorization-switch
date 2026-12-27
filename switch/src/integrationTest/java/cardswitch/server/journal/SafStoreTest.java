@@ -13,15 +13,18 @@ import cardswitch.server.journal.InsertResult.Inserted;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -587,6 +590,39 @@ class SafStoreTest {
         assertThat(store.claim("BANK_B")).isEqualTo(new ClaimResult.Failed());
       }
       assertThat(logs.lines(Level.SEVERE, "")).as("the next time").hasSize(2);
+    }
+  }
+
+  /** A stop interrupts a worker that may be in the middle of a claim. */
+  @Test
+  void claimCutOffByAnInterrupt_isNoError() throws Exception {
+    timedOut("BANK_A");
+    try (Connection holder = server.connect();
+        Logs logs = Logs.ofEveryLevel(SafStore.class)) {
+      holder.setAutoCommit(false);
+      try (Statement lock = holder.createStatement()) {
+        lock.execute("LOCK TABLE saf IN ACCESS EXCLUSIVE MODE");
+      }
+      CompletableFuture<ClaimResult> result = new CompletableFuture<>();
+      AtomicBoolean stillInterrupted = new AtomicBoolean();
+      Thread worker =
+          Thread.ofVirtual()
+              .start(() -> {
+                result.complete(saf.claim("BANK_A"));
+                stillInterrupted.set(Thread.currentThread().isInterrupted());
+              });
+      Await.until("the claim to wait for the lock", () -> server.waitingForALock() == 1);
+      worker.interrupt();
+
+      assertThat(result.get(10, TimeUnit.SECONDS)).isEqualTo(new ClaimResult.Failed());
+      assertThat(worker.join(Duration.ofSeconds(10))).isTrue();
+      assertThat(stillInterrupted).as("the worker still has to stop").isTrue();
+      assertThat(logs.lines(Level.SEVERE, "")).isEmpty();
+      assertThat(logs.lines(Level.INFO, ""))
+          .singleElement()
+          .asString()
+          .startsWith("event=journal_failed step=claim issuer=BANK_A ");
+      holder.rollback();
     }
   }
 

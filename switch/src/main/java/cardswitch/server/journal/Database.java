@@ -68,6 +68,19 @@ public final class Database implements AutoCloseable {
    * timeout.
    */
   public Connection ownConnection() throws SQLException {
+    return connect(source);
+  }
+
+  /**
+   * A connection for one short piece of work beside a running switch: no pool and no migration. It
+   * has the limits of {@code config} and {@code autoCommit} on. Blocks for at most the connect and
+   * the socket timeout.
+   */
+  public static Connection connect(DatabaseConfig config) throws SQLException {
+    return connect(limitedSource(config));
+  }
+
+  private static Connection connect(PGSimpleDataSource source) throws SQLException {
     Connection connection = source.getConnection();
     boolean ready = false;
     try (Statement statement = connection.createStatement()) {

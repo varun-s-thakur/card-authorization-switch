@@ -65,7 +65,8 @@ class SwitchProgramTest {
     try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       String[] arguments = {"--port", Integer.toString(taken.getLocalPort())};
 
-      int code = SwitchMain.run(arguments, environment, new PrintStream(errors, true, UTF_8));
+      PrintStream stream = new PrintStream(errors, true, UTF_8);
+      int code = SwitchMain.run(arguments, environment, stream, stream);
 
       assertThat(code).isEqualTo(2);
     }

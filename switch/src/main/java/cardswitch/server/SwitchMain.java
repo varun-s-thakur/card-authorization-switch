@@ -25,10 +25,16 @@ import java.util.concurrent.TimeoutException;
  * Entry point of the switch: {@code switch [--bind 127.0.0.1] [--port 8583]}. The database and the
  * card keys come from the environment, so that no secret is on a command line. It runs until Ctrl+C
  * or a kill signal, then closes in order.
+ *
+ * <p>{@code switch requeue <id>} is a short run beside it ({@link RequeueCommand}).
  */
 public final class SwitchMain {
 
-  private static final String USAGE = "usage: switch [--bind 127.0.0.1] [--port 8583]";
+  static final String USAGE =
+      """
+      usage: switch [--bind 127.0.0.1] [--port 8583]
+             switch requeue <id>\
+      """;
 
   /** The exit code for anything that prevents the start. */
   static final int CANNOT_START = 2;
@@ -45,7 +51,7 @@ public final class SwitchMain {
   @SuppressWarnings("SystemOut")
   public static void main(String[] args) {
     configureLogging();
-    int code = run(args, System.getenv(), System.err);
+    int code = run(args, System.getenv(), System.out, System.err);
     if (code != 0) {
       System.exit(code);
     }
@@ -63,8 +69,14 @@ public final class SwitchMain {
     }
   }
 
-  /** Blocks until the switch has stopped. Returns at once if it can't start. */
-  static int run(String[] args, Map<String, String> environment, PrintStream err) {
+  /**
+   * Blocks until the switch has stopped. Returns at once if it can't start, and soon if the
+   * arguments name a command.
+   */
+  static int run(String[] args, Map<String, String> environment, PrintStream out, PrintStream err) {
+    if (args.length > 0 && args[0].equals(RequeueCommand.NAME)) {
+      return RequeueCommand.run(args, environment, Clock.systemUTC(), out, err);
+    }
     SwitchConfig config;
     try {
       config = parse(args);

@@ -32,6 +32,8 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
   they must fail together, and handle `23505`, which rolls the whole statement back (design section 32).
 - **Two rows in one step:** lock and check both before the first is changed (`SELECT ... FOR UPDATE` as the first part of the
   `WITH`). A compare-and-set on the second row alone lets the first commit when it loses (lesson L25).
+- **A statement that waited sees the old rows.** If it waits for a lock on one table, a row of another that came to match
+  meanwhile stays invisible to it. Zero rows can then mean "too early": look again with a new statement (lesson L39).
 - **Never log a database error's text:** it can quote the row. Log the SQLState and the exception class.
 - **Short transactions.** No network call, sleep or wait inside one. Persist first, commit, then send.
 - If a commit fails or its outcome is unknown, send nothing (see `CLAUDE.md` rule 1).

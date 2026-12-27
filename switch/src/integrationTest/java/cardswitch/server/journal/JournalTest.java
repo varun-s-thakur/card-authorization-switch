@@ -304,6 +304,7 @@ class JournalTest {
     queued.put("stan", lastTraceNumber());
     queued.put("transmitted_at", "2026-12-24 10:00:01+00");
     queued.put("attempts", "0");
+    queued.put("refusals", "0");
     // Ten seconds after field 7 of the 0100, not after the end of the wait.
     queued.put("next_attempt_at", "2026-12-24 10:00:10+00");
     queued.put("response_code", null);

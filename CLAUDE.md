@@ -12,7 +12,8 @@ also if it comes first, and gets `00` once that is stored; a sweep finishes rows
 all of this at random and compares the balances (T16). Milestones 1 to 3 are done and reviewed (milestone 3: design sections
 30 to 34). Milestone 4, outages, is designed (sections 35 to 37) and gets built in T19 to T22: `issuer-sim` can be
 taken down and brought back (T19), and an issuer is up only while it answers echoes; when it is down its requests get `91` at once and
-its advices wait (T20). Current task:
+its advices wait (T20). The pause between attempts of an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter,
+which `switch requeue <id>` puts back (T21). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -105,6 +106,7 @@ not what you want.
 | `.\gradlew.bat installDist`                                                                              | Build the runnable programs                                |
 | `.\switch\build\install\switch\bin\switch.bat`                                                           | Run the switch on 127.0.0.1:8583 until Ctrl+C              |
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                    | Send an echo to the running switch                         |
+| `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                              | Put a dead letter back; `<id>` as in `event=dead_letter`   |
 | `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                    | One simulated issuer until Ctrl+C; type an outage (below)  |
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                | Send a purchase for a test card (design 29)                |
 | `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch` | Demo issuers and routes, after the switch has started once |

@@ -16,6 +16,7 @@ import cardswitch.server.journal.Advice;
 import cardswitch.server.journal.Authorization;
 import cardswitch.server.journal.ChangeResult;
 import cardswitch.server.journal.ClaimResult;
+import cardswitch.server.journal.RefusalResult;
 import cardswitch.server.journal.SafStore;
 import cardswitch.server.journal.TransmissionTime;
 import java.time.Duration;
@@ -24,8 +25,9 @@ import java.util.function.Supplier;
 
 /**
  * Sends the reversal advices of one issuer, one at a time, and repeats each until the issuer
- * confirms it (docs/design.md section 31). Runs until it is interrupted. It keeps nothing in memory
- * from one advice to the next: what is still to do is in the database.
+ * confirms it or has refused it too often (docs/design.md sections 31 and 36). Runs until it is
+ * interrupted. It keeps nothing in memory from one advice to the next: what is still to do is in
+ * the database.
  */
 final class SafWorker implements Runnable {
 
@@ -72,7 +74,7 @@ final class SafWorker implements Runnable {
         }
       }
     } catch (InterruptedException e) {
-      // Shutdown. An advice in hand is still PENDING, and due again after its lease.
+      // Shutdown. An advice in hand is still PENDING, and due again after its pause.
       Thread.currentThread().interrupt();
     }
   }
@@ -93,7 +95,7 @@ final class SafWorker implements Runnable {
         return claimAndSend(place);
       }
     } catch (RuntimeException | Error e) {
-      // One advice must not stop the others. It is due again after its lease. Any Error too: nobody
+      // One advice must not stop the others. It is due again after its pause. Any Error too: nobody
       // starts this thread again, and the issuer would get no reversal until a restart.
       logFault(e);
       return false;
@@ -148,7 +150,10 @@ final class SafWorker implements Runnable {
   private void answered(Advice advice, ResponseCode code) {
     if (code != ResponseCode.APPROVED && code != ResponseCode.DUPLICATE) {
       LOG.log(WARNING, line("advice_refused", advice) + " rc=" + code.code());
-      saf.noteRefusal(advice, code);
+      if (saf.refuse(advice, code) instanceof RefusalResult.DeadLetter(int refusals)) {
+        LOG.log(
+            ERROR, line("dead_letter", advice) + " refusals=" + refusals + " rc=" + code.code());
+      }
       return;
     }
     // If the commit fails the advice stays PENDING, and the issuer gets a repeat.

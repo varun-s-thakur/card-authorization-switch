@@ -1,6 +1,7 @@
 package cardswitch.server.journal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import cardswitch.iso.ResponseCode;
 import cardswitch.server.Await;
@@ -20,11 +21,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** The queue of docs/design.md section 31, against a real PostgreSQL. */
 @Timeout(60)
@@ -33,13 +37,16 @@ class SafStoreTest {
   private static final Instant FORWARDED_AT = Instant.parse("2026-12-24T10:00:00Z");
   private static final Duration ANSWER_TIMEOUT = Duration.ofSeconds(10);
   private static final Duration LEASE = Duration.ofSeconds(30);
+  private static final int MOST_REFUSALS = 10;
+  private static final SafStore.Limits LIMITS =
+      new SafStore.Limits(LEASE, Duration.ofMinutes(30), MOST_REFUSALS);
 
   private static TestDatabase server;
   private static Database database;
 
   private final TestClock clock = new TestClock(FORWARDED_AT.plus(ANSWER_TIMEOUT));
   private final Journal journal = new Journal(database, clock, ANSWER_TIMEOUT);
-  private final SafStore saf = new SafStore(database, journal, clock, LEASE);
+  private final SafStore saf = new SafStore(database, journal, clock, LIMITS, () -> 0);
 
   @BeforeAll
   static void openDatabase() throws Exception {
@@ -69,6 +76,7 @@ class SafStoreTest {
   @AfterEach
   void emptyTheQueue() throws Exception {
     server.run("DROP TRIGGER IF EXISTS refuse ON journal");
+    server.run("DROP TRIGGER IF EXISTS refuse ON journal_event");
     server.run("DELETE FROM saf");
   }
 
@@ -169,7 +177,7 @@ class SafStoreTest {
     long id =
         ((Inserted) atOnce.insertForwarded(StoredRequests.next(), "BANK_A", FORWARDED_AT)).id();
     assertThat(atOnce.timeOut(id, ReversalReason.LINK_LOST)).isEqualTo(new ChangeResult.Changed());
-    SafStore earlySaf = new SafStore(database, atOnce, early, LEASE);
+    SafStore earlySaf = new SafStore(database, atOnce, early, LIMITS, () -> 0);
     early.advance(Duration.ofSeconds(9).minusMillis(1));
     assertThat(earlySaf.claim("BANK_A")).as("not due").isEqualTo(new NothingDue());
     early.advance(Duration.ofMillis(1));
@@ -348,19 +356,253 @@ class SafStoreTest {
     assertThat(journalRow(id)).containsEntry("state", "TIMED_OUT");
   }
 
+  /** The pauses of the design, with the smallest and the largest random part. */
+  @ParameterizedTest
+  @CsvSource({
+    "0, 30, 37.5",
+    "1, 60, 75",
+    "2, 120, 150",
+    "3, 240, 300",
+    "4, 480, 600",
+    "5, 960, 1200",
+    "6, 1800, 2250",
+    "7, 1800, 2250",
+    "9, 1800, 2250",
+    "2000000000, 1800, 2250"
+  })
+  void pauseAfterAnAttempt_doublesUpToTheLongest(int earlier, double shortest, double longest)
+      throws Exception {
+    long id = timedOut("BANK_A");
+    for (double random : new double[] {0, Math.nextDown(1.0)}) {
+      server.run(
+          "UPDATE saf SET attempts = %d, next_attempt_at = '2026-12-24 10:00:10Z'"
+              .formatted(earlier));
+
+      assertThat(new SafStore(database, journal, clock, LIMITS, () -> random).claim("BANK_A"))
+          .isInstanceOf(Claimed.class);
+
+      String pause =
+          server
+              .rows(
+                  "SELECT extract(epoch FROM next_attempt_at - updated_at) AS pause FROM saf"
+                      + " WHERE journal_id = "
+                      + id)
+              .getFirst()
+              .get("pause");
+      assertThat(Double.parseDouble(pause)).isEqualTo(random == 0 ? shortest : longest);
+    }
+  }
+
+  /** For tests that want even pauses. */
+  @Test
+  void longestPauseOfOneLease_keepsThePausesEven() {
+    timedOut("BANK_A");
+    SafStore even =
+        new SafStore(database, journal, clock, new SafStore.Limits(LEASE, LEASE, 1), () -> 0);
+    for (int attempt = 0; attempt < 4; attempt++) {
+      assertThat(even.claim("BANK_A")).isInstanceOf(Claimed.class);
+      clock.advance(LEASE.minusMillis(1));
+      assertThat(even.claim("BANK_A")).isEqualTo(new NothingDue());
+      clock.advance(Duration.ofMillis(1));
+    }
+  }
+
+  @Test
+  void limitsThatMakeNoSense_areRefused() {
+    assertThatThrownBy(() -> new SafStore.Limits(LEASE, LEASE.minusMillis(1), 1))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SafStore.Limits(LEASE, LEASE, 0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void tenthRefusal_makesADeadLetter_andTheNinthDoesNot() {
+    long id = timedOut("BANK_A");
+    Map<String, String> authorization = journalRow(id);
+    for (int refusal = 1; refusal < MOST_REFUSALS; refusal++) {
+      assertThat(saf.refuse(claimed("BANK_A"), ResponseCode.FORMAT_ERROR))
+          .isEqualTo(new RefusalResult.Counted());
+      assertThat(advice(id))
+          .containsEntry("state", "PENDING")
+          .containsEntry("refusals", Integer.toString(refusal))
+          .containsEntry("response_code", null);
+      assertThat(events(id))
+          .last()
+          .satisfies(event ->
+              assertThat(event)
+                  .containsEntry("event", "advice_refused")
+                  .containsEntry("to_state", null));
+      clock.advance(Duration.ofMinutes(30));
+    }
+
+    assertThat(saf.refuse(claimed("BANK_A"), ResponseCode.INVALID_TRANSACTION))
+        .isEqualTo(new RefusalResult.DeadLetter(MOST_REFUSALS));
+
+    assertThat(advice(id))
+        .containsEntry("state", "DEAD_LETTER")
+        .containsEntry("attempts", "10")
+        .containsEntry("refusals", "10")
+        .containsEntry("response_code", "12");
+    assertThat(events(id))
+        .last()
+        .satisfies(event ->
+            assertThat(event)
+                .containsEntry("event", "dead_letter")
+                .containsEntry("detail", "refusal 10 with 12"));
+    assertThat(journalRow(id)).as("the authorization").isEqualTo(authorization);
+    clock.advance(Duration.ofDays(1));
+    assertThat(saf.claim("BANK_A")).as("a dead letter is not claimed").isEqualTo(new NothingDue());
+  }
+
+  /** Attempts without an answer never lead to a dead letter, however many there were. */
+  @Test
+  void refusalAfterManyAttempts_isTheFirst() throws Exception {
+    long id = timedOut("BANK_A");
+    server.run("UPDATE saf SET attempts = 5000 WHERE journal_id = " + id);
+
+    assertThat(saf.refuse(claimed("BANK_A"), ResponseCode.FORMAT_ERROR))
+        .isEqualTo(new RefusalResult.Counted());
+
+    assertThat(advice(id)).containsEntry("state", "PENDING").containsEntry("refusals", "1");
+  }
+
+  /** Only the number of the attempt can stop this one: the advice is still PENDING. */
+  @Test
+  void refusalOfAnEarlierAttempt_countsNothing() {
+    long id = timedOut("BANK_A");
+    Advice first = claimed("BANK_A");
+    clock.advance(LEASE);
+    Advice second = claimed("BANK_A");
+    assertThat(second.id()).as("premise").isEqualTo(first.id());
+    Map<String, String> before = advice(id);
+    clock.advance(Duration.ofSeconds(1));
+
+    assertThat(saf.refuse(first, ResponseCode.FORMAT_ERROR))
+        .isEqualTo(new RefusalResult.LostRace());
+
+    assertThat(advice(id)).isEqualTo(before);
+    assertThat(events(id))
+        .last()
+        .satisfies(event ->
+            assertThat(event)
+                .containsEntry("event", "lost_race")
+                .containsEntry("detail", "wanted to count the refusal of attempt 1"));
+    assertThat(saf.refuse(second, ResponseCode.FORMAT_ERROR))
+        .isEqualTo(new RefusalResult.Counted());
+  }
+
+  /** Only the state can stop this one: it is still the same attempt. */
+  @Test
+  void refusalOfAnAdviceThatIsDone_changesNothing() throws Exception {
+    long id = timedOut("BANK_A");
+    Advice advice = claimed("BANK_A");
+    server.run("UPDATE saf SET state = 'DONE', response_code = '94' WHERE journal_id = " + id);
+    Map<String, String> before = advice(id);
+    clock.advance(Duration.ofSeconds(1));
+
+    assertThat(saf.refuse(advice, ResponseCode.FORMAT_ERROR))
+        .isEqualTo(new RefusalResult.LostRace());
+
+    assertThat(advice(id)).isEqualTo(before);
+  }
+
+  /** In the other order it and a {@code finish} could each wait for the row of the other. */
+  @Test
+  void refusal_waitsForTheJournalRow_beforeItLocksTheAdvice() throws Exception {
+    long id = timedOut("BANK_A");
+    Advice advice = claimed("BANK_A");
+    try (Connection holder = server.connect();
+        ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+      holder.setAutoCommit(false);
+      TestDatabase.run(holder, "SELECT id FROM journal WHERE id = " + id + " FOR UPDATE");
+      Future<RefusalResult> refusal =
+          threads.submit(() -> saf.refuse(advice, ResponseCode.FORMAT_ERROR));
+      try {
+        Await.until("the refusal to wait for the lock", () -> server.waitingForALock() == 1);
+        // Fails at once if the refusal has the advice.
+        TestDatabase.run(
+            holder, "SELECT id FROM saf WHERE journal_id = " + id + " FOR UPDATE NOWAIT");
+      } finally {
+        holder.rollback();
+      }
+
+      assertThat(refusal.get(20, TimeUnit.SECONDS)).isEqualTo(new RefusalResult.Counted());
+    }
+  }
+
+  @Test
+  void refusalThatFails_countsNothing() throws Exception {
+    long id = timedOut("BANK_A");
+    Advice advice = claimed("BANK_A");
+    Map<String, String> before = advice(id);
+    server.run(
+        "CREATE TRIGGER refuse BEFORE INSERT ON journal_event"
+            + " FOR EACH ROW EXECUTE FUNCTION refuse()");
+    try (Logs logs = Logs.of(SafStore.class)) {
+      assertThat(saf.refuse(advice, ResponseCode.FORMAT_ERROR))
+          .isEqualTo(new RefusalResult.Failed());
+
+      assertThat(logs.all())
+          .containsExactly(
+              "event=journal_failed step=refuse_advice saf="
+                  + advice.id()
+                  + " id="
+                  + id
+                  + " stan="
+                  + advice.stan()
+                  + " attempt=1 sqlstate=P0001 error=PSQLException");
+    }
+    assertThat(advice(id)).isEqualTo(before);
+  }
+
+  /** One line when it starts and one when it is over; the workers ask every second or two. */
+  @Test
+  void claimsThatFailInARow_areOneError_untilOneWorks() throws Exception {
+    DatabaseConfig config =
+        server.config().poolSize(1).connectionWait(Duration.ofMillis(250)).build();
+    try (Database small = Database.open(config);
+        Logs logs = Logs.ofEveryLevel(SafStore.class)) {
+      SafStore store = new SafStore(small, journal, clock, LIMITS, () -> 0);
+      String failure = " sqlstate=none error=SQLTransientConnectionException";
+      try (Connection taken = small.connection()) {
+        assertThat(taken.isValid(1)).isTrue();
+        for (String issuer : List.of("BANK_A", "BANK_B", "BANK_A")) {
+          assertThat(store.claim(issuer)).isEqualTo(new ClaimResult.Failed());
+        }
+      }
+      assertThat(logs.lines(Level.SEVERE, ""))
+          .containsExactly("event=journal_failed step=claim issuer=BANK_A" + failure);
+      assertThat(logs.lines(Level.FINE, ""))
+          .containsExactly(
+              "event=journal_failed step=claim issuer=BANK_B" + failure,
+              "event=journal_failed step=claim issuer=BANK_A" + failure);
+
+      assertThat(store.claim("BANK_A")).isEqualTo(new NothingDue());
+      assertThat(store.claim("BANK_A")).isEqualTo(new NothingDue());
+      assertThat(logs.lines(Level.INFO, "")).containsExactly("event=claims_work_again failed=3");
+
+      try (Connection taken = small.connection()) {
+        assertThat(taken.isValid(1)).isTrue();
+        assertThat(store.claim("BANK_B")).isEqualTo(new ClaimResult.Failed());
+      }
+      assertThat(logs.lines(Level.SEVERE, "")).as("the next time").hasSize(2);
+    }
+  }
+
   @Test
   void refusal_isInTheHistory_andTheAdviceStays() {
     long id = timedOut("BANK_A");
     Advice advice = claimed("BANK_A");
 
-    saf.noteRefusal(advice, ResponseCode.FORMAT_ERROR);
+    assertThat(saf.refuse(advice, ResponseCode.FORMAT_ERROR))
+        .isEqualTo(new RefusalResult.Counted());
 
     assertThat(events(id))
         .last()
         .satisfies(event ->
             assertThat(event)
                 .containsEntry("event", "advice_refused")
-                .containsEntry("detail", "with 30")
+                .containsEntry("detail", "refusal 1 with 30")
                 .containsEntry("to_state", null));
     assertThat(advice(id)).containsEntry("state", "PENDING");
     assertThat(journalRow(id)).containsEntry("state", "TIMED_OUT");
@@ -376,7 +618,7 @@ class SafStoreTest {
         Logs logs = Logs.of(SafStore.class)) {
       assertThat(taken.isValid(1)).isTrue();
 
-      assertThat(new SafStore(small, journal, clock, LEASE).claim("BANK_A"))
+      assertThat(new SafStore(small, journal, clock, LIMITS, () -> 0).claim("BANK_A"))
           .isEqualTo(new ClaimResult.Failed());
 
       assertThat(logs.all())
@@ -419,6 +661,9 @@ class SafStoreTest {
         explain.setString(1, "BANK_A");
         for (int i = 2; i <= 4; i++) {
           explain.setObject(i, Journal.utc(clock.instant()));
+        }
+        for (int i = 5; i <= 7; i++) {
+          explain.setDouble(i, 1);
         }
         try (ResultSet lines = explain.executeQuery()) {
           while (lines.next()) {

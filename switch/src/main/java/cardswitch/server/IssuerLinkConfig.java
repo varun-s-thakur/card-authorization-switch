@@ -3,6 +3,7 @@ package cardswitch.server;
 import static cardswitch.server.ConnectionLimits.requireDuration;
 import static cardswitch.server.ConnectionLimits.requirePositive;
 
+import cardswitch.server.journal.SafStore;
 import java.time.Duration;
 import java.util.Objects;
 
@@ -22,8 +23,11 @@ import java.util.Objects;
  * @param answerTimeout how long an issuer has for an answer, from the send
  * @param maxInFlight requests that may wait for one issuer; above this there is no place. One
  *     reversal advice may wait beside them
- * @param adviceLease the time between two attempts of one reversal advice. An attempt has to be
- *     over by then, or the advice could be on its way twice
+ * @param adviceLease the shortest time between two attempts of one reversal advice, which doubles
+ *     with each. An attempt has to be over by then, or the advice could be on its way twice
+ * @param longestAdvicePause where that doubling stops. A random part of up to a quarter comes on
+ *     top
+ * @param mostRefusals after so many refusals of its issuer an advice is a dead letter
  * @param adviceIdlePause how long the sender of the advices waits when there is nothing it can send
  * @param connectionLimits the limits of each connection. Its queue holds more frames than there are
  *     places, so that a burst can't close a healthy link
@@ -38,6 +42,8 @@ record IssuerLinkConfig(
     Duration answerTimeout,
     int maxInFlight,
     Duration adviceLease,
+    Duration longestAdvicePause,
+    int mostRefusals,
     Duration adviceIdlePause,
     ConnectionLimits connectionLimits) {
 
@@ -57,6 +63,8 @@ record IssuerLinkConfig(
     requireDuration(answerTimeout, "answerTimeout");
     requirePositive(maxInFlight, "maxInFlight");
     requireDuration(adviceLease, "adviceLease");
+    requireDuration(longestAdvicePause, "longestAdvicePause");
+    requirePositive(mostRefusals, "mostRefusals");
     requireDuration(adviceIdlePause, "adviceIdlePause");
     if (longestReconnectPause.compareTo(reconnectPause) < 0) {
       throw new IllegalArgumentException(
@@ -73,6 +81,9 @@ record IssuerLinkConfig(
     if (adviceLease.compareTo(answerTimeout) <= 0) {
       throw new IllegalArgumentException("adviceLease must be longer than answerTimeout");
     }
+    if (longestAdvicePause.compareTo(adviceLease) < 0) {
+      throw new IllegalArgumentException("longestAdvicePause must not be shorter than adviceLease");
+    }
     if (connectionLimits.outboundQueueFrames()
         < maxInFlight + InFlight.ADVICE_PLACES + MOST_MISSED_ECHOES) {
       throw new IllegalArgumentException(
@@ -80,6 +91,11 @@ record IssuerLinkConfig(
               + MOST_MISSED_ECHOES
               + " echoes");
     }
+  }
+
+  /** What the store of the advices needs of these. */
+  SafStore.Limits adviceLimits() {
+    return new SafStore.Limits(adviceLease, longestAdvicePause, mostRefusals);
   }
 
   static IssuerLinkConfig defaults() {
@@ -107,6 +123,8 @@ record IssuerLinkConfig(
     private Duration answerTimeout = Duration.ofSeconds(10);
     private int maxInFlight = 256;
     private Duration adviceLease = Duration.ofSeconds(30);
+    private Duration longestAdvicePause = Duration.ofMinutes(30);
+    private int mostRefusals = 10;
     private Duration adviceIdlePause = Duration.ofSeconds(1);
     private ConnectionLimits connectionLimits = connectionDefaults().build();
 
@@ -157,6 +175,16 @@ record IssuerLinkConfig(
       return this;
     }
 
+    Builder longestAdvicePause(Duration value) {
+      this.longestAdvicePause = value;
+      return this;
+    }
+
+    Builder mostRefusals(int value) {
+      this.mostRefusals = value;
+      return this;
+    }
+
     Builder adviceIdlePause(Duration value) {
       this.adviceIdlePause = value;
       return this;
@@ -178,6 +206,8 @@ record IssuerLinkConfig(
           answerTimeout,
           maxInFlight,
           adviceLease,
+          longestAdvicePause,
+          mostRefusals,
           adviceIdlePause,
           connectionLimits);
     }

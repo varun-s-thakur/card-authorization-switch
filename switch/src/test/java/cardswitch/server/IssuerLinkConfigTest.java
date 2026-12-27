@@ -23,6 +23,8 @@ class IssuerLinkConfigTest {
     assertThat(config.answerTimeout()).isEqualTo(Duration.ofSeconds(10));
     assertThat(config.maxInFlight()).isEqualTo(256);
     assertThat(config.adviceLease()).isEqualTo(Duration.ofSeconds(30));
+    assertThat(config.longestAdvicePause()).isEqualTo(Duration.ofMinutes(30));
+    assertThat(config.mostRefusals()).isEqualTo(10);
     assertThat(config.adviceIdlePause()).isEqualTo(Duration.ofSeconds(1));
     assertThat(config.connectionLimits())
         .isEqualTo(ConnectionLimits.builder().outboundQueueFrames(320).build());
@@ -54,6 +56,28 @@ class IssuerLinkConfigTest {
     assertThatThrownBy(config::build)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("adviceLease");
+  }
+
+  /** An advice would be due again before its lease is over. */
+  @Test
+  void longestAdvicePauseBelowTheLease_isRefused() {
+    IssuerLinkConfig.Builder config =
+        IssuerLinkConfig.builder()
+            .adviceLease(Duration.ofSeconds(30))
+            .longestAdvicePause(Duration.ofMillis(29_999));
+
+    assertThatThrownBy(config::build)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("longestAdvicePause");
+    config.longestAdvicePause(Duration.ofSeconds(30));
+    assertThat(config.build().adviceLimits().longestPause()).isEqualTo(Duration.ofSeconds(30));
+  }
+
+  @Test
+  void noRefusalAtAll_isRefused() {
+    assertThatThrownBy(() -> IssuerLinkConfig.builder().mostRefusals(0).build())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("mostRefusals");
   }
 
   /** The connection would close as idle before the echoes have said anything. */

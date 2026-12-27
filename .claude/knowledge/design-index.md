@@ -30,21 +30,21 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 17  | Card numbers: masking and test cards | 705-740   | Anything that holds, prints or generates a card number                                               |
 | 18  | Modules and public types             | 742-810   | Creating a class or package; module dependencies                                                     |
 | 19  | Limits and timeouts                  | 812-948   | Adding or changing any limit, queue or timeout                                                       |
-| 20  | Journal schema                       | 950-1036  | T07; any migration, table or column; T13, T15, T36                                                   |
-| 21  | States of an authorization           | 1038-1127 | T07, T09b, T13; any state change, what is sent after which commit, failed commits                    |
-| 22  | Card numbers at rest                 | 1129-1173 | T07; keys, encryption, HMAC, `.env.example`                                                          |
-| 23  | Database access                      | 1175-1248 | T07; pool, time limits, new libraries of milestone 2, migrations at the start                        |
-| 24  | Issuer links                         | 1250-1315 | T09a; connecting, what `send` reports, keep-alive echo, faults of an issuer; T20                     |
-| 25  | Matching an answer                   | 1317-1373 | T09a; in-flight map, its cap, late and mismatched answers; T13                                       |
-| 26  | Routing by card range                | 1375-1418 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                                              |
-| 27  | Handling an authorization            | 1420-1499 | T09b; order of the steps, handler threads, half-close, shutdown order                                |
-| 28  | The year of field 7                  | 1501-1528 | T07, T14; the idempotency key                                                                        |
-| 29  | Issuer simulator and demo            | 1530-1650 | T08, T10, T19, T22; `issuer-sim`, its outages, `authorize`, `TestCards.deck`, `compose.yaml`         |
-| 30  | No usable answer: `68`               | 1652-1710 | T13; `TIMED_OUT`, `REVERSING`, `REVERSED`; `68` and `94` from an issuer; late answers                |
-| 31  | Reversal advice and the SAF worker   | 1712-1815 | T13, T20, T21; `saf`, claim and lease, `0420`/`0421`/`0430`, can an `0420` overtake its `0100`       |
-| 32  | An acquirer's `0400`                 | 1817-1901 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`                    |
-| 33  | Copies of a request                  | 1903-1965 | T14; a copy in flight, a copy after the end, a reused key with other content                         |
-| 34  | Unfinished rows                      | 1967-2019 | T15; crash, failed commit, the sweep and its index                                                   |
-| 35  | When an issuer is up or down         | 2021-2100 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects      |
-| 36  | Back-off and dead letters            | 2102-2210 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down |
-| 37  | `requeue`                            | 2212-2261 | T21; the command, its statement, exit codes                                                          |
+| 20  | Journal schema                       | 950-1038  | T07; any migration, table or column; T13, T15, T36                                                   |
+| 21  | States of an authorization           | 1040-1129 | T07, T09b, T13; any state change, what is sent after which commit, failed commits                    |
+| 22  | Card numbers at rest                 | 1131-1175 | T07; keys, encryption, HMAC, `.env.example`                                                          |
+| 23  | Database access                      | 1177-1250 | T07; pool, time limits, new libraries of milestone 2, migrations at the start                        |
+| 24  | Issuer links                         | 1252-1317 | T09a; connecting, what `send` reports, keep-alive echo, faults of an issuer; T20                     |
+| 25  | Matching an answer                   | 1319-1375 | T09a; in-flight map, its cap, late and mismatched answers; T13                                       |
+| 26  | Routing by card range                | 1377-1420 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                                              |
+| 27  | Handling an authorization            | 1422-1501 | T09b; order of the steps, handler threads, half-close, shutdown order                                |
+| 28  | The year of field 7                  | 1503-1530 | T07, T14; the idempotency key                                                                        |
+| 29  | Issuer simulator and demo            | 1532-1652 | T08, T10, T19, T22; `issuer-sim`, its outages, `authorize`, `TestCards.deck`, `compose.yaml`         |
+| 30  | No usable answer: `68`               | 1654-1712 | T13; `TIMED_OUT`, `REVERSING`, `REVERSED`; `68` and `94` from an issuer; late answers                |
+| 31  | Reversal advice and the SAF worker   | 1714-1817 | T13, T20, T21; `saf`, claim and lease, `0420`/`0421`/`0430`, can an `0420` overtake its `0100`       |
+| 32  | An acquirer's `0400`                 | 1819-1903 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`                    |
+| 33  | Copies of a request                  | 1905-1967 | T14; a copy in flight, a copy after the end, a reused key with other content                         |
+| 34  | Unfinished rows                      | 1969-2021 | T15; crash, failed commit, the sweep and its index                                                   |
+| 35  | When an issuer is up or down         | 2023-2102 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects      |
+| 36  | Back-off and dead letters            | 2104-2221 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down |
+| 37  | `requeue`                            | 2223-2279 | T21; the command, its statement, exit codes                                                          |

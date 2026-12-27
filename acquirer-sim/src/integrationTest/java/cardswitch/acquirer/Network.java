@@ -56,6 +56,7 @@ final class Network implements AutoCloseable {
       new SwitchUnderTest.Limits(
           /* answerTimeout= */ Duration.ofSeconds(2),
           /* adviceLease= */ Duration.ofSeconds(6),
+          /* longestAdvicePause= */ Duration.ofSeconds(6),
           /* adviceIdlePause= */ Duration.ofMillis(100),
           /* sweepPause= */ Duration.ofMillis(500),
           /* sweepAge= */ Duration.ofSeconds(45));

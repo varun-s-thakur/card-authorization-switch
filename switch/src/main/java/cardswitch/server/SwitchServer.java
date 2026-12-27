@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -99,7 +100,13 @@ final class SwitchServer implements AutoCloseable {
       started.push(links::close);
       Journal journal = new Journal(database, clock, linkConfig.answerTimeout());
       PanVault vault = new PanVault(keys);
-      SafStore saf = new SafStore(database, journal, clock, linkConfig.adviceLease());
+      SafStore saf =
+          new SafStore(
+              database,
+              journal,
+              clock,
+              linkConfig.adviceLimits(),
+              () -> ThreadLocalRandom.current().nextDouble());
       SafWorkers safWorkers =
           SafWorkers.start(
               issuers.stream()

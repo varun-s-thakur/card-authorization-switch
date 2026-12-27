@@ -639,8 +639,13 @@ public final class Journal {
 
   /** Never the text of the error, nor the exception itself: they can quote the row. */
   static void logFailure(System.Logger log, String step, String which, SQLException e) {
+    logFailure(log, ERROR, step, which, e);
+  }
+
+  static void logFailure(
+      System.Logger log, System.Logger.Level level, String step, String which, SQLException e) {
     log.log(
-        ERROR,
+        level,
         "event=journal_failed step="
             + step
             + " "

@@ -13,6 +13,7 @@ import cardswitch.iso.Mti;
 import cardswitch.iso.Pan;
 import cardswitch.iso.ResponseCode;
 import cardswitch.iso.card.TestCards;
+import cardswitch.server.SwitchUnderTest;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -171,6 +172,15 @@ class CardDataLeakTest {
         assertThat(network.database.rows("SELECT state FROM saf"))
             .containsExactly(Map.of("state", "DONE"), Map.of("state", "DONE"));
         assertThat(network.database.rows("SELECT stan FROM reversal")).hasSize(2);
+
+        // The number typed where the id belongs.
+        assertThat(
+                SwitchUnderTest.requeue(
+                    network.database.config().build(),
+                    atTheIssuer.digits(),
+                    new PrintStream(command, true, UTF_8)))
+            .isEqualTo(2);
+        assertThat(command.toString(UTF_8)).as("premise").contains("switch requeue <id>");
 
         database = everyColumn(network);
       }

@@ -16,12 +16,15 @@ import java.time.Duration;
 import java.util.Optional;
 
 /**
- * One connection to the switch: sends a request and waits for the answer that matches it. For one
- * thread, which reads and writes the socket in turn.
+ * One connection to the switch: sends a request and waits for the answer that matches it. {@code
+ * echo} and {@code authorize} use it from one thread, which reads and writes the socket in turn.
+ * The load mode writes from one thread with {@link #send} and reads from another with {@link #next}
+ * (docs/design.md section 38).
  *
- * <p>It has no write watchdog. Its commands stop at the first request without an answer, so they
- * never have more than one small frame outstanding, which the socket's send buffer always takes.
- * That assumes a peer that answers has read the request.
+ * <p>It has no write watchdog. {@code echo} and {@code authorize} stop at the first request without
+ * an answer, so they never have more than one small frame outstanding, which the socket's send
+ * buffer always takes. That assumes a peer that answers has read the request. The load mode has
+ * many outstanding and watches its writes itself.
  */
 final class SwitchClient implements AutoCloseable {
 
@@ -97,6 +100,17 @@ final class SwitchClient implements AutoCloseable {
     }
   }
 
+  /**
+   * The next message from the switch.
+   *
+   * @param wait how long to wait for its first byte
+   * @return empty if the switch closed the connection between two messages
+   * @throws cardswitch.iso.frame.FrameException if the time is up or a frame is bad
+   */
+  Optional<byte[]> next(Duration wait) throws IOException {
+    return reader.next(wait);
+  }
+
   @Override
   public void close() throws IOException {
     socket.close();
@@ -111,7 +125,8 @@ final class SwitchClient implements AutoCloseable {
         + code.map(value -> " rc=" + value).orElse("");
   }
 
-  private static boolean matches(IsoMessage request, IsoMessage answer) {
+  /** True if the answer is of the response type and echoes the fields of the request. */
+  static boolean matches(IsoMessage request, IsoMessage answer) {
     return request.mti().response().filter(answer.mti()::equals).isPresent()
         && answer.mti().echoedFields().stream()
             .allMatch(field -> answer.get(field).equals(request.get(field)));

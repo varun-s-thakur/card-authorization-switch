@@ -6,6 +6,7 @@ plugins {
 
 dependencies {
     implementation(project(":iso"))
+    implementation(libs.hdrhistogram)
     // Only for the tests, which run against the real switch and the real issuer simulator.
     testImplementation(project(":switch"))
     testImplementation(project(":issuer-sim"))

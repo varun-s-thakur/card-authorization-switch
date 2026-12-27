@@ -13,7 +13,7 @@ all of this at random and compares the balances (T16). `issuer-sim` can be taken
 while it answers echoes; when it is down its requests get `91` at once and its advices wait (T20). The pause between attempts of
 an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter, which `switch requeue <id>` puts back (T21).
 `OutageTest` takes an issuer down under load and brings it back (T22). Milestones 1 to 4 are done and reviewed (milestone 4: design
-sections 35 to 37). Next is milestone 5, load and measure. Current task:
+sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim load` (T24, design 38). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -96,22 +96,23 @@ section in the same change.
 Windows. Use PowerShell, or Claude's Bash tool (Git Bash). `bash` inside PowerShell starts WSL, which is
 not what you want.
 
-| Command                                                                                                  | Does                                                       |
-| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `.\gradlew.bat build`                                                                                    | Compile, format check, all tests                           |
-| `.\gradlew.bat test`                                                                                     | Tests that need no Docker                                  |
-| `.\gradlew.bat integrationTest`                                                                          | Tests against PostgreSQL 18; needs Docker                  |
-| `docker compose up -d --wait`                                                                            | PostgreSQL 18 on 127.0.0.1:5433                            |
-| `.\gradlew.bat spotlessApply`                                                                            | Fix formatting                                             |
-| `.\gradlew.bat installDist`                                                                              | Build the runnable programs                                |
-| `.\switch\build\install\switch\bin\switch.bat`                                                           | Run the switch on 127.0.0.1:8583 until Ctrl+C              |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                    | Send an echo to the running switch                         |
-| `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                              | Put a dead letter back; `<id>` as in `event=dead_letter`   |
-| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                    | One simulated issuer until Ctrl+C; type an outage (below)  |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                | Send a purchase for a test card (design 29)                |
-| `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch` | Demo issuers and routes, after the switch has started once |
-| `node --test .claude/hooks/test/`                                                                        | Hook tests (about 10 s)                                    |
-| `node .claude/hooks/finish-gate.mjs --check <id>`                                                        | Check a task's gate file by hand                           |
+| Command                                                                                                                        | Does                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `.\gradlew.bat build`                                                                                                          | Compile, format check, all tests                                     |
+| `.\gradlew.bat test`                                                                                                           | Tests that need no Docker                                            |
+| `.\gradlew.bat integrationTest`                                                                                                | Tests against PostgreSQL 18; needs Docker                            |
+| `docker compose up -d --wait`                                                                                                  | PostgreSQL 18 on 127.0.0.1:5433                                      |
+| `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                       |
+| `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                          |
+| `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583 until Ctrl+C                        |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                                          | Send an echo to the running switch                                   |
+| `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                                                    | Put a dead letter back; `<id>` as in `event=dead_letter`             |
+| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                                          | One simulated issuer until Ctrl+C; type an outage (below)            |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                                      | Send a purchase for a test card (design 29)                          |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat load --bin 99000101 --connections 8 --tps 100 --duration-s 60` | Purchases at a fixed rate, latency from the planned time (design 38) |
+| `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch`                       | Demo issuers and routes, after the switch has started once           |
+| `node --test .claude/hooks/test/`                                                                                              | Hook tests (about 10 s)                                              |
+| `node .claude/hooks/finish-gate.mjs --check <id>`                                                                              | Check a task's gate file by hand                                     |
 
 Compose takes `DB_USER` and `DB_PASSWORD` from the environment. The switch needs those two and `DB_URL`,
 `PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`), and rows in the tables `issuer`

@@ -694,8 +694,8 @@ with `, 0/1 approved` added when an echo was matched but not approved.
 
 **Failure modes.** The client has no write watchdog. It stops at the first echo without an answer, so it
 has at most one 41-byte frame outstanding, which always fits in the socket's send buffer, and its write
-can't block. A mode that sends without waiting
-(load, milestone 5) will need one.
+can't block. The load mode sends without waiting and
+watches its writes (section 38).
 
 **Tests.** `EchoEndToEndTest`, `StanCounterTest`, and the echo cases in `AcquirerHandlerTest` (T04b). The
 end-to-end test runs the real switch, so `acquirer-sim` depends on `switch` in its tests only.
@@ -786,6 +786,12 @@ Added in milestone 3:
 | `switch`     | `cardswitch.server.journal` | `Reversal`, `ReversalResult`, `FindReversalResult`, `SweepResult` | T15  |
 | `switch`     | `cardswitch.server`         | `ReversalHandler`, `JournalSweep`; neither is public              | T15  |
 
+Added in milestone 5:
+
+| Module         | Package               | Main types                                                                             | Task |
+| -------------- | --------------------- | -------------------------------------------------------------------------------------- | ---- |
+| `acquirer-sim` | `cardswitch.acquirer` | `LoadClient`, `LoadConnection`, `LoadPlan`, `LoadTally`, `Ticker`; none of them public | T24  |
+
 `SwitchServer` and `AuthorizationHandler` are package-private: only `SwitchMain` and tests beside them use them. A test
 in another module starts the switch through `SwitchUnderTest`, a public test fixture in the same package.
 
@@ -836,7 +842,7 @@ which hides how they fit together.
 | Shutdown's wait for a start under way    | 5 s         | Log `event=bug` and exit                                 | 15      |
 | `acquirer-sim`: connect                  | 3 s         | Exit code 2                                              | 16, 29  |
 | `echo`: wait for an answer               | 5 s         | Exit code 1                                              | 16      |
-| `acquirer-sim`: requests in one run      | 1,000,000   | Exit code 2                                              | 16, 29  |
+| `echo`, `authorize`: requests in one run | 1,000,000   | Exit code 2                                              | 16, 29  |
 
 Added in milestone 2:
 
@@ -911,6 +917,20 @@ Added in milestone 4:
 | `issuer-sim`: an answer waits for its lock          | 10 s                                     | Log `event=bug`, close the connection        | 29      |
 | `issuer-sim`: decisions kept for tests              | 10,000                                   | Forget the oldest                            | 29      |
 | The id given to `requeue`                           | 11 digits                                | Exit code 2                                  | 37      |
+
+Added in milestone 5:
+
+| Limit                                         | Value                               | When it is hit                  | Section |
+| --------------------------------------------- | ----------------------------------- | ------------------------------- | ------- |
+| `load`: connections; requests a second        | 64; 100,000                         | Exit code 2                     | 38      |
+| `load`: measured seconds; warm-up seconds     | 3,600 each                          | Exit code 2                     | 38      |
+| `load`: requests of a connection that wait    | 1,000                               | The sender waits                | 38      |
+| `load`: wait for an answer (`--timeout-ms`)   | 20 s                                | Counted as `timeout`            | 38      |
+| `load`: last send                             | Planned end and the answer timeout  | The rest is `not-sent`          | 38      |
+| `load`: one write                             | 30 s                                | Close the connection            | 38      |
+| `load`: wait for a message                    | 1 day                               | The connection counts as broken | 38      |
+| `load`: whole run, against a fault of its own | Last send, answer timeout and write | Cut it off and report           | 38      |
+| `load`: wait for its threads to end           | 5 s each                            | Go on to the report             | 38      |
 
 Three of these depend on others. 10 s and three times 5 s are 25 s, well below the 120 s of an idle connection. The shortest pause of an
 advice is the lease of the table above, and the random part never shortens it. The first pause between connects is the second that
@@ -2303,5 +2323,96 @@ SELECT journal_id, ?, 'requeued', 'after ' || attempts || ' attempts and ' || re
 **Tests.** `RequeueTest` (T21): a dead letter is sent again as an `0421` by a switch that is running, and ends as `DONE`;
 `PENDING`, `DONE` and an unknown id change nothing and give `1`; two at once; a history row; nothing is migrated in an empty
 or an older database; an advice that becomes a dead letter while the command waits, and one that another run puts back first (T23); an unknown outcome; the argument is never printed. `SwitchMainTest` (T21): the arguments and the exit codes.
+
+**Open questions.** None.
+
+## 38. Load mode of the acquirer simulator
+
+**Decision.** `acquirer-sim load` sends purchases on a fixed schedule over several connections, without waiting for the answers, and
+measures each latency from the time the request was due, not from when it was sent. The figures go into an HdrHistogram.
+
+**Why.** A generator that waits for an answer before it sends the next one slows down when the switch does, so a stall of a second
+shows as one slow request. The requests that should have been sent in that second are what a real customer would have waited for.
+This is called coordinated omission. Rejected: one thread for each request at its time, which needs no schedule but has no cap and
+many writers on one socket; a tool such as JMeter or Gatling, which does not speak ISO 8583 with this framing; percentiles
+computed by hand.
+
+**Behaviour.**
+
+- `acquirer-sim load --bin <bin> --connections <n> --tps <n> --duration-s <n> [--warmup-s 0] [--histogram-out <file>]
+[--host 127.0.0.1] [--port 8583] [--cards 100] [--seed 1] [--amount 1000] [--timeout-ms 20000]`
+- `--connections` is 1 to 64, as many as the switch takes. `--tps` is 1 to 100,000 over all connections. `--duration-s` is 1 to
+  3,600 and `--warmup-s` 0 to 3,600. Cards, seed, amount, timeout and host are as for `authorize` (section 29).
+- **Schedule.** The requests are numbered from 0 over all connections. Request `n` is due `n / tps` seconds after the start, and
+  connection `c` of `C` sends `c`, `c + C` and so on. So the connections take turns and do not send at the same instant. A sender
+  that is late sends at once. The schedule never moves.
+- **Latency** is the time of the answer minus the time the request was due. The timeout counts from the send, since it is about the
+  switch, not about the plan.
+- **Numbers.** The retrieval reference is `n + 1`, as in `authorize`, so the issuer's random choices repeat. The trace numbers
+  start from the clock and are counted over all connections, so none repeats within a second.
+- **Warm-up.** The requests due in the first `--warmup-s` seconds are sent like the others. Of them the report gives only how many
+  were planned and answered. `unmatched` alone counts the whole run, since such a message belongs to no request.
+- **Cap.** At most 1,000 requests of a connection wait for an answer. At the cap the sender waits, and its requests go out late;
+  their latency still counts from the plan. The switch takes 64 in hand on a connection and leaves the rest in the socket
+  (section 27), so the cap is reached only if the switch is far behind.
+- **End.** Nothing is sent later than the planned end plus the answer timeout; what is left is `not-sent`. The run ends when every
+  sender has ended and nothing waits for an answer.
+- **Threads.** For each connection a platform thread sends, and a virtual thread reads (lesson L14). The main thread looks every
+  10 ms for answers that are too late and for a write that does not end.
+- **Histogram.** Latencies are recorded in nanoseconds with three significant digits. `--histogram-out` writes one histogram of the
+  measured part in HdrHistogram's log format, which `HistogramLogReader` and `HistogramLogProcessor` read. The file is opened,
+  and so emptied, after the connections stand and before the first request. Its name, not its folders, may not hold 12 or more digits in a row, and the path is never printed.
+- **Exit codes.** `0` every planned request got an answer, warm-up included, whatever its code; `1` one did not, or the file
+  could not be written; `2` wrong arguments, no connection, or the file could not be opened.
+
+```
+connected 127.0.0.1:8583 over 8 connections
+load: 500 requests/s for 60 s after 10 s of warm-up
+warm-up: planned=5000 answered=5000
+planned=30000 sent=30000 answered=30000 unmatched=0
+no answer: timeout=0 connection-lost=0 not-sent=0
+codes: 00=30000
+reached 500.0 answers/s over 60.0 s
+latency ms from the planned send time (30000 answered, 0 without an answer and not in these figures): p50=... p90=... p99=... p99.9=... max=...
+send lag ms: p99=... max=...; longest write ms=...; requests that waited for a place: 0
+load ok
+```
+
+The lines above show the form; the numbers are made up.
+
+- **Reading it.** Only answered requests are in the percentiles, and the line says how many are not. `reached` is the answers divided
+  by the measured time, printed beside it, which is longer than planned if answers went on coming after it: one late answer lengthens
+  it too. `send lag` is the time the write began minus the due time. A request "waited for a place" if it was due before the cap let
+  it go. Above 10 ms at the 99th percentile the report warns: the rate was not steady. If no request waited for a place and no write
+  was long, the generator was late and not the switch.
+- **A write that does not return** within 30 s closes its connection, as the switch does after 30 s without room on one
+  (section 19). A lost connection is not opened again; its requests count as `connection-lost` and `not-sent`, and the others go on.
+
+**Why HdrHistogram** (`org.hdrhistogram:HdrHistogram`, only in `acquirer-sim`). It keeps every value of a long run in a few hundred
+kilobytes with a fixed relative error, so a percentile far in the tail is as good as the median, and it writes a format that other
+tools read. The JDK has no histogram; keeping every value and sorting would grow with the run, and a fixed set of buckets written
+here would have to be chosen before the latencies are known. Rejected: Micrometer, whose use is the metrics of the switch (T25).
+
+**What limits a run besides the switch.**
+
+- The cards of `issuer-sim` hold 1,000,000 each. With 100 cards and an amount of 1,000, 100,000 requests are approved and the rest get
+  `51`. A long run takes `--amount 1`.
+- An issuer takes 256 requests at once (section 25). With the 20 ms of `issuer-sim` that is about 12,800 a second; above it the
+  switch answers `91`.
+- Ten database connections and the machine itself; milestone 5 measures them.
+
+**Failure modes.**
+
+- **The generator and the switch share a machine.** It takes processor time from what it measures. A figure for the outside comes from
+  the run of T33, with its machine written beside it.
+- **A connection with nothing to send for 120 s** is closed by the switch. At 1 request a second over 64 connections each sends every
+  64 s, so it can't happen within these limits.
+- **An answer after its timeout** counts as `timeout`, and as `unmatched` if the timeout was already counted.
+- **The process is stopped** with Ctrl+C: there is no report and the file is empty.
+
+**Tests.** `LoadClientTest` (T24), against a fake switch: a switch that takes a second over one request shows that second in the
+percentiles, with a time that the test moves; answers in another order, lost, unmatched; a connection that closes; the cap and the
+last send; a write that does not end; numbering and warm-up; the histogram file; arguments and exit codes. `LoadEndToEndTest`
+(T24): the real switch answers every planned request and has its row.
 
 **Open questions.** None.

@@ -235,7 +235,7 @@ class AuthorizationClientTest {
     return request.get(Field.STAN).orElseThrow();
   }
 
-  private static byte[] answer(IsoMessage request, String stan, ResponseCode code) {
+  static byte[] answer(IsoMessage request, String stan, ResponseCode code) {
     IsoMessage.Builder answer = IsoMessage.builder(Mti.AUTHORIZATION_RESPONSE).responseCode(code);
     if (code == ResponseCode.APPROVED) {
       answer.set(Field.AUTHORIZATION_CODE, "A1B2C3");

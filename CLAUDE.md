@@ -16,7 +16,9 @@ an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter, wh
 sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim load` (T24, design 38) and the switch's metrics on `/metrics`
 (T25, design 39). Prometheus,
 one Grafana dashboard and four alerts are in `monitoring/` (T26, design 40). The baseline (T27, `BENCHMARKS.md`) is 600 requests/s with p99 under 50 ms. T28 found what grew the tail: commits wait for the
-log flush of PostgreSQL, and the pool of 10 made a queue of it. The pool now has 30 connections (T29, design 23). T30 measures again. Current task:
+log flush of PostgreSQL, and the pool of 10 made a queue of it. The pool now has 30 connections (T29, design 23). T30 measured both pools in one session: the median is the same, the tail above 600
+requests/s is much shorter, and p99 under 50 ms now holds at 700, only just. Milestone 5 is done and reviewed. Milestone 6, ship it,
+is next. Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules

@@ -37,17 +37,17 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 24  | Issuer links                         | 1297-1362 | T09a; connecting, what `send` reports, keep-alive echo, faults of an issuer; T20                     |
 | 25  | Matching an answer                   | 1364-1420 | T09a; in-flight map, its cap, late and mismatched answers; T13                                       |
 | 26  | Routing by card range                | 1422-1465 | T09b; route table, `LISTEN/NOTIFY`, `14` and `no_route`                                              |
-| 27  | Handling an authorization            | 1467-1546 | T09b; order of the steps, handler threads, half-close, shutdown order                                |
-| 28  | The year of field 7                  | 1548-1575 | T07, T14; the idempotency key                                                                        |
-| 29  | Issuer simulator and demo            | 1577-1707 | T08, T10, T19, T22; `issuer-sim`, its outages, `authorize`, `TestCards.deck`, `compose.yaml`         |
-| 30  | No usable answer: `68`               | 1709-1767 | T13; `TIMED_OUT`, `REVERSING`, `REVERSED`; `68` and `94` from an issuer; late answers                |
-| 31  | Reversal advice and the SAF worker   | 1769-1876 | T13, T20, T21; `saf`, claim and lease, `0420`/`0421`/`0430`, can an `0420` overtake its `0100`       |
-| 32  | An acquirer's `0400`                 | 1878-1962 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`                    |
-| 33  | Copies of a request                  | 1964-2026 | T14; a copy in flight, a copy after the end, a reused key with other content                         |
-| 34  | Unfinished rows                      | 2028-2080 | T15; crash, failed commit, the sweep and its index                                                   |
-| 35  | When an issuer is up or down         | 2082-2162 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects      |
-| 36  | Back-off and dead letters            | 2164-2289 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down |
-| 37  | `requeue`                            | 2291-2348 | T21; the command, its statement, exit codes                                                          |
-| 38  | Load mode of the acquirer simulator  | 2350-2439 | T24, T27, T33; `acquirer-sim load`: schedule, coordinated omission, caps, report, histogram          |
-| 39  | Metrics                              | 2441-2523 | T25 to T28; `/metrics`, names and labels, the endpoint's limits, the read of the advice queue        |
-| 40  | Prometheus, dashboard, alerts        | 2525-2580 | T26, T31, T33; `monitoring/`, `compose.yaml` profile `monitoring`, each alert and its threshold      |
+| 27  | Handling an authorization            | 1467-1548 | T09b; order of the steps, handler threads, half-close, shutdown order                                |
+| 28  | The year of field 7                  | 1550-1577 | T07, T14; the idempotency key                                                                        |
+| 29  | Issuer simulator and demo            | 1579-1709 | T08, T10, T19, T22; `issuer-sim`, its outages, `authorize`, `TestCards.deck`, `compose.yaml`         |
+| 30  | No usable answer: `68`               | 1711-1769 | T13; `TIMED_OUT`, `REVERSING`, `REVERSED`; `68` and `94` from an issuer; late answers                |
+| 31  | Reversal advice and the SAF worker   | 1771-1878 | T13, T20, T21; `saf`, claim and lease, `0420`/`0421`/`0430`, can an `0420` overtake its `0100`       |
+| 32  | An acquirer's `0400`                 | 1880-1964 | T15; `reversal`, what each state does with an `0400`, an `0400` before its `0100`                    |
+| 33  | Copies of a request                  | 1966-2028 | T14; a copy in flight, a copy after the end, a reused key with other content                         |
+| 34  | Unfinished rows                      | 2030-2082 | T15; crash, failed commit, the sweep and its index                                                   |
+| 35  | When an issuer is up or down         | 2084-2164 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects      |
+| 36  | Back-off and dead letters            | 2166-2291 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down |
+| 37  | `requeue`                            | 2293-2350 | T21; the command, its statement, exit codes                                                          |
+| 38  | Load mode of the acquirer simulator  | 2352-2441 | T24, T27, T33; `acquirer-sim load`: schedule, coordinated omission, caps, report, histogram          |
+| 39  | Metrics                              | 2443-2525 | T25 to T28; `/metrics`, names and labels, the endpoint's limits, the read of the advice queue        |
+| 40  | Prometheus, dashboard, alerts        | 2527-2582 | T26, T31, T33; `monitoring/`, `compose.yaml` profile `monitoring`, each alert and its threshold      |

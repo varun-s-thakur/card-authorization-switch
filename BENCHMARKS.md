@@ -208,3 +208,86 @@ one, a timeout in that same run.
   were a first step, so nothing was sent. Two came after the send, and the sweep reversed them.
 
 Scripts, reports and samples are in `.claude/logs/bench/T29/` on the machine that ran it (not tracked).
+
+## 2026-12-29 - after the fix: pool of 10 against pool of 30
+
+**The pool of 30 does not change the median. It shortens the tail above 600 requests/s, and at 900 requests/s it ends the refusals and
+lost answers.** The highest steady rate with p99 under 50 ms goes from 600 to 700 requests/s, but only just: 49.3 ms at the median of
+three runs, one of which had 105 ms.
+
+| Item       | Value                                                                                                                                                                                                                  |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Machine    | As the baseline                                                                                                                                                                                                        |
+| Commit     | `24cf807`, working tree clean. The pool of 10 is a copy of it with only the default of the pool changed                                                                                                                |
+| JVM        | As the baseline; no JFR                                                                                                                                                                                                |
+| Database   | As the baseline; a fresh volume for every block                                                                                                                                                                        |
+| Load       | As the baseline: 8 connections, one 60 s warm-up run, three measured runs of 60 s, `0100` purchases of amount 1                                                                                                        |
+| Blocks     | A block is one switch: fresh volume, warm-up, three runs 10 s apart. Order: at 600 requests/s 10, 30, 30, 10; then 700: 10, 30; 800: 30, 10; 900: 10, 30                                                               |
+| Conditions | Power plan Balanced. VS Code, Chrome and an idle Gradle daemon open; 1.1 to 1.6 GB RAM free at the start of a block. Metrics endpoint read twice in a block, after the warm-up and after the third run, never in a run |
+| Target     | p99 under 50 ms, from the planned send time                                                                                                                                                                            |
+
+### Before and after
+
+Medians of the measured runs (six at 600 requests/s, three at the others). Errors are the sum over those runs: answers `91` and requests
+without an answer. The wait for a connection is the mean over the three runs of a block.
+
+| Requests/s | p50 ms, 10 / 30 | p99 ms, 10 / 30 | p99.9 ms, 10 / 30 | `91`, 10 / 30 | No answer, 10 / 30 | Wait for a connection, ms, 10 / 30 |
+| ---------- | --------------- | --------------- | ----------------- | ------------- | ------------------ | ---------------------------------- |
+| 600        | 28.7 / 28.8     | 39.0 / 38.0     | 63.1 / 63.7       | 0 / 0         | 0 / 0              | 0.09 and 0.07 / 0.01               |
+| 700        | 29.2 / 29.2     | 94.8 / 49.3     | 164.0 / 85.4      | 0 / 0         | 0 / 0              | 1.61 / 0.19                        |
+| 800        | 29.7 / 29.6     | 149.9 / 52.0    | 220.5 / 74.3      | 0 / 0         | 0 / 0              | 2.91 / 0.06                        |
+| 900        | 31.2 / 29.9     | 325.1 / 57.9    | 454.3 / 82.4      | 5,577 / 0     | 509 / 0            | 27.49 / 0.14                       |
+
+### Every measured run
+
+p99 in ms. All runs reached their rate, but for the first run at 900 with 10 (891 answers/s), and every run sent its requests on time
+(send lag p99 at most 2.5 ms, none waited for a place).
+
+| Requests/s | Pool 10, p99 of each run                                | Pool 30, p99 of each run              |
+| ---------- | ------------------------------------------------------- | ------------------------------------- |
+| 600        | 39.1, 44.5, 38.7 and 43.7, 38.1, 38.8                   | 40.8, 38.1, 37.8 and 39.0, 37.9, 37.7 |
+| 700        | 94.8, 51.4, 232.0                                       | 49.3, 105.2, 42.1                     |
+| 800        | 143.4, 180.1, 149.9                                     | 46.0, 58.4, 52.0                      |
+| 900        | 2,868.9 (5,378 `91`, 509 lost), 325.1 (199 `91`), 183.5 | 57.9, 69.5, 52.7                      |
+
+### Reading, line by line
+
+- **600 requests/s: no difference.** 10 connections are enough here: a request waits 0.1 ms or less for one on average. The baseline got
+  45.9 ms with the same settings and the same pool, in an earlier session, and this one got 39.0 ms. So a difference of a few ms between two
+  sessions says nothing, which is why both builds were measured again in one session.
+- **700: the tail halves.** With 10 the wait for a connection rises to 1.6 ms on average and no run stays under 50 ms. With 30 two of the
+  three do. The third (105 ms) is why 700 is a thin pass and not a safe one.
+- **800: the queue is the whole difference.** With 10 all three runs are near 150 ms. With 30 they are 46 to 58 ms, so the target is missed
+  by 2 ms at the median.
+- **900: with 10 the switch refuses work.** In the first run the steps waited more than 1 s for a connection: 420 requests failed at the
+  insert, got no answer and left no row, and 89 more failed after the send, got no answer and were reversed by the sweep
+  (`journal_failed`, 509 in all, as `hikaricp_connections_timeout_total`). Answers `91` are the issuer's 256 places running out behind
+  them. With 30 there are none.
+- **What did not change.** The median: 29 to 31 ms, 20 ms of it the simulated issuer. A step still holds its connection for 3 to 4 ms,
+  mostly the wait for PostgreSQL's log, and the number of flushes is about the same (117,000 with 30 and 110,000 with 10 at 900 requests/s).
+  The fix takes away the queue in the switch, not the cost of a commit.
+
+### Warm-ups and stalls
+
+The warm-up is not measured, but its refusals count. A cold switch answered `91` in these warm-ups:
+
+| Block                      | `91`  | No answer | Reversed |
+| -------------------------- | ----- | --------- | -------- |
+| 600, pool 10, second block | 2,171 | 73        | 20       |
+| 700, pool 30               | 21    | 0         | 0        |
+| 800, pool 10               | 684   | 0         | 0        |
+| 900, pool 10               | 1,072 | 1         | 0        |
+| 900, pool 30               | 296   | 0         | 0        |
+
+So a cold switch can still refuse requests, with 30 connections too, and once at only 600 requests/s with 10. All other warm-ups had no
+refusal; p99 of a warm-up was 83 to 500 ms outside the stall. Every row of the journal that is not `APPROVED` is in this table or in the
+one above.
+
+### Limits of this
+
+- Three runs in a row on one switch are not independent: at 700 to 900 requests/s one rate has one block for each build. A second session
+  could move 700 to either side of the target.
+- The cause of the slow runs is still unknown (105 ms at 700 with 30; 232 ms at 700 and 2.9 s at 900 with 10).
+- Laptop figures for before and after only. T33 measures on EC2.
+
+Scripts, reports and histograms are in `.claude/logs/bench/T30/` on the machine that ran it (not tracked).

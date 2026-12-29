@@ -876,7 +876,7 @@ Added in milestone 2:
 | Route listener: pause after a failure          | 1 s                 | Try again                                               | 26      |
 | Route listener's wait for a notification       | 1 s                 | Look whether to stop, then wait again                   | 26      |
 | Links: wait for their threads to end           | 1 s, within the 2 s | Log `event=bug` and go on                               | 24      |
-| Stopping sweep, workers, links, listener, pool | 2 s in all          | Log it and go on; the same after a failed start         | 27      |
+| Stopping all other parts (metrics to the pool) | 2 s in all          | Log it and go on; the same after a failed start         | 27      |
 | Route listener: wait for its thread to end     | 1 s, within the 2 s | Log `event=bug` and go on                               | 26      |
 | `issuer-sim`: connections; waiting answers     | 8; 1,024 each       | Close the connection                                    | 29      |
 | `issuer-sim`: pause after a failed `accept`    | 100 ms              | Try again                                               | 29      |
@@ -1524,7 +1524,9 @@ unseen; one cap for all connections, which lets one acquirer starve the others.
   2. Handlers still waiting are interrupted and send nothing. Their rows stay `FORWARDED`, or have the
      new state if the interrupt came during the update (section 21).
   3. The metrics endpoint closes and its reader of the queue stops (section 39). The sweep and the SAF workers are interrupted
-     (sections 34 and 31), then the issuer links close, then the route listener, then the pool. 2 s for all of these together.
+     (sections 34 and 31), then the issuer links close, then the route listener, then the pool. 2 s for all of these together. The waits of the
+     single parts add up to more, so with a database that hangs the log can say `parts_left_at_shutdown`. Nothing that
+     is stored depends on these closes.
 
   Waiting the full 10 s for issuers was rejected: Windows ends the program after about 5 s when its window is
   closed, and a crash can leave the same rows anyway, so section 34 has to handle them.

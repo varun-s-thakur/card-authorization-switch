@@ -61,6 +61,22 @@ class SwitchProgramTest {
   }
 
   @Test
+  void migrate_makesTheTablesWithoutStartingASwitch_andCanRunAgain() throws Exception {
+    TestDatabase database = TestDatabase.create();
+    DatabaseConfig config = database.config().build();
+    Map<String, String> settings =
+        Map.of("DB_URL", config.url(), "DB_USER", config.user(), "DB_PASSWORD", config.password());
+    ByteArrayOutputStream errors = new ByteArrayOutputStream();
+    PrintStream stream = new PrintStream(errors, true, UTF_8);
+
+    for (int run = 0; run < 2; run++) {
+      assertThat(SwitchMain.run(new String[] {"migrate"}, settings, stream, stream)).isZero();
+    }
+
+    assertThat(database.rows("SELECT id FROM issuer")).isEmpty();
+  }
+
+  @Test
   void aPortInUse_exitsWith2() throws Exception {
     ByteArrayOutputStream errors = new ByteArrayOutputStream();
     try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {

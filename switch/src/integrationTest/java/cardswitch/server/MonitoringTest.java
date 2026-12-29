@@ -37,7 +37,8 @@ class MonitoringTest {
   @Test
   void prometheusAcceptsItsFiles_andEachAlertFiresAsTested() throws Exception {
     try (GenericContainer<?> prometheus = new GenericContainer<>(image())) {
-      for (String file : new String[] {"prometheus.yml", "alerts.yml", "alerts.test.yml"}) {
+      for (String file :
+          new String[] {"prometheus.yml", "prometheus.host.yml", "alerts.yml", "alerts.test.yml"}) {
         prometheus.withCopyFileToContainer(
             MountableFile.forHostPath(MONITORING.resolve(file), 0444), "/monitoring/" + file);
       }
@@ -46,7 +47,11 @@ class MonitoringTest {
       prometheus.start();
 
       for (String check :
-          new String[] {"check config prometheus.yml", "test rules alerts.test.yml"}) {
+          new String[] {
+            "check config prometheus.yml",
+            "check config prometheus.host.yml",
+            "test rules alerts.test.yml"
+          }) {
         var result = prometheus.execInContainer("sh", "-c", "cd /monitoring && promtool " + check);
         assertThat(result.getExitCode())
             .as("promtool %s:%n%s%n%s", check, result.getStdout(), result.getStderr())
@@ -67,6 +72,8 @@ class MonitoringTest {
   @Test
   void prometheusScrapesThePortThatTheSwitchServes() throws IOException {
     assertThat(Files.readString(MONITORING.resolve("prometheus.yml")))
+        .contains("\"switch:" + MetricsConfig.DEFAULT_PORT + "\"");
+    assertThat(Files.readString(MONITORING.resolve("prometheus.host.yml")))
         .contains("\"host.docker.internal:" + MetricsConfig.DEFAULT_PORT + "\"");
   }
 

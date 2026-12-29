@@ -126,6 +126,44 @@ class SwitchMainTest {
   }
 
   @Test
+  void migrateWithAnArgument_exitsWith2AndShowsTheUsage_withoutRepeatingIt() {
+    String[] arguments = {"migrate", "x7"};
+
+    assertThat(SwitchMain.run(arguments, environment(), stream(), stream())).isEqualTo(2);
+
+    assertThat(errors.toString(UTF_8))
+        .startsWith("switch: migrate takes no arguments")
+        .doesNotContain("x7");
+  }
+
+  @Test
+  void migrateWithoutADatabaseSetting_exitsWith2AndNamesIt() {
+    Map<String, String> incomplete = environment();
+    incomplete.remove("DB_URL");
+
+    assertThat(SwitchMain.run(new String[] {"migrate"}, incomplete, stream(), stream()))
+        .isEqualTo(2);
+
+    assertThat(errors.toString(UTF_8)).contains("DB_URL");
+  }
+
+  @Test
+  void migrateWithoutADatabase_exitsWith2_withTheSqlState_andNeedsNoCardKeys() throws IOException {
+    Map<String, String> environment = environment();
+    environment.keySet().removeIf(name -> name.startsWith("PAN_"));
+    try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      environment.put("DB_URL", "jdbc:postgresql://127.0.0.1:" + free.getLocalPort() + "/none");
+    }
+
+    assertThat(SwitchMain.run(new String[] {"migrate"}, environment, stream(), stream()))
+        .isEqualTo(2);
+
+    assertThat(errors.toString(UTF_8))
+        .contains("the migration of the database failed (sqlstate=")
+        .doesNotContain(environment.get("DB_URL"));
+  }
+
+  @Test
   void requeue_needsTheDatabaseFromTheEnvironment() {
     for (String name : List.of("DB_URL", "DB_USER", "DB_PASSWORD")) {
       Map<String, String> incomplete = environment();

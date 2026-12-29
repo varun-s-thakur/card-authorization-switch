@@ -4,7 +4,7 @@
 
 INSERT INTO issuer (id, host, port)
 VALUES ('ISSUER_A', '127.0.0.1', 9001), ('ISSUER_B', '127.0.0.1', 9002)
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO UPDATE SET host = EXCLUDED.host, port = EXCLUDED.port;
 
 -- Card numbers of 8-digit BIN 99000100 to 99000199 go to A, 99000200 to 99000299 to B.
 INSERT INTO route (bin_low, bin_high, issuer_id)

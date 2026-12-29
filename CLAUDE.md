@@ -18,7 +18,7 @@ sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim lo
 one Grafana dashboard and four alerts are in `monitoring/` (T26, design 40). The baseline (T27, `BENCHMARKS.md`) is 600 requests/s with p99 under 50 ms. T28 found what grew the tail: commits wait for the
 log flush of PostgreSQL, and the pool of 10 made a queue of it. The pool now has 30 connections (T29, design 23). T30 measured both pools in one session: the median is the same, the tail above 600
 requests/s is much shorter, and p99 under 50 ms now holds at 700, only just. Milestone 5 is done and reviewed. Milestone 6, ship it,
-is next. Current task:
+has started: `docker compose up` runs the whole system in containers (T31, design 41). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -101,27 +101,29 @@ section in the same change.
 Windows. Use PowerShell, or Claude's Bash tool (Git Bash). `bash` inside PowerShell starts WSL, which is
 not what you want.
 
-| Command                                                                                                                        | Does                                                                 |
-| ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `.\gradlew.bat build`                                                                                                          | Compile, format check, all tests                                     |
-| `.\gradlew.bat test`                                                                                                           | Tests that need no Docker                                            |
-| `.\gradlew.bat integrationTest`                                                                                                | Tests against PostgreSQL 18; needs Docker                            |
-| `docker compose up -d --wait`                                                                                                  | PostgreSQL 18 on 127.0.0.1:5433                                      |
-| `docker compose --profile monitoring up -d --wait`                                                                             | Also Prometheus (9090) and Grafana (3000) (design 40)                |
-| `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                       |
-| `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                          |
-| `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C      |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                                          | Send an echo to the running switch                                   |
-| `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                                                    | Put a dead letter back; `<id>` as in `event=dead_letter`             |
-| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                                          | One simulated issuer until Ctrl+C; type an outage (below)            |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                                      | Send a purchase for a test card (design 29)                          |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat load --bin 99000101 --connections 8 --tps 100 --duration-s 60` | Purchases at a fixed rate, latency from the planned time (design 38) |
-| `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch`                       | Demo issuers and routes, after the switch has started once           |
-| `node --test .claude/hooks/test/`                                                                                              | Hook tests (about 10 s)                                              |
-| `node .claude/hooks/finish-gate.mjs --check <id>`                                                                              | Check a task's gate file by hand                                     |
+| Command                                                                                                                        | Does                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `.\gradlew.bat build`                                                                                                          | Compile, format check, all tests                                                              |
+| `.\gradlew.bat test`                                                                                                           | Tests that need no Docker                                                                     |
+| `.\gradlew.bat integrationTest`                                                                                                | Tests against PostgreSQL 18; needs Docker                                                     |
+| `docker compose up -d --wait`                                                                                                  | Everything in containers: switch, two issuers, database, monitoring; `.env` first (design 41) |
+| `docker compose up -d --wait postgres`                                                                                         | Only PostgreSQL 18 on 127.0.0.1:5433, for a switch on the host                                |
+| `$env:PROMETHEUS_CONFIG='prometheus.host.yml'; docker compose up -d --wait postgres grafana`                                   | Monitoring of a switch on the host (design 40)                                                |
+| `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                                                |
+| `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                                                   |
+| `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C                               |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                                          | Send an echo to the running switch                                                            |
+| `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                                                    | Put a dead letter back; `<id>` as in `event=dead_letter`                                      |
+| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                                          | One simulated issuer until Ctrl+C; type an outage (below)                                     |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                                      | Send a purchase for a test card (design 29)                                                   |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat load --bin 99000101 --connections 8 --tps 100 --duration-s 60` | Purchases at a fixed rate, latency from the planned time (design 38)                          |
+| `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch`                       | Demo issuers and routes, after the switch has started once                                    |
+| `docker compose run --rm acquirer-sim authorize --host switch --bin 99000101`                                                  | A purchase at the switch in its container                                                     |
+| `node --test .claude/hooks/test/`                                                                                              | Hook tests (about 10 s)                                                                       |
+| `node .claude/hooks/finish-gate.mjs --check <id>`                                                                              | Check a task's gate file by hand                                                              |
 
 Compose takes `DB_USER` and `DB_PASSWORD` from the environment, and for monitoring `GRAFANA_ADMIN_PASSWORD`. The switch needs those two and `DB_URL`,
-`PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`), and rows in the tables `issuer`
+`PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`; in containers `demo/make-env.sh` writes them), and rows in the tables `issuer`
 (read at the start) and `route` (a change counts at once). It takes `--bind`, `--port`, `--metrics-bind` and `--metrics-port` (`GET /metrics`, design 39); `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
 (design sections 15 and 16); `issuer-sim` also takes settings for cards, declines, delays and lost answers
 (`--drop-percent`), and reads `refuse`, `hang-up`, `silent` and `up` from its standard input while it runs (section 29).

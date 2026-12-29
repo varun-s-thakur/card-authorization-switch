@@ -1,0 +1,22 @@
+# Only what the build reads. Everything else stays out, secrets and private notes first of all.
+*
+!build-logic
+!gradle
+!gradlew
+!settings.gradle.kts
+!gradle.properties
+!iso
+!switch
+!issuer-sim
+!acquirer-sim
+**/build
+**/bin
+**/out
+**/.gradle
+**/.env*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.log

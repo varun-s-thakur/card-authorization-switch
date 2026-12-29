@@ -1,4 +1,4 @@
-# Scrapes the switch on the host (docs/design.md section 40).
+# Scrapes the switch service of compose.yaml (docs/design.md section 40).
 global:
   scrape_interval: 5s
   scrape_timeout: 4s
@@ -10,4 +10,4 @@ rule_files:
 scrape_configs:
   - job_name: switch
     static_configs:
-      - targets: ["host.docker.internal:9464"]
+      - targets: ["switch:9464"]

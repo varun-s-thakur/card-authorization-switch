@@ -26,7 +26,8 @@ import java.util.concurrent.TimeoutException;
  * 127.0.0.1] [--metrics-port 9464]}. The database and the card keys come from the environment, so
  * that no secret is on a command line. It runs until Ctrl+C or a kill signal, then closes in order.
  *
- * <p>{@code switch requeue <id>} is a short run beside it ({@link RequeueCommand}).
+ * <p>{@code switch requeue <id>} ({@link RequeueCommand}) and {@code switch migrate} ({@link
+ * MigrateCommand}) are short runs beside it.
  */
 public final class SwitchMain {
 
@@ -34,7 +35,8 @@ public final class SwitchMain {
       """
       usage: switch [--bind 127.0.0.1] [--port 8583]
                     [--metrics-bind 127.0.0.1] [--metrics-port 9464]
-             switch requeue <id>\
+             switch requeue <id>
+             switch migrate\
       """;
 
   /** The exit code for anything that prevents the start. */
@@ -77,6 +79,9 @@ public final class SwitchMain {
   static int run(String[] args, Map<String, String> environment, PrintStream out, PrintStream err) {
     if (args.length > 0 && args[0].equals(RequeueCommand.NAME)) {
       return RequeueCommand.run(args, environment, Clock.systemUTC(), out, err);
+    }
+    if (args.length > 0 && args[0].equals(MigrateCommand.NAME)) {
+      return MigrateCommand.run(args, environment, out, err);
     }
     SwitchConfig config;
     try {

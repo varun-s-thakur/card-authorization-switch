@@ -634,11 +634,11 @@ virtual and leaving the watchdog to drop connections that were only slow.
   A start still under way adds up to 5 s. It takes that long only if a peer doesn't close its end. Windows
   ends a program about 5 s after its console window is closed, so the last lines can then be missing;
   Ctrl+C has no such limit. No state depends on the close. A container needs a stop timeout above 12 s,
-  and Docker's default is 10 s: T31 sets it. The links, the route listener and the pool add 2 s
+  and Docker's default is 10 s: `compose.yaml` gives 20 s (section 41). The links, the route listener and the pool add 2 s
   (section 27), so the timeout must be above 14 s.
 - **No memory left in `accept`.** Only an `IOException` from `accept` is tried again. An
   `OutOfMemoryError` there ends the accept loop while the process goes on; the JVM prints its stack trace.
-  T31 decides whether the JVM should exit instead.
+  In its container the JVM exits instead (section 41); on the host it goes on.
 - **A slow handler** would stop the reader. So an authorization, which waits for an issuer, runs on a
   thread of its own (section 27).
 - **The same stall elsewhere.** Any code that reads and writes one socket at once, such as the issuer links
@@ -1223,8 +1223,8 @@ steps. At 900 requests/s that keeps 8 to 11 connections busy on average, so a po
 queue stayed for seconds. With 20 the average wait for a connection was 0.2 to 1.5 ms in 3 of 5 runs, and once 58 threads waited. With
 30 it was 0.1 ms or less in every run without a stall, and 40 were no better. Commits that wait inside PostgreSQL share a flush of the
 log, and threads that wait for a connection can't.
-Rejected: a connection for each handler, which PostgreSQL's 100 connections don't allow; a separate migration
-command, one more step to forget while there is one switch.
+Rejected: a connection for each handler, which PostgreSQL's 100 connections don't allow; a migration that only a
+command does, one more step to forget while there is one switch. `switch migrate` (T31) is an extra and not such a step.
 
 New libraries, all in `switch` only, and why plain Java is not enough:
 
@@ -1266,6 +1266,9 @@ New libraries, all in `switch` only, and why plain Java is not enough:
 - Migrations use a connection of their own without the 2 s limit. The driver and the server both
   give up after 60 s. Flyway holds
   a lock meanwhile, so two switches that start together don't migrate twice.
+- `switch migrate` runs the migrations and ends, without a pool, a port or a card key: exit code 0, or 2 with the
+  reason. A start reads the issuers right after it has migrated, so this is how their rows can be loaded before the
+  first start (section 41).
 - `DB_URL`, `DB_USER` and `DB_PASSWORD` come from the environment. If one is missing, the database can't be
   reached or a migration fails, the start ends with exit code 2. `Database.open` throws `DatabaseException`, whose
   message holds the SQLState but no setting; its cause may hold one.
@@ -1660,9 +1663,10 @@ recv 0110 stan=495021 rc=00 matched (139 ms)
 authorize ok: 1/1 answered, 1 approved
 ```
 
-- `compose.yaml` starts only PostgreSQL 18, on host port 5433. `demo/routes.sql` sets up two issuers: `99000100` to
-  `99000199` go to `ISSUER_A` on port 9001, `99000200` to `99000299` to `ISSUER_B` on port 9002.
-- **The demo.** The switch makes the tables when it starts, and reads the issuers only then. So: `compose.yaml` up,
+- `demo/routes.sql` sets up two issuers: `99000100` to `99000199` go to `ISSUER_A` on port 9001, `99000200` to
+  `99000299` to `ISSUER_B` on port 9002, both on this machine. Running it again sets their hosts and ports back.
+- **The demo** with everything in containers is in section 41. With the switch on the host: it makes the tables when
+  it starts, and reads the issuers only then. So: `docker compose up -d --wait postgres`,
   start and stop the switch once, run `demo/routes.sql` (running it again changes nothing), start the two
   simulators, start the switch, then `authorize` with `--bin 99000101` and with `--bin 99000201`.
 
@@ -2526,8 +2530,8 @@ age with a moved clock; dead letters after a restart; `NaN` when the table can't
 
 ## 40. Prometheus, the dashboard and the alerts
 
-**Decision.** `docker compose --profile monitoring up -d --wait` starts Prometheus and Grafana beside PostgreSQL. Prometheus scrapes the
-switch on the host every 5 s and evaluates four alert rules, Grafana shows one dashboard, and all of it is in `monitoring/`. No alert
+**Decision.** `docker compose up` starts Prometheus and Grafana with the rest (section 41). Prometheus scrapes the
+switch every 5 s and evaluates four alert rules, Grafana shows one dashboard, and all of it is in `monitoring/`. No alert
 is sent anywhere: it shows at `127.0.0.1:9090/alerts` and on the dashboard. Built in T26.
 
 **Why.** Two states of the switch never end by themselves (section 39), and a person has to hear of them. Rejected:
@@ -2554,8 +2558,10 @@ is sent anywhere: it shows at `127.0.0.1:9090/alerts` and on the dashboard. Buil
   failed reads, the database pool and refused connections. The four figures at the top are those of now, and one that can't be read shows `unknown`, not a number. It is changed in
   the file: Grafana can't save over it.
 - **Versions.** Prometheus 3.13.7, the older line that still gets fixes, and Grafana 13.4.1, both pinned in `compose.yaml`.
-- **Addresses.** Both ports are on 127.0.0.1 only. A container reaches the switch as `host.docker.internal:9464`. With Docker Desktop on
-  Windows this works while the switch listens on 127.0.0.1, so `--metrics-bind` stays as it is.
+- **Addresses.** Both ports are on 127.0.0.1 only. `prometheus.yml` scrapes the service `switch:9464`. For a switch that runs on the
+  host, `PROMETHEUS_CONFIG=prometheus.host.yml` mounts the other file, which scrapes `host.docker.internal:9464`. With Docker Desktop
+  on Windows this works while the switch listens on 127.0.0.1, so `--metrics-bind` stays as it is. Rejected: both targets in one file,
+  as the one that is not running would keep `SwitchNotScraped` firing.
 - **Password.** Grafana's `admin` takes it from `GRAFANA_ADMIN_PASSWORD`. Without one the container stops, as Grafana would else keep
   its default. It is not a required variable of the file, or `docker compose up` for the database alone would need it too.
 - **Data.** Prometheus keeps its series in a volume for 15 days, its default. Grafana keeps nothing that is not in the repository, so a
@@ -2565,7 +2571,7 @@ is sent anywhere: it shows at `127.0.0.1:9090/alerts` and on the dashboard. Buil
 
 - **Any container on this machine can read the metrics,** loopback bind or not: Docker Desktop passes it through. They hold no card number.
 - **On Linux** `host.docker.internal` is the gateway of the Docker network, which a switch on 127.0.0.1 does not hear. It needs
-  `--metrics-bind` with that address, or the switch in a container (T31). Not tried here.
+  `--metrics-bind` with that address, or the switch in its container. Not tried here.
 - **A dead letter or an old advice is silent while the database is down** and fires again afterwards. `SwitchAdviceQueueUnreadable` is
   what stands for them meanwhile.
 - **`SwitchAdviceQueueUnreadable` ends late,** up to 10 min after the database is back, as the failed reads stay in the window.
@@ -2575,8 +2581,77 @@ is sent anywhere: it shows at `127.0.0.1:9090/alerts` and on the dashboard. Buil
 
 **Tests.** `MonitoringTest` (T26): `promtool check config` and `promtool test rules` with the Prometheus of `compose.yaml`, on
 `monitoring/alerts.test.yml`, where each alert fires on its series and is quiet just below; every `switch_` and `hikaricp_` name of the
-rules and the dashboard is one a running switch serves; the scraped port is the switch's default. Run by hand in T26 against the real
+rules and the dashboard is one a running switch serves; the scraped port of both files is the switch's default. Run by hand in T26 against the real
 switch and simulators: the target up, all 13 panels with data under load, and each of the four alerts firing (the two on the queue's
 rows set by hand in the database). `SafStoreTest`: the claim that a stop cuts off (section 31).
 
 **Open questions.** None.
+
+## 41. One `docker compose up`
+
+**Decision.** `compose.yaml` starts the whole system: PostgreSQL, the switch, two issuers, Prometheus and Grafana. It
+builds the three programs from the source in a `Dockerfile`, so a clone needs Docker and nothing else. Built in T31.
+
+**Why.** A reader of a public repository tries it only if that is one step. Rejected:
+
+- Jib or another build plugin. It needs a JDK on the host, and a plain `Dockerfile` can be read by anyone.
+- Published images. That needs a registry and a release, and the code shown would not be the code run.
+- Keys made by a service at the first start and kept in a volume. It saves a step, but secrets then come from a third
+  place beside the environment and `.env`, and removing the volume loses the key of every stored card number.
+- A second migration tool, such as the Flyway image, to make the tables before the switch starts. `switch migrate`
+  (section 23) is the same code the switch runs.
+
+**Behaviour.**
+
+From the root of a fresh clone, in PowerShell or a Linux shell:
+
+```
+docker run --rm -v "${PWD}:/repo" postgres:18.7-alpine3.24 sh /repo/demo/make-env.sh /repo/.env
+docker compose up -d --wait
+docker compose run --rm acquirer-sim authorize --host switch --bin 99000101
+docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
+```
+
+- **Settings.** The first line writes `.env` with new random test keys and passwords. It refuses a file that exists, and
+  git ignores it. The environment wins over the file. Without `DB_USER` and `DB_PASSWORD` Compose stops and names the
+  script; without the card keys the switch stops and names the variable; without `GRAFANA_ADMIN_PASSWORD` Grafana stops.
+  Only the first two are required by the file itself, so that `docker compose up -d --wait postgres` needs no more.
+- **Order.** `postgres` healthy, then `migrate` makes the tables, then `seed` runs `demo/routes.sql` and
+  `demo/compose-hosts.sql` in one transaction, which points the two issuers at their services, then the switch starts and reads them.
+  `migrate` and `seed` end with 0 and run again at each `up`, which changes nothing.
+- **Health.** The switch is healthy when it listens on 8583 and 9464, an issuer when it listens on its port. Neither
+  check opens a connection. A purchase right after `up` can still get `91` for the moment until the first echo of an
+  issuer is answered.
+- **Addresses.** Inside the network the switch and the issuers listen on all addresses. The switch (8583, 9464),
+  PostgreSQL (5433), Prometheus (9090) and Grafana (3000) are published on 127.0.0.1 only; the issuers are not
+  published. There is no authentication on the switch.
+- **Images.** One `Dockerfile`, one build stage, a target for each program. Base images are pinned to a patch version.
+  The programs run as user 10001. `.dockerignore` lets in the sources of the build and nothing else.
+- **Stop.** `stop_grace_period` is 20 s, above the 14 s of section 15. Java is process 1, as the start script uses
+  `exec`, so it gets the signal.
+- **Out of memory.** The switch's image sets `-XX:+ExitOnOutOfMemoryError`, and Compose starts a failed switch again,
+  5 times at most. A switch whose accept loop has died would look alive and take no one. Exiting loses nothing, as
+  every state is committed before it is sent (section 21). On the host nothing changes, where a person sees the line.
+- **Traffic.** `acquirer-sim` is a service in the profile `tools`, so `up` leaves it out.
+- **Outages.** `docker compose attach --sig-proxy=false issuer-b`, then type `refuse`, `hang-up`, `silent` or `up`
+  (section 29). Ctrl+C then leaves the simulator running; without the option it would end it.
+- **Switch on the host.** After a full `up`, first `docker compose stop switch issuer-a issuer-b`, which hold its ports
+  and the issuers'. Start only `postgres` and, for monitoring, `grafana` with
+  `PROMETHEUS_CONFIG=prometheus.host.yml` (section 40). Run `demo/routes.sql` again, which puts the issuer hosts back.
+
+**Failure modes.**
+
+- **A volume from another `.env`** keeps the old database password, so `migrate` can't log in. `docker compose down -v`
+  removes the volume with every row.
+- **New card keys over an old volume** leave stored card numbers unreadable (section 22).
+- **A port that is taken,** such as by a switch on the host, stops `up` with Docker's message.
+- **The issuers forget** their balances and requests when their containers are made again.
+- **On Linux** the `.env` written by the script belongs to root.
+
+**Tests.** No automated test starts the stack. By hand in T31, from a copy of the files a clone gets and with no volumes:
+`up --wait` ended with every service healthy, a purchase at each issuer was approved, the journal held both, Grafana
+showed them, `stop` ended the switch with exit code 143 in under 2 s, a second `up` worked, and a typed outage gave `91`
+and then `00` again. PostgreSQL was published on 5434 there, as 5433 was taken. `SwitchMainTest` and `SwitchProgramTest`
+cover `migrate`, `MonitoringTest` both Prometheus files.
+
+**Open questions.** Whether CI should build the images. Nothing on Linux has run the stack yet; T33 will.

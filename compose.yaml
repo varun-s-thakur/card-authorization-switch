@@ -1,13 +1,33 @@
-# The database of the switch, for running it by hand. Tests start their own.
-# With --profile monitoring also Prometheus and Grafana (docs/design.md section 40).
-# DB_USER and DB_PASSWORD come from the environment, or from a local file that git ignores.
+# The whole system on one machine: PostgreSQL, the switch, two issuers, Prometheus and Grafana
+# (docs/design.md sections 40 and 41). `docker compose up --wait` starts it; Docker is all it needs.
+# For a switch run on the host, start only `postgres`. Tests start their own database.
+# The settings come from the environment, or from a local .env that git ignores; demo/make-env.sh
+# writes one with new test keys.
+
+x-database: &database
+  DB_URL: jdbc:postgresql://postgres:5432/cardswitch
+  DB_USER: ${DB_USER:?set DB_USER, or write .env with demo/make-env.sh}
+  DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD, or write .env with demo/make-env.sh}
+
+x-issuer: &issuer
+  build:
+    context: .
+    target: issuer-sim
+  # So that `docker compose attach --sig-proxy=false` can type an outage: refuse, hang-up, silent, up.
+  stdin_open: true
+
+x-listening: &listening
+  interval: 2s
+  timeout: 3s
+  retries: 30
+
 services:
   postgres:
-    image: postgres:18-alpine
+    image: postgres:18.7-alpine3.24
     environment:
       POSTGRES_DB: cardswitch
-      POSTGRES_USER: ${DB_USER:?set DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      POSTGRES_USER: ${DB_USER:?set DB_USER, or write .env with demo/make-env.sh}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD, or write .env with demo/make-env.sh}
     # This machine only. 5433, so that it is never mistaken for a PostgreSQL service on 5432.
     ports: ["127.0.0.1:5433:5432"]
     # From version 18 on, the volume is the parent of the data directory.
@@ -18,33 +38,118 @@ services:
           "CMD-SHELL",
           'pg_isready -q -h 127.0.0.1 -U "$$POSTGRES_USER" -d cardswitch',
         ]
-      interval: 2s
-      timeout: 3s
-      retries: 30
+      <<: *listening
 
-  # The switch runs on the host, not here. Alerts show on :9090/alerts and on the dashboard.
+  # Makes the tables, so that the issuers can be loaded before the switch reads them.
+  migrate:
+    build:
+      context: .
+      target: switch
+    command: ["migrate"]
+    environment: *database
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The two issuers and their card ranges. Safe to run again.
+  seed:
+    image: postgres:18.7-alpine3.24
+    environment:
+      PGHOST: postgres
+      PGDATABASE: cardswitch
+      # A connect or a lock that hangs would hold up the switch for ever.
+      PGCONNECT_TIMEOUT: "5"
+      PGOPTIONS: -c statement_timeout=10s -c lock_timeout=5s
+      PGUSER: ${DB_USER:?set DB_USER, or write .env with demo/make-env.sh}
+      PGPASSWORD: ${DB_PASSWORD:?set DB_PASSWORD, or write .env with demo/make-env.sh}
+    command:
+      [
+        "psql",
+        "--single-transaction",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-f",
+        "/demo/routes.sql",
+        "-f",
+        "/demo/compose-hosts.sql",
+      ]
+    volumes: ["./demo:/demo:ro"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  issuer-a:
+    <<: *issuer
+    command: ["--bind", "0.0.0.0", "--port", "9001", "--bin", "99000101"]
+    healthcheck:
+      test: ["CMD-SHELL", "netstat -ltn | grep -q ':9001 '"]
+      <<: *listening
+
+  issuer-b:
+    <<: *issuer
+    command: ["--bind", "0.0.0.0", "--port", "9002", "--bin", "99000201"]
+    healthcheck:
+      test: ["CMD-SHELL", "netstat -ltn | grep -q ':9002 '"]
+      <<: *listening
+
+  switch:
+    build:
+      context: .
+      target: switch
+    command: ["--bind", "0.0.0.0", "--metrics-bind", "0.0.0.0"]
+    environment:
+      <<: *database
+      # Not ":?": the switch itself names the one that is missing, and postgres alone needs none.
+      PAN_ENCRYPTION_KEY: ${PAN_ENCRYPTION_KEY:-}
+      PAN_HMAC_KEY: ${PAN_HMAC_KEY:-}
+      PAN_KEY_VERSION: ${PAN_KEY_VERSION:-}
+    # There is no authentication, so this machine only.
+    ports: ["127.0.0.1:8583:8583", "127.0.0.1:9464:9464"]
+    # A stop takes up to 14 s (section 15); Docker's own 10 s would kill it.
+    stop_grace_period: 20s
+    restart: on-failure:5
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      issuer-a:
+        condition: service_healthy
+      issuer-b:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "netstat -ltn | grep -q ':8583 ' && netstat -ltn | grep -q ':9464 '",
+        ]
+      <<: *listening
+
+  # Sends traffic without a JDK: docker compose run --rm acquirer-sim authorize --host switch ...
+  acquirer-sim:
+    build:
+      context: .
+      target: acquirer-sim
+    profiles: [tools]
+
+  # Alerts show on :9090/alerts and on the dashboard.
   prometheus:
     image: prom/prometheus:v3.13.7
-    profiles: [monitoring]
     ports: ["127.0.0.1:9090:9090"]
-    # Docker Desktop has this name already; Linux needs the line.
+    # For prometheus.host.yml. Docker Desktop has this name already; Linux needs the line.
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # prometheus.host.yml scrapes a switch that runs on the host instead.
+      - ./monitoring/${PROMETHEUS_CONFIG:-prometheus.yml}:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus:/prometheus
     healthcheck:
       test: ["CMD", "wget", "-qO/dev/null", "http://127.0.0.1:9090/-/ready"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
+      <<: *listening
 
   grafana:
     image: grafana/grafana:13.4.1
-    profiles: [monitoring]
     ports: ["127.0.0.1:3000:3000"]
     environment:
-      # Not ":?": Compose reads it even without the profile. The entrypoint refuses an empty one.
+      # Not ":?": Compose reads it even to start postgres alone. The entrypoint refuses an empty one.
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
@@ -65,9 +170,7 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO/dev/null", "http://127.0.0.1:3000/api/health"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
+      <<: *listening
 
 volumes:
   journal:

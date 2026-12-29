@@ -1,0 +1,13 @@
+# Scrapes a switch that runs on the host: PROMETHEUS_CONFIG=prometheus.host.yml (design section 40).
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+  evaluation_interval: 5s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: switch
+    static_configs:
+      - targets: ["host.docker.internal:9464"]

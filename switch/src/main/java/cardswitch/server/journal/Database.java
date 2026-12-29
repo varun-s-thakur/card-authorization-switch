@@ -113,8 +113,13 @@ public final class Database implements AutoCloseable {
     pool.close();
   }
 
-  /** On a connection of its own, without the short limits of the pool. */
-  private static void migrate(DatabaseConfig config) throws DatabaseException {
+  /**
+   * Brings the tables up to date, on a connection of its own without the short limits of the pool.
+   * Blocks for at most the migration timeout of {@code config}.
+   *
+   * @throws DatabaseException as {@link #open} does
+   */
+  public static void migrate(DatabaseConfig config) throws DatabaseException {
     PGSimpleDataSource source = source(config, config.migrationSocketTimeout());
     // So that the server gives up too when the driver does, a wait for a lock included.
     source.setOptions("-c statement_timeout=" + config.migrationSocketTimeout().toMillis());

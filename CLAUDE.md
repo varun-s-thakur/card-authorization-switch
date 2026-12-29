@@ -15,7 +15,7 @@ an advice grows from 30 s to 30 min; the 10th refusal makes it a dead letter, wh
 `OutageTest` takes an issuer down under load and brings it back (T22). Milestones 1 to 4 are done and reviewed (milestone 4: design
 sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim load` (T24, design 38) and the switch's metrics on `/metrics`
 (T25, design 39). Prometheus,
-one Grafana dashboard and four alerts are in `monitoring/` (T26, design 40). Current task:
+one Grafana dashboard and four alerts are in `monitoring/` (T26, design 40). The baseline (T27, `BENCHMARKS.md`) is 600 requests/s with p99 under 50 ms. Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules

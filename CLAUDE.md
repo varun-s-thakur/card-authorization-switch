@@ -18,7 +18,8 @@ sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim lo
 one Grafana dashboard and four alerts are in `monitoring/` (T26, design 40). The baseline (T27, `BENCHMARKS.md`) is 600 requests/s with p99 under 50 ms. T28 found what grew the tail: commits wait for the
 log flush of PostgreSQL, and the pool of 10 made a queue of it. The pool now has 30 connections (T29, design 23). T30 measured both pools in one session: the median is the same, the tail above 600
 requests/s is much shorter, and p99 under 50 ms now holds at 700, only just. Milestone 5 is done and reviewed. Milestone 6, ship it,
-has started: `docker compose up` runs the whole system in containers (T31, design 41). Current task:
+has started: `docker compose up` runs the whole system in containers (T31, design 41). `infra/` makes one EC2 instance that runs it, and destroys
+it; the stack ran there unchanged (T32, design 42). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -119,6 +120,7 @@ not what you want.
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat load --bin 99000101 --connections 8 --tps 100 --duration-s 60` | Purchases at a fixed rate, latency from the planned time (design 38)                          |
 | `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch`                       | Demo issuers and routes, after the switch has started once                                    |
 | `docker compose run --rm acquirer-sim authorize --host switch --bin 99000101`                                                  | A purchase at the switch in its container                                                     |
+| `terraform -chdir=infra test`                                                                                                  | Check the Terraform, AWS mocked; `plan`, `apply`, `destroy` of the EC2 box (design 42)        |
 | `node --test .claude/hooks/test/`                                                                                              | Hook tests (about 10 s)                                                                       |
 | `node .claude/hooks/finish-gate.mjs --check <id>`                                                                              | Check a task's gate file by hand                                                              |
 

@@ -1,0 +1,58 @@
+#!/bin/bash
+# First start of the benchmark instance (docs/design.md section 42): Docker, the public repository and
+# the steps of section 41. Runs as root; the output is in /var/log/cloud-init-output.log.
+# Terraform fills in the values in braces.
+set -euxo pipefail
+
+# First, so that the instance ends by itself even if a later step fails. The deadline is fixed now, so
+# a restart does not begin the hours again, as it would with a timer that counts from the start.
+echo $(($(date +%s) + ${max_hours} * 3600)) > /etc/cardswitch-deadline
+cat > /usr/local/sbin/cardswitch-expire <<'END'
+#!/bin/sh
+# Powers off once the deadline has passed, and also if it can't be read.
+[ "$(date +%s)" -lt "$(cat /etc/cardswitch-deadline)" ] || systemctl poweroff
+END
+chmod 755 /usr/local/sbin/cardswitch-expire
+cat > /etc/systemd/system/cardswitch-expire.service <<'END'
+[Unit]
+Description=End this benchmark instance after its deadline
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/cardswitch-expire
+END
+cat > /etc/systemd/system/cardswitch-expire.timer <<'END'
+[Unit]
+Description=Look every minute whether the deadline has passed
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+END
+systemctl daemon-reload
+systemctl enable --now cardswitch-expire.timer
+
+# Docker from Docker's own repository, as the one of Ubuntu is older than what the stack was tried with.
+export DEBIAN_FRONTEND=noninteractive
+apt="apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3"
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL --max-time 60 --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+. /etc/os-release
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" \
+  > /etc/apt/sources.list.d/docker.list
+$apt update
+$apt install -y git docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+usermod -aG docker ubuntu
+
+dir=/home/ubuntu/card-authorization-switch
+timeout 300 sudo -u ubuntu git clone --quiet ${repo_url} "$dir"
+sudo -u ubuntu git -C "$dir" checkout --quiet ${repo_ref}
+cd "$dir"
+
+# Design section 41. The keys and passwords are made here and leave the instance never. The file comes
+# out as root's, so hand it to the user who runs the commands.
+timeout 300 docker run --rm -v "$dir:/repo" postgres:18.7-alpine3.24 sh /repo/demo/make-env.sh /repo/.env
+chown ubuntu:ubuntu .env
+chmod 600 .env
+# The outer limit is for the pulls and the build, which --wait-timeout does not count.
+timeout 1800 docker compose up -d --wait --wait-timeout 600

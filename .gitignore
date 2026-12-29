@@ -40,6 +40,7 @@ test-results/
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+*.tfplan
 crash.log
 
 # IDEs and OS

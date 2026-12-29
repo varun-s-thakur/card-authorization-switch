@@ -40,14 +40,15 @@ was changed may not be active until the next session starts.
 
 ## Rules (load by themselves, 60 lines or fewer each)
 
-| File                                  | Applies to                                             | Model / effort / mode      |
-| ------------------------------------- | ------------------------------------------------------ | -------------------------- |
-| `rules/java.md`                       | `**/*.java`                                            | Sonnet 5.5 / medium / AUTO |
-| `rules/concurrency.md`                | `switch/src/**`, `*-sim/src/**`                        | Sonnet 5.5 / medium / AUTO |
-| `rules/sql-jdbc.md`                   | `**/*.sql`, `Journal*`, `Saf*`, `Database*` Java files | Sonnet 5.5 / medium / AUTO |
-| `rules/gradle.md`                     | `**/*.gradle.kts`, `gradle/**`                         | Sonnet 5.5 / medium / AUTO |
-| `rules/testing.md`                    | `**/src/test/**`                                       | Sonnet 5.5 / medium / AUTO |
-| `rules/react-ts.md`, `rules/infra.md` | Added in milestones 7 and 6 (T36, T31)                 | Sonnet 5.5 / medium / AUTO |
+| File                   | Applies to                                             | Model / effort / mode      |
+| ---------------------- | ------------------------------------------------------ | -------------------------- |
+| `rules/java.md`        | `**/*.java`                                            | Sonnet 5.5 / medium / AUTO |
+| `rules/concurrency.md` | `switch/src/**`, `*-sim/src/**`                        | Sonnet 5.5 / medium / AUTO |
+| `rules/sql-jdbc.md`    | `**/*.sql`, `Journal*`, `Saf*`, `Database*` Java files | Sonnet 5.5 / medium / AUTO |
+| `rules/gradle.md`      | `**/*.gradle.kts`, `gradle/**`                         | Sonnet 5.5 / medium / AUTO |
+| `rules/testing.md`     | `**/src/test/**`                                       | Sonnet 5.5 / medium / AUTO |
+| `rules/infra.md`       | `infra/**`                                             | Sonnet 5.5 / medium / AUTO |
+| `rules/react-ts.md`    | Added in milestone 7 (T36)                             | Sonnet 5.5 / medium / AUTO |
 
 ## Knowledge (read on purpose)
 

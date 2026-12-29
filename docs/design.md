@@ -2654,4 +2654,102 @@ showed them, `stop` ended the switch with exit code 143 in under 2 s, a second `
 and then `00` again. PostgreSQL was published on 5434 there, as 5433 was taken. `SwitchMainTest` and `SwitchProgramTest`
 cover `migrate`, `MonitoringTest` both Prometheus files.
 
-**Open questions.** Whether CI should build the images. Nothing on Linux has run the stack yet; T33 will.
+**Open questions.** Whether CI should build the images. The first run on Linux was that of T32 (section 42).
+
+## 42. One EC2 instance for the benchmark
+
+**Decision.** Terraform in `infra/` makes one `c7a.2xlarge` in `us-east-1` with a network of its own, SSH from one address
+and a budget alert. On its first start it installs Docker, clones the public repository and runs the steps of section 41.
+`terraform destroy` removes all of it. Built in T32 for the benchmark of T33.
+
+**Why.** A figure that is quoted outside needs a machine anyone can rent and a setup anyone can repeat (section 38).
+`c7a.2xlarge` has 8 vCPUs that are 8 real cores, as the laptop has, 16 GB of memory and no CPU credits that run out in the
+middle of a run. Rejected:
+
+- A `t3` or another burstable type. The figures would depend on the credits left.
+- `c7i.2xlarge`, $0.357 an hour: its 8 vCPUs are 4 cores with 2 threads each.
+- `ap-south-1`. It did not offer `c7a` when this was built. The whole run is on the instance, so the distance to it counts
+  for nothing.
+- Session Manager instead of SSH. It needs no open port, but a role, an instance profile and a plugin on the machine of
+  whoever runs it.
+- The default VPC. It may not be there, or not as it was made.
+- Modules written for a web application and its database. They do not fit one machine, so these are plain resources.
+
+**Behaviour.**
+
+- **What is made:** a VPC with one subnet, an internet gateway and a route table; a security group; a key pair from a
+  public key; the instance with an encrypted gp3 volume of 30 GiB; a budget. What Terraform itself makes and that takes
+  a tag has `Project=card-authorization-switch`.
+- **The way in** is port 22 from `my_ip_cidr`, which must be one address with `/32`. Grafana, Prometheus, the switch and
+  PostgreSQL listen on 127.0.0.1 of the instance (section 41); an SSH tunnel reaches them. Everything may go out.
+- **Settings** are in `terraform.tfvars`, which git ignores; `terraform.tfvars.example` shows the three that have no
+  default. The private key, the state and saved plans are not in git either.
+- **First start** (`user-data.sh.tftpl`, as root): the timer below, Docker from Docker's repository, the clone at
+  `repo_ref` (`main`), `demo/make-env.sh` in a container, then `docker compose up -d --wait`. The keys are made on the
+  instance and stay there. `.env` belongs to `ubuntu` with mode 600. The log is `/var/log/cloud-init-output.log`.
+- **End by itself.** The first start writes a deadline `max_hours` (8) ahead, and a systemd timer looks at it every minute,
+  also after a restart. Past it the machine powers off, and a power-off ends the instance and deletes its volume.
+- **Metadata** needs a token (IMDSv2), and a hop limit of 1 keeps containers from it. The instance has no IAM role.
+- **Image.** The newest Ubuntu 24.04 that Canonical names. A newer one does not replace a running instance.
+
+From the repository root, after `aws configure`:
+
+```
+terraform -chdir=infra init
+terraform -chdir=infra plan -out=bench.tfplan
+terraform -chdir=infra apply bench.tfplan      # then delete infra/bench.tfplan
+terraform -chdir=infra output
+terraform -chdir=infra destroy
+```
+
+**Cost** on 2026-12-29, without tax:
+
+| What                        | USD an hour |
+| --------------------------- | ----------- |
+| `c7a.2xlarge`, on demand    | 0.411       |
+| Public IPv4 address         | 0.005       |
+| gp3, 30 GiB at 0.08 a month | 0.003       |
+| **While it runs**           | **0.42**    |
+
+Left running to the deadline, 8 hours are about $3.35. The network, the key pair and the budget cost nothing. The
+budget is $10 a month for the whole account, with a mail at $5 and at $10. It stops nothing, and AWS updates the cost only a
+few times a day.
+
+**What stays behind.** After `destroy`, nothing that this made in AWS. On your machine, in `infra/`: the state files, `terraform.tfvars`,
+`.terraform/` and a saved plan, which holds the address and the mail in plain text; and the SSH key. git ignores all in
+`infra/`. If the deadline ended the instance, the rest is still there until `destroy`.
+
+**The first run** (T32, 2026-12-29) was the first of this stack on Linux: Ubuntu 24.04, kernel 7.0, Docker 29.10.2 and
+Compose 5.8.1, the versions of the laptop. `compose.yaml` and `Dockerfile` needed no change. About 2 minutes after `apply`
+every service was healthy, a purchase at each issuer was approved, and the journal held both. From outside only port 22
+answered; Grafana and Prometheus answered through the tunnel, and Prometheus had the switch up. A container could not get a
+metadata token. The disk then held 7 of 30 GiB, system and build cache included. Not tried there: `prometheus.host.yml` and a typed
+outage.
+
+With the deadline then set to the current time on the instance, the timer powered it off and AWS showed it `terminated` about a
+minute later, its volume deleted. `destroy` removed the other 10 resources. For a while afterwards the tag search of AWS
+still lists the instance, its volume and the two rules; asking for each by its ID shows that only the record of the
+terminated instance is left, which AWS drops by itself.
+
+**Failure modes.**
+
+- **The instance restarts:** most services of `compose.yaml` have no restart policy, so run `docker compose up -d --wait`
+  again. Not tried.
+- **Ubuntu updates itself** on a timer, which can fall into a measured run. T33 looks at that.
+- **Windows' own SSH refuses the key** (`bad permissions`) if another account or group can read the file, as a new file in
+  `.ssh` may allow. `icacls <key> /inheritance:r /grant:r "$($env:USERNAME):(F)"` in PowerShell leaves it to you alone.
+  Git's SSH does not check this.
+- **Your address changes:** SSH no longer connects. Put the new one in `terraform.tfvars` and apply; only the rule changes. If the instance
+  has ended meanwhile, `apply` makes a new one, which costs: use `destroy`.
+- **The first start fails:** `cloud-init status --wait` ends with an error. The instance runs, and costs, until `destroy` or
+  the deadline.
+- **A change of the start script, `repo_ref` or `max_hours`** replaces the instance, with its journal and its keys.
+- **The state file is lost:** Terraform knows nothing of what it made. Delete by hand what carries the `Project` tag, and the
+  budget `card-switch-monthly`.
+- **The disk is not a local one.** Commits wait for the log flush of PostgreSQL (section 23), so figures from here are those
+  of gp3 at 3,000 IOPS and 125 MB/s.
+
+**Tests.** `infra/tests/plan.tftest.hcl` (`terraform -chdir=infra test`, AWS mocked, not run by CI): SSH from the one address,
+a range and `0.0.0.0/0` refused, a private key path refused, the instance ends on a shutdown, the deadline has `max_hours`.
+
+**Open questions.** Whether CI should run `terraform validate` and these tests.

@@ -52,3 +52,4 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 39  | Metrics                              | 2447-2529 | T25 to T28; `/metrics`, names and labels, the endpoint's limits, the read of the advice queue        |
 | 40  | Prometheus, dashboard, alerts        | 2531-2588 | T26, T31, T33; `monitoring/`, both Prometheus files, each alert and its threshold                    |
 | 41  | One `docker compose up`              | 2590-2657 | T31, T32, T34; `Dockerfile`, `compose.yaml`, start order, settings and keys, `switch migrate`        |
+| 42  | One EC2 instance for the benchmark   | 2659-2755 | T32, T33, T34; `infra/`, instance type, first start, cost, destroy, what stays behind                |

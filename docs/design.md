@@ -111,7 +111,7 @@ and libraries: section 23.
 
 **Tests.** From milestone 2, against `postgres:18-alpine` in Testcontainers.
 
-**Open questions.** None here; the pool size is measured in milestone 5.
+**Open questions.** None here; section 23 has the pool size and what it was measured with.
 
 ## 6. Tests: JUnit 5, AssertJ, Testcontainers
 
@@ -865,7 +865,7 @@ Added in milestone 2:
 | Issuer link: nothing heard, before an echo     | 10 s                | Send an echo; the table of milestone 4 has the rest     | 24, 35  |
 | Issuer link: outbound queue                    | 320 frames          | `NOT_SENT`, and the link closes                         | 24      |
 | Issuer link: idle, frame, write, faults, drain | As above            | As above                                                | 24      |
-| Database connections                           | 10, and 1 to listen | Wait 1 s                                                | 23      |
+| Database connections                           | 30, and 1 to listen | Wait 1 s                                                | 23      |
 | Wait for a database connection                 | 1 s                 | Send nothing                                            | 23      |
 | Statement; lock wait                           | 2 s; 1 s            | Rolled back; send nothing                               | 23      |
 | Database socket read; connect                  | 5 s; 3 s            | Connection closed; send nothing                         | 23      |
@@ -977,11 +977,12 @@ quiet link closes. The switch sends echoes on its issuer links. On the acquirer 
 
 **Tests.** Each limit is tested where its section says.
 
-**Open questions.** All values are first estimates. Milestone 5 measures. Two to look at there: whether the
+**Open questions.** All values but the pool size (section 23) are first estimates. Two to look at: whether the
 answer step should wait longer for a database connection than the first step, since losing an answer costs
 more than losing a request; and whether 64 messages in hand hold back a busy acquirer link. The first matters most when
 several full issuer links break at once: every waiting request then wants a connection in the same second. One that gets
-none sends nothing and stays `FORWARDED` until the sweep of section 34.
+none sends nothing and stays `FORWARDED` until the sweep of section 34. The pool of 30 (T29) was measured with one issuer, so
+this case is still open.
 
 ## 20. Journal schema
 
@@ -1213,11 +1214,15 @@ changed byte, another row's context and another version all fail; bad keys are r
 
 ## 23. Database access
 
-**Decision.** A HikariCP pool of 10 connections, migrations by Flyway at the start, and time limits that the
+**Decision.** A HikariCP pool of 30 connections, migrations by Flyway at the start, and time limits that the
 switch sets itself instead of trusting `DB_URL` to carry them.
 
-**Why.** A limit in a URL disappears when somebody writes a new URL. Ten connections because a step is one
-short statement: at 2 ms each, ten connections do about 5,000 steps a second, and a request needs two.
+**Why.** A limit in a URL disappears when somebody writes a new URL. The 30 are measured (T29, `BENCHMARKS.md`). A step
+holds its connection for 4 to 5 ms, about two thirds of it the wait until PostgreSQL's log is on the disk, and a request needs two
+steps. At 900 requests/s that keeps 8 to 11 connections busy on average, so a pool of 10 has nothing left for a slow moment, and its
+queue stayed for seconds. With 20 the average wait for a connection was 0.2 to 1.5 ms in 3 of 5 runs, and once 58 threads waited. With
+30 it was 0.1 ms or less in every run without a stall, and 40 were no better. Commits that wait inside PostgreSQL share a flush of the
+log, and threads that wait for a connection can't.
 Rejected: a connection for each handler, which PostgreSQL's 100 connections don't allow; a separate migration
 command, one more step to forget while there is one switch.
 
@@ -1235,7 +1240,7 @@ New libraries, all in `switch` only, and why plain Java is not enough:
 
 | Limit                                       | Value  | When it is hit                                                    |
 | ------------------------------------------- | ------ | ----------------------------------------------------------------- |
-| Pool size (also the minimum)                | 10     | Wait for a connection                                             |
+| Pool size (also the minimum)                | 30     | Wait for a connection                                             |
 | Wait for a connection (`connectionTimeout`) | 1 s    | `journal_failed`, nothing sent                                    |
 | Statement (`statement_timeout`, server)     | 2 s    | The server cancels and rolls back; `journal_failed`, nothing sent |
 | Lock wait (`lock_timeout`, server)          | 1 s    | As above                                                          |
@@ -1251,6 +1256,8 @@ New libraries, all in `switch` only, and why plain Java is not enough:
   JVM, and that wins. The connection of the migrations has the JVM's zone, which the start scripts set to UTC.
 - HikariCP also limits the whole login of a new connection to the wait for a connection, in whole seconds and at
   least one. So 1 s, not 3 s, is what a slow login gets once the pool is up.
+- PostgreSQL allows 100 connections by default and keeps 3 of them for superusers. A switch takes 31, so three switches fit on one
+  database, with 4 connections left for `requeue` (section 37) and a person. A fourth switch needs a higher `max_connections` first.
 - `ownConnection()` gives a connection outside the pool, with the same limits, to the one caller that keeps it: the
   route listener (section 26).
 - The check of an idle connection may take half of the wait for a connection.
@@ -1273,8 +1280,8 @@ New libraries, all in `switch` only, and why plain Java is not enough:
   the log says why. The pool recovers by itself.
 - **A connection hangs while the pool closes.** HikariCP's own limits then add up to about 30 s, more than the 2 s
   of section 27. So `SwitchServer` closes it on a thread of its own and goes on after those 2 s.
-- **The pool is the bottleneck.** Handlers then fail after 1 s instead of queueing without end. Milestone 5
-  measures it.
+- **The pool runs out.** Handlers then fail after 1 s instead of queueing without end. With 30 connections that was still seen when
+  a cold switch got full load at once, and threads still queue when PostgreSQL falls behind for a few seconds (`BENCHMARKS.md`).
 - **An interrupted virtual thread closes its socket** (the `Socket` documentation says so). A handler
   interrupted inside a statement loses that connection, and the outcome is unknown: nothing is sent.
 
@@ -1284,7 +1291,8 @@ nothing, nor does `synchronous_commit` off in the database; a blocked migration 
 refused, and nothing of it is printed or logged. `SwitchMainTest` (T09b): exit code 2 for each bad
 setting. `RouteListenerTest` (T09b) checks the connection outside the pool.
 
-**Open questions.** The pool size: T28 measured 4 ms a step and not 2, nearly all of it the wait for the disk (`BENCHMARKS.md`). T29 decides.
+**Open questions.** What causes the stalls of a few seconds in some load runs; they came with pools of 10, 30 and 40. The size also
+depends on how long the disk takes for a flush (1.5 ms here), so T33 looks at it again on EC2.
 
 ## 24. Issuer links
 
@@ -2412,7 +2420,7 @@ here would have to be chosen before the latencies are known. Rejected: Micromete
   `51`. A long run takes `--amount 1`.
 - An issuer takes 256 requests at once (section 25). With the 20 ms of `issuer-sim` that is about 12,800 a second; above it the
   switch answers `91`.
-- Ten database connections and the machine itself; milestone 5 measures them.
+- The wait for PostgreSQL's log, 30 database connections (section 23) and the machine itself: `BENCHMARKS.md` has the figures.
 
 **Failure modes.**
 

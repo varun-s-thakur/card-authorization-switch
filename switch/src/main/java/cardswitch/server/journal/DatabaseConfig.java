@@ -127,7 +127,8 @@ public record DatabaseConfig(
     private final String url;
     private final String user;
     private final String password;
-    private int poolSize = 10;
+    // Measured, not guessed: docs/design.md section 23.
+    private int poolSize = 30;
     private Duration connectionWait = Duration.ofSeconds(1);
     private Duration statementTimeout = Duration.ofSeconds(2);
     private Duration lockTimeout = Duration.ofSeconds(1);

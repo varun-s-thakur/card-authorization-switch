@@ -147,3 +147,64 @@ JAVA_OPTS='-XX:StartFlightRecording:settings=profile,jdk.InitialEnvironmentVaria
 ```
 
 The recordings, samples and scripts are in `.claude/logs/bench/T28/` on the machine that ran it (not tracked).
+
+## 2026-12-29 - choosing the pool size
+
+**The pool goes from 10 to 30 connections.** It is the smallest of the sizes tried that had no real queue for a connection at 900 requests/s,
+except in one run with a stall. This is not the measurement after the fix: T30 does that with the settings of the baseline.
+
+| Item       | Value                                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Machine    | As the baseline                                                                                                                            |
+| Commit     | `e310a9b`, built four times with only the default of the pool changed                                                                      |
+| JVM        | As the baseline; no JFR                                                                                                                    |
+| Database   | As the baseline, on a fresh volume that kept growing over the runs; `track_wal_io_timing` on                                               |
+| Load       | 8 connections, 900 requests/s, 30 s measured after 30 s of warm-up, `0100` purchases of amount 1                                           |
+| Runs       | Switch and issuer started anew for each. Rounds: 10, 20, 30, 40; 40, 30, 20, 10; 20, 40, 10, 30; then 30, 20 and 20, 30 to tell them apart |
+| Conditions | Power plan Balanced, VS Code and Chrome open, about 2.8 GB RAM free at the start; metrics read about once a second                         |
+
+### Results
+
+| Pool | Round | p50 ms | p99 ms | p99.9 ms | Mean wait for a connection, ms | Most threads seen waiting | Answers `91` |
+| ---- | ----- | ------ | ------ | -------- | ------------------------------ | ------------------------- | ------------ |
+| 10   | 1     | 32.9   | 207.9  | 257.8    | 9.07                           | 131                       | 0            |
+| 10   | 2     | 30.8   | 200.0  | 238.8    | 3.75                           | 137                       | 0            |
+| 10   | 3     | 110.0  | 630.7  | 782.2    | 66.49                          | 447                       | 1,609        |
+| 20   | 1     | 30.9   | 53.1   | 65.3     | 0.10                           | 0                         | 0            |
+| 20   | 2     | 31.3   | 58.8   | 94.9     | 0.23                           | 6                         | 0            |
+| 20   | 3     | 31.1   | 43.5   | 51.6     | 0.03                           | 0                         | 0            |
+| 20   | 4     | 31.4   | 61.7   | 116.4    | 0.31                           | 7                         | 0            |
+| 20   | 5     | 31.2   | 129.5  | 173.4    | 1.51                           | 58                        | 0            |
+| 30   | 1     | 30.8   | 57.5   | 82.0     | 0.10                           | 0                         | 0            |
+| 30   | 2     | 30.7   | 48.3   | 74.2     | 0.04                           | 16                        | 0            |
+| 30   | 3     | 31.5   | 49.4   | 82.6     | 0.06                           | 11                        | 0            |
+| 30   | 4     | 30.7   | 52.5   | 67.0     | 0.04                           | 0                         | 0            |
+| 30   | 5     | 32.2   | 736.1  | 799.0    | 28.94                          | 438                       | 1,659        |
+| 40   | 1     | 31.0   | 49.2   | 78.9     | 0.04                           | 0                         | 0            |
+| 40   | 2     | 49.5   | 716.7  | 931.7    | 18.56                          | 364                       | 1,022        |
+| 40   | 3     | 30.5   | 60.1   | 111.0    | 0.09                           | 7                         | 0            |
+
+Every run sent its 27,000 requests on time, but for round 2 with 40 connections (sends up to 135 ms late in its stall). All got an answer but
+one, a timeout in that same run.
+
+### Reading
+
+- **10 is too few.** A step holds its connection for 4 to 5 ms and 900 requests/s need 1,800 steps a second. The samples show 8 to 11
+  connections in use on average, with every size. Threads waited in half of the samples or more. In round 3 the queue came back again and again for most of the run.
+- **20 is enough on average, not for a slow moment.** The mean wait was 0.2 to 1.5 ms in three of its five runs, and at most 0.1 ms with 30
+  in the runs without a stall. In round 5 a second with 9.2 ms a step left 58 threads waiting; with 30 connections a second with 8.9 ms a
+  step left none. Short queues are not gone with 30 either: 16 and 11 threads were seen once each in rounds 2 and 3.
+- **40 adds nothing over 30** and would take 41 of PostgreSQL's 100 connections for each switch.
+- **The stalls are still there.** One run with 30 and one with 40 had one, where steps took 20 to 30 ms for a few seconds and the 256 places
+  at the issuer ran out. None of the five runs with 20 did, in the measured part. That is too few runs to say whether the size matters for them.
+  Without the runs with a stall the choice rests on four runs with 30 and two with 40.
+
+### Limits of this
+
+- p99 at 900 requests/s stays around 50 ms and is above it in 2 of the 4 good runs with 30, so 900 is not a new steady rate under the target.
+- The runs with 10 are worse than in the profile above (63 to 76 ms). The start of each run differs; why it matters that much was not looked into.
+- A cold switch that gets 900 requests/s from its first second refused 78 to 1,783 of them with `91` in the warm-up, with every size.
+- In 4 of the 16 runs, 11 steps in all waited more than 1 s for a connection and gave up (`journal_failed`), 10 of them in the warm-up. Nine
+  were a first step, so nothing was sent. Two came after the send, and the sweep reversed them.
+
+Scripts, reports and samples are in `.claude/logs/bench/T29/` on the machine that ran it (not tracked).

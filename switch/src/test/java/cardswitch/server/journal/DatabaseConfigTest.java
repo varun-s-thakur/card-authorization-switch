@@ -37,7 +37,7 @@ class DatabaseConfigTest {
                 "jdbc:postgresql://localhost:5433/cardswitch",
                 "somebody",
                 "test-secret",
-                10,
+                30,
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(2),
                 Duration.ofSeconds(1),
@@ -126,7 +126,7 @@ class DatabaseConfigTest {
   @Test
   void toString_hidesThePasswordAndTheUrl() {
     assertThat(DatabaseConfig.fromEnvironment(ENVIRONMENT))
-        .hasToString("DatabaseConfig[user=somebody, poolSize=10]");
+        .hasToString("DatabaseConfig[user=somebody, poolSize=30]");
   }
 
   @ParameterizedTest(name = "{0}")

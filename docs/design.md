@@ -1284,7 +1284,7 @@ nothing, nor does `synchronous_commit` off in the database; a blocked migration 
 refused, and nothing of it is printed or logged. `SwitchMainTest` (T09b): exit code 2 for each bad
 setting. `RouteListenerTest` (T09b) checks the connection outside the pool.
 
-**Open questions.** Pool size after measuring: T28.
+**Open questions.** The pool size: T28 measured 4 ms a step and not 2, nearly all of it the wait for the disk (`BENCHMARKS.md`). T29 decides.
 
 ## 24. Issuer links
 

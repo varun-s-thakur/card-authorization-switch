@@ -72,3 +72,78 @@ The median is about 29 ms, of which 20 ms is the issuer's delay, and stays there
 at 600 is small: run 1 was 0.8 ms under the target. 650 and 700 missed it by a few ms in single runs, so the limit is somewhere near
 600 to 700 on this machine. What limits it was not measured; T28 profiles. In the overload run the switch also logged one
 `journal_failed` on an insert (`SQLTransientConnectionException`), which points at the wait for a pool connection.
+
+## 2026-12-29 - profile: what grows the tail
+
+**The bottleneck is the wait for PostgreSQL's log to reach the disk at each commit, and the pool of 10 connections turns it into a
+queue.** Proposed fix: a larger pool (30 was tried).
+
+Same machine, database and issuer as the baseline, on `af7d667` (the same code). Differences: JFR on, `track_wal_io_timing` and
+`track_io_timing` on, a fresh volume, 40 to 60 s of warm-up after each start of the switch, then runs of 30 s after 5 s of their own
+warm-up. Power plan Balanced, VS Code and Chrome open, about 2 GB RAM free. These rows compare with each other, not with the baseline.
+
+### Results
+
+| Run at 900 requests/s                       | p50 ms | p90 ms | p99 ms | p99.9 ms | Answers `91` |
+| ------------------------------------------- | ------ | ------ | ------ | -------- | ------------ |
+| As built, pool of 10: 1                     | 30.7   | 42.9   | 76.4   | 99.9     | 0            |
+| 2                                           | 30.8   | 38.2   | 62.9   | 72.2     | 0            |
+| 3                                           | 30.8   | 37.0   | 63.0   | 77.6     | 0            |
+| Control, `fsync=off`: 1                     | 24.9   | 26.6   | 33.4   | 41.8     | 0            |
+| 2                                           | 25.0   | 26.8   | 38.1   | 64.7     | 0            |
+| Control, pool of 30: 1 (a stall, see below) | 30.9   | 47.8   | 378.5  | 459.0    | 234          |
+| 2                                           | 30.4   | 33.1   | 46.9   | 69.8     | 0            |
+| 3                                           | 30.6   | 33.7   | 43.5   | 73.6     | 0            |
+
+As built, one run each: 600 requests/s gave p99 51.4 ms, 800 gave 55.7 ms. No run had a timeout. `fsync=off` can lose committed rows in a
+crash. It was set on the throwaway database to find the cause and is not a fix.
+
+### Evidence
+
+- **What a request waits for.** It commits twice, before the send to the issuer and before the answer. JFR's socket reads show 4.2 ms
+  at the median for each of the two statements at 900 requests/s, and 1.4 ms with `fsync=off`. That is the 6 ms between the medians.
+- **What the database waits for.** At 900 requests/s, 74 to 78% of the samples of busy sessions were waiting for the log: about 60% for their
+  turn (`WALWrite`), about 15% in the flush itself (`WalSync`). With `fsync=off` 2% waited for their turn.
+- **Why it does not scale.** Only one flush runs at a time and takes 1.4 to 1.5 ms (`pg_stat_io`). Flushes fill about 32 of the 35 s of
+  each run, at 600 requests/s as at 900. PostgreSQL copes by letting commits share one: 1.8 at 600 requests/s, 2.9 at 900.
+- **Where the queue forms.** A step holds its connection for 3.9 ms, so 10 connections do about 2,500 steps a second, or 1,250 requests.
+  At 900 requests/s about 7 of 10 are in use on average, and any slow moment uses up the rest: between 56 and 308 threads then waited
+  for a connection, 2.7 to 17.7 ms on average over a run with its warm-up. With 30 connections runs 2 and 3 had no queue (0.06 ms).
+
+### Not the cause
+
+| Suspect               | At 900 requests/s                                                     |
+| --------------------- | --------------------------------------------------------------------- |
+| Garbage collection    | 12 to 14 pauses in a run, 15 to 36 ms in all, the longest 6.6 ms      |
+| Processor             | The switch used about 6% of the machine, and as much with `fsync=off` |
+| Allocation            | 56 to 104 MB/s, which the pauses above show to be harmless            |
+| Locks of the switch   | No wait for a monitor and no pinned virtual thread of 1 ms or longer  |
+| Writes to the sockets | A handful of 1 ms or longer in a run, the longest 9.3 ms              |
+
+### Proposed fix (T29)
+
+Raise the pool from 10 to about 30 connections. Commits then wait together in PostgreSQL, where they share a flush, and not in line for a
+connection, where they can't. Both commits stay, and each still reaches the disk before the message it stands for goes out.
+PostgreSQL allows 100 connections and a switch would take 31, so three switches would fit.
+Rejected: `synchronous_commit=off`, which breaks that order; one commit for each request, for the same reason; several requests in one
+transaction, which is more code and ties their failures together, and is worth a look only if the larger pool is not enough.
+
+### Limits of this
+
+- **Stalls stay.** For about 2 s the flushes fell behind, up to 243 threads waited even with 30 connections, and the issuer's 256
+  places ran out: hence the 234 answers `91`. It also happened with 10 connections, in the warm-up of run 2 (308 waiting, 442 answers `91`).
+  The cause was not found. A larger pool does not help against it.
+- The gain is two good runs of three at one rate. 30 was the only other size tried. T30 has to measure it without JFR.
+- The machine averaged about 63% processor use, of which the switch and PostgreSQL explain about 16%. The rest was not looked into.
+- The flush time belongs to this disk behind Docker Desktop. Another machine will have another one.
+
+### Repeating it
+
+As for the baseline, with this in the environment of the switch. The first setting keeps the keys out of the recording, and
+`throttle=off` is needed because JDK 25 otherwise records only a part of the socket reads:
+
+```sh
+JAVA_OPTS='-XX:StartFlightRecording:settings=profile,jdk.InitialEnvironmentVariable#enabled=false,jdk.SocketRead#threshold=1ms,jdk.SocketRead#throttle=off,filename=t28.jfr'
+```
+
+The recordings, samples and scripts are in `.claude/logs/bench/T28/` on the machine that ran it (not tracked).

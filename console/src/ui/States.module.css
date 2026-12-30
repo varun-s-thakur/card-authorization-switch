@@ -1,0 +1,18 @@
+.state {
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+  background: var(--colour-surface);
+}
+
+.title {
+  font-weight: var(--weight-strong);
+}
+
+.error {
+  border-color: var(--colour-bad);
+}
+
+.error .title {
+  color: var(--colour-bad);
+}

@@ -44,7 +44,7 @@ Only what `tsc --strict`, ESLint and Prettier cannot catch.
 ## Tests
 
 - Vitest and Testing Library, by role and name (`getByRole`), not by class or test ID. MSW fakes the API at the network, never a mocked hook.
-- An unhandled request fails the test (`onUnhandledRequest: "error"`), and so does an unexpected `console.error`.
+- An unhandled request fails the test (`onUnhandledFrame: "error"` in MSW 3), and so does an unexpected `console.error`.
 - `axe-core` runs on each screen in each state. No fixed waits: `findBy...`, or fake timers.
 - Open the screen in a real browser at 1280 and 768 px before the gate (row `ui`).
 

@@ -105,6 +105,51 @@ export const detail: Schemas["TransactionDetail"] = {
   advice: { ...pending, state: "DONE", nextMti: null, nextAttemptAt: null, responseCode: "00" },
 };
 
+const issuerNow: Schemas["IssuerNow"] = {
+  id: "ISSUER_A",
+  status: "UP",
+  since: "2026-12-30T09:00:00.000Z",
+  p99Ms: 12,
+  inFlight: 20,
+  pendingAdvices: 0,
+  oldestPendingSeconds: 0,
+};
+
+/** A quiet moment with one issuer up and one down. */
+export const snapshot: Schemas["Snapshot"] = {
+  at: AT,
+  switchStatus: "UP",
+  tps: 412.4,
+  p50Ms: 8.1,
+  p99Ms: 18.2,
+  inFlight: 23,
+  timeoutsPerMinute: 0,
+  pendingAdvices: 37,
+  deadLetters: 0,
+  issuers: [
+    issuerNow,
+    {
+      id: "ISSUER_B",
+      status: "DOWN",
+      since: "2026-12-30T14:01:12.000Z",
+      p99Ms: null,
+      inFlight: 3,
+      pendingAdvices: 37,
+      oldestPendingSeconds: 130,
+    },
+  ],
+};
+
+/** `count` points, 5 s apart, the last one 5 s before the snapshot above. */
+export function points(count: number, value: number | null): Schemas["Point"][] {
+  return Array.from({ length: count }, (_, i) => ({
+    at: new Date(Date.parse(AT) - (count - i) * 5000).toISOString(),
+    value,
+  }));
+}
+
+export const history: Schemas["History"] = { tps: points(3, 400), p50Ms: points(3, 8), p99Ms: points(3, 20) };
+
 export const issuers: Schemas["IssuerList"] = {
   at: AT,
   items: [
@@ -113,12 +158,12 @@ export const issuers: Schemas["IssuerList"] = {
       status: "DOWN",
       since: "2026-12-30T14:01:12.000Z",
       p99Ms: null,
-      pendingAdvices: 37,
-      lastHeardAt: "2026-12-30T14:01:43.000Z",
       inFlight: 0,
+      pendingAdvices: 37,
+      oldestPendingSeconds: 130,
+      lastHeardAt: "2026-12-30T14:01:43.000Z",
       timeoutPercent: 2.1,
       deadLetters: 1,
-      oldestPendingSeconds: 130,
       p99History: [{ at: AT, value: null }],
       outages: [{ from: "2026-12-30T14:01:12.000Z", to: null, startedEarlier: false }],
       outagesCut: false,

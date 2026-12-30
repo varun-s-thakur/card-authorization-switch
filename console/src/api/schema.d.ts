@@ -254,8 +254,15 @@ export interface components {
             since: string | null;
             /** @description Of the issuer's answers to purchases, last minute. Estimated from buckets */
             p99Ms: number | null;
+            /**
+             * Format: int32
+             * @description Purchases waiting for this issuer's answer
+             */
+            inFlight: number | null;
             /** Format: int64 */
             pendingAdvices: number | null;
+            /** @description Age of the oldest pending advice */
+            oldestPendingSeconds: number | null;
         };
         Issuer: components["schemas"]["IssuerNow"] & {
             /**
@@ -263,13 +270,10 @@ export interface components {
              * @description The last answer of any kind, an echo included
              */
             lastHeardAt: string | null;
-            /** Format: int32 */
-            inFlight: number | null;
             /** @description Purchases without an answer in time, of all sent and answered or timed out, last 5 minutes. Null if there were none */
             timeoutPercent: number | null;
             /** Format: int64 */
             deadLetters: number | null;
-            oldestPendingSeconds: number | null;
             /** @description Last 15 minutes, one point every 15 s */
             p99History: components["schemas"]["Point"][];
             /** @description Last 24 hours, newest first. Null if they can't be read, which is not the same as none */

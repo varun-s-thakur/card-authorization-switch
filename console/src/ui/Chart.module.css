@@ -13,3 +13,31 @@
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
+
+.chart figcaption span {
+  display: block;
+}
+
+.legend {
+  display: flex;
+  gap: var(--space-4);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* A piece of each line, as it is drawn. */
+.firstKey,
+.secondKey {
+  display: inline-block;
+  width: 1.5rem;
+  vertical-align: middle;
+}
+
+.firstKey {
+  border-top: 2px solid var(--colour-series-1);
+}
+
+.secondKey {
+  border-top: 2px dashed var(--colour-series-2);
+}

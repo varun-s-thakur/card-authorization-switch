@@ -8,40 +8,67 @@ import styles from "./Chart.module.css";
 /** The most points a chart holds: 15 minutes at one every 5 s (docs/design.md section 45). */
 export const MOST_POINTS = 181;
 
+/** A second line is dashed and in the second colour, so that it is told apart without the colour too. */
+export type Line = { name: string; points: readonly Schemas["Point"][]; second?: boolean };
+
 type Props = {
   /** What is drawn and over which time: "p99 of ISSUER_B, last 15 minutes". */
   title: string;
-  points: readonly Schemas["Point"][];
+  lines: readonly Line[];
   format: (value: number) => string;
   height: number;
+  /** With the time and the values written beside the lines. A small chart goes without. */
+  axes?: boolean;
 };
 
 /**
- * A line over time on a canvas, made once and then given new data. A canvas says nothing to a screen reader, so a
+ * Lines over time on a canvas, made once and then given new data. A canvas says nothing to a screen reader, so a
  * sentence below it does. A null is a gap in the line.
  */
-export function Chart({ title, points, format, height }: Props) {
+export function Chart({ title, lines, format, height, axes = false }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<uPlot | null>(null);
   const [pointed, setPointed] = useState<number | null>(null);
-  const shown = points.slice(-MOST_POINTS);
+  // What the canvas is made from: a change of the values alone does not make it again.
+  const styleOfLines = lines.map((line) => (line.second === true ? "second" : "first")).join(" ");
+  const { times, values } = aligned(lines);
 
   useEffect(() => {
     const target = box.current;
     if (target === null) {
       return;
     }
+    // Read at each draw, so that a change to the dark theme is picked up.
+    const colour = (name: string) => () => getComputedStyle(target).getPropertyValue(name);
+    const axis = {
+      show: axes,
+      stroke: colour("--colour-muted"),
+      grid: { stroke: colour("--colour-border"), width: 1 },
+      ticks: { stroke: colour("--colour-border"), width: 1 },
+    };
     const plot = new uPlot(
       {
         width: target.clientWidth || 200,
         height,
         legend: { show: false },
         cursor: { y: false, drag: { x: false, y: false } },
-        axes: [{ show: false }, { show: false }],
+        // Our own labels of time: uPlot would write them in the browser's zone.
+        axes: [
+          { ...axis, values: (_, splits) => splits.map((at) => formatClock(new Date(at * 1000)).slice(0, 5)) },
+          axis,
+        ],
         // From 0, so that the height of the line says how large the value is.
         scales: { y: { range: (_, __, max) => [0, max > 0 ? max * 1.1 : 1] } },
-        // Read at each draw, so that a change to the dark theme is picked up.
-        series: [{}, { width: 2, stroke: () => getComputedStyle(target).getPropertyValue("--colour-link") }],
+        series: [
+          {},
+          ...styleOfLines
+            .split(" ")
+            .map((style) =>
+              style === "second"
+                ? { width: 2, stroke: colour("--colour-series-2"), dash: [6, 4] }
+                : { width: 2, stroke: colour("--colour-series-1") },
+            ),
+        ],
         hooks: {
           setCursor: [
             (u) => {
@@ -50,7 +77,7 @@ export function Chart({ title, points, format, height }: Props) {
           ],
         },
       },
-      [[], []],
+      undefined,
       target,
     );
     chart.current = plot;
@@ -66,26 +93,56 @@ export function Chart({ title, points, format, height }: Props) {
       plot.destroy();
       chart.current = null;
     };
-  }, [height]);
+  }, [height, axes, styleOfLines]);
 
   // After the effect above, also when both run again.
   useEffect(() => {
-    const latest = points.slice(-MOST_POINTS);
-    chart.current?.setData([latest.map((point) => Date.parse(point.at) / 1000), latest.map((point) => point.value)]);
-  }, [points, height]);
+    const data = aligned(lines);
+    chart.current?.setData([data.times.map((at) => at / 1000), ...data.values]);
+  }, [lines, height, axes, styleOfLines]);
 
-  const under = pointed === null ? undefined : shown[pointed];
+  const under = pointed === null ? undefined : times[pointed];
 
   return (
     <figure className={styles.chart}>
+      {lines.length > 1 && (
+        <ul className={styles.legend} aria-hidden="true">
+          {lines.map((line) => (
+            <li key={line.name}>
+              <span className={line.second === true ? styles.secondKey : styles.firstKey} /> {line.name}
+            </li>
+          ))}
+        </ul>
+      )}
       <div ref={box} aria-hidden="true" />
       <p className={styles.pointed} aria-hidden="true">
         {under !== undefined &&
-          `${formatClock(new Date(under.at))} UTC: ${under.value === null ? "–" : format(under.value)}`}
+          `${formatClock(new Date(under))} UTC: ${lines
+            .map((line, i) => {
+              const value = values[i]?.[pointed ?? 0] ?? null;
+              const shown = value === null ? "–" : format(value);
+              return lines.length > 1 ? `${line.name} ${shown}` : shown;
+            })
+            .join(", ")}`}
       </p>
-      <figcaption>{sentence(title, shown, format)}</figcaption>
+      <figcaption>
+        {lines.map((line) => (
+          <span key={line.name}>
+            {sentence(lines.length > 1 ? `${title}, ${line.name}` : title, line.points.slice(-MOST_POINTS), format)}
+          </span>
+        ))}
+      </figcaption>
     </figure>
   );
+}
+
+/** One list of times for all lines, in milliseconds, and for each line its value at each of them. */
+function aligned(lines: readonly Line[]) {
+  const byTime = lines.map(
+    (line) => new Map(line.points.slice(-MOST_POINTS).map((point) => [Date.parse(point.at), point.value])),
+  );
+  const times = [...new Set(byTime.flatMap((points) => [...points.keys()]))].sort((a, b) => a - b).slice(-MOST_POINTS);
+  return { times, values: byTime.map((points) => times.map((at) => points.get(at) ?? null)) };
 }
 
 function sentence(title: string, points: readonly Schemas["Point"][], format: (value: number) => string): string {

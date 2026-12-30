@@ -8,7 +8,7 @@ import { expectNoAxeViolations } from "./test/axe";
 import { open } from "./test/open";
 
 const SCREENS = [
-  ["/", "Overview", "No live figures"],
+  ["/", "Overview", "Loading the live figures…"],
   ["/transactions", "Transactions", "‹ Newest"],
   ["/transactions/7", "Transaction 7", "Trail"],
   ["/saf", "Store-and-forward", "Waiting"],

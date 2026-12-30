@@ -2,7 +2,7 @@ package cardswitch.admin;
 
 import cardswitch.admin.Answers.Issuer;
 import cardswitch.admin.Answers.IssuerList;
-import cardswitch.admin.Answers.IssuerStatus;
+import cardswitch.admin.Answers.IssuerNow;
 import cardswitch.admin.Answers.Outage;
 import cardswitch.admin.Answers.Point;
 import cardswitch.admin.Prometheus.Call;
@@ -35,9 +35,6 @@ final class Issuers {
   private static final int MOST_OUTAGES = 100;
 
   private static final String SWITCH_UP = "up{job=\"switch\"}";
-  private static final String P99 =
-      "histogram_quantile(0.99, sum by (le, issuer)"
-          + " (rate(switch_issuer_answer_seconds_bucket[1m])))";
   private static final String TIMEOUTS =
       "sum by (issuer) (increase(switch_answer_timeouts_total{kind=\"authorization\"}[5m]))";
   private static final String TIMEOUT_PERCENT =
@@ -46,54 +43,17 @@ final class Issuers {
           + " / ("
           + TIMEOUTS
           + " + sum by (issuer) (increase(switch_issuer_answer_seconds_count[5m])))";
-  private static final String ISSUER_UP = "switch_issuer_up";
   private static final String OUTAGES = "min_over_time(switch_issuer_up[15s])";
-
-  /** The values of one query by issuer. */
-  private record Values(Map<String, Double> byIssuer) {
-
-    static final Values NONE = new Values(Map.of());
-
-    /** Null for no series, {@code NaN} or an infinite value. */
-    Double number(String issuerId) {
-      Double value = byIssuer.get(issuerId);
-      return value == null || !Double.isFinite(value) ? null : value;
-    }
-
-    Long count(String issuerId) {
-      Double value = number(issuerId);
-      return value == null ? null : Math.round(value);
-    }
-
-    Instant time(String issuerId) {
-      Double value = number(issuerId);
-      return value == null ? null : Instant.ofEpochMilli(Math.round(value * 1000));
-    }
-  }
 
   /** What holds for the issuers now; nothing of it while the switch does not answer. */
   private record Now(
-      Values up,
-      Values since,
-      Values heard,
-      Values inFlight,
-      Values p99,
-      Values timeoutPercent,
-      Values pending,
-      Values deadLetters,
-      Values oldestPending) {
+      IssuerFigures figures,
+      IssuerValues heard,
+      IssuerValues timeoutPercent,
+      IssuerValues deadLetters) {
 
     static final Now NOTHING =
-        new Now(
-            Values.NONE,
-            Values.NONE,
-            Values.NONE,
-            Values.NONE,
-            Values.NONE,
-            Values.NONE,
-            Values.NONE,
-            Values.NONE,
-            Values.NONE);
+        new Now(IssuerFigures.NONE, IssuerValues.NONE, IssuerValues.NONE, IssuerValues.NONE);
   }
 
   private record Outages(List<Outage> newestFirst, boolean cut) {
@@ -133,7 +93,7 @@ final class Issuers {
       // The queries for a time that is past work while the switch is down.
       Instant end =
           Instant.ofEpochSecond(at.getEpochSecond() / STEP.toSeconds() * STEP.toSeconds());
-      Call historyCall = prometheus.over(P99, end.minus(HISTORY), end, STEP);
+      Call historyCall = prometheus.over(IssuerFigures.P99, end.minus(HISTORY), end, STEP);
       if (answers) {
         now = now();
       }
@@ -153,23 +113,19 @@ final class Issuers {
   }
 
   private static Issuer issuer(String id, Now now, List<Point> history, Optional<Outages> outages) {
-    Double up = now.up().number(id);
-    IssuerStatus status =
-        up == null ? IssuerStatus.UNKNOWN : up == 1 ? IssuerStatus.UP : IssuerStatus.DOWN;
-    Double p99 = now.p99().number(id);
-    Long inFlight = now.inFlight().count(id);
+    IssuerNow figures = now.figures().of(id);
     Double percent = now.timeoutPercent().number(id);
     return new Issuer(
         id,
-        status,
-        up == null ? null : now.since().time(id),
-        p99 == null ? null : p99 * 1000,
-        now.pending().count(id),
+        figures.status(),
+        figures.since(),
+        figures.p99Ms(),
+        figures.inFlight(),
+        figures.pendingAdvices(),
+        figures.oldestPendingSeconds(),
         now.heard().time(id),
-        inFlight == null ? null : Math.toIntExact(inFlight),
         percent == null ? null : Math.clamp(percent, 0, 100),
         now.deadLetters().count(id),
-        now.oldestPending().number(id),
         history,
         outages.map(Outages::newestFirst).orElse(null),
         outages.map(Outages::cut).orElse(false));
@@ -203,38 +159,16 @@ final class Issuers {
     }
   }
 
-  /** All at once, so that a slow Prometheus costs 2 s and not 2 s for each. */
   private Now now() {
-    Call up = prometheus.now(ISSUER_UP);
-    Call since = prometheus.now("switch_issuer_state_since_timestamp_seconds");
+    IssuerFigures.Calls figures = IssuerFigures.send(prometheus);
     Call heard = prometheus.now("switch_issuer_last_heard_timestamp_seconds");
-    Call inFlight = prometheus.now("switch_in_flight");
-    Call p99 = prometheus.now(P99);
     Call percent = prometheus.now(TIMEOUT_PERCENT);
-    Call pending = prometheus.now("switch_reversal_advices{state=\"pending\"}");
     Call dead = prometheus.now("switch_reversal_advices{state=\"dead_letter\"}");
-    Call oldest = prometheus.now("switch_reversal_advice_oldest_age_seconds");
     return new Now(
-        values(up),
-        values(since),
-        values(heard),
-        values(inFlight),
-        values(p99),
-        values(percent),
-        values(pending),
-        values(dead),
-        values(oldest));
-  }
-
-  private Values values(Call call) {
-    Map<String, Double> byIssuer = new HashMap<>();
-    for (Series series : prometheus.await(call).orElse(List.of())) {
-      String issuer = series.labels().get("issuer");
-      if (issuer != null && !series.samples().isEmpty()) {
-        byIssuer.put(issuer, series.samples().getLast().value());
-      }
-    }
-    return new Values(byIssuer);
+        figures.await(prometheus),
+        IssuerValues.of(prometheus.await(heard)),
+        IssuerValues.of(prometheus.await(percent)),
+        IssuerValues.of(prometheus.await(dead)));
   }
 
   /** A point for every step of the 15 minutes, null where nothing was measured. */

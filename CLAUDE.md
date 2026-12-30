@@ -24,8 +24,9 @@ and no refusals is 2,000 requests/s (T33, `BENCHMARKS.md`); it was destroyed aft
 would need and 44 what went wrong (T34). Milestone 7, the ops console, is designed (T36): screens and libraries in design 45, the API in
 46 and `admin/openapi.yaml`. The switch does its part of it (T37a): it says for each issuer whether it is up, since when and how fast it answers, `V8` holds
 the indexes of the searches, and `admin/db/console-reader.sql` makes the read-only user (design 46, 47). `admin` answers the four
-`GET`s that are not the stream (T37b); `console/` has its routes, layout and shared parts
-(T38), the transactions screen with the trail of a payment (T39) and the screens Store-and-forward and Issuers (T40). Current task:
+`GET`s (T37b) and the stream (T41); `console/` has its routes, layout and shared parts
+(T38), the transactions screen with the trail of a payment (T39), the screens Store-and-forward and Issuers (T40) and the
+live Overview (T41). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules

@@ -80,20 +80,49 @@ final class Answers {
 
   record Outage(Instant from, Instant to, boolean startedEarlier) {}
 
+  record IssuerNow(
+      String id,
+      IssuerStatus status,
+      Instant since,
+      Double p99Ms,
+      Integer inFlight,
+      Long pendingAdvices,
+      Double oldestPendingSeconds) {}
+
   record Issuer(
       String id,
       IssuerStatus status,
       Instant since,
       Double p99Ms,
-      Long pendingAdvices,
-      Instant lastHeardAt,
       Integer inFlight,
+      Long pendingAdvices,
+      Double oldestPendingSeconds,
+      Instant lastHeardAt,
       Double timeoutPercent,
       Long deadLetters,
-      Double oldestPendingSeconds,
       List<Point> p99History,
       List<Outage> outages,
       boolean outagesCut) {}
 
   record IssuerList(Instant at, List<Issuer> items) {}
+
+  enum SwitchStatus {
+    UP,
+    DOWN,
+    UNKNOWN
+  }
+
+  record Snapshot(
+      Instant at,
+      SwitchStatus switchStatus,
+      Double tps,
+      Double p50Ms,
+      Double p99Ms,
+      Long inFlight,
+      Double timeoutsPerMinute,
+      Long pendingAdvices,
+      Long deadLetters,
+      List<IssuerNow> issuers) {}
+
+  record History(List<Point> tps, List<Point> p50Ms, List<Point> p99Ms) {}
 }

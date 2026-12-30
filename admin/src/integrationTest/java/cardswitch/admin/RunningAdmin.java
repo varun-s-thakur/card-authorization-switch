@@ -27,9 +27,27 @@ final class RunningAdmin implements AutoCloseable {
   }
 
   static RunningAdmin start(AdminDatabase database, URI prometheus) {
-    return new RunningAdmin(
-        AdminMain.start(
-            new AdminConfig("127.0.0.1", 0, database.url(), AdminDatabase.PASSWORD, prometheus)));
+    return start(
+        new AdminConfig("127.0.0.1", 0, database.url(), AdminDatabase.PASSWORD, prometheus));
+  }
+
+  /** With another time between two snapshots of the stream. */
+  static RunningAdmin start(AdminDatabase database, URI prometheus, Duration streamInterval) {
+    return start(
+        new AdminConfig(
+            "127.0.0.1", 0, database.url(), AdminDatabase.PASSWORD, prometheus, streamInterval));
+  }
+
+  private static RunningAdmin start(AdminConfig config) {
+    return new RunningAdmin(AdminMain.start(config));
+  }
+
+  Streams streams() {
+    return context.getBean(Streams.class);
+  }
+
+  int port() {
+    return port;
   }
 
   HttpResponse<String> get(String pathAndQuery) throws IOException, InterruptedException {

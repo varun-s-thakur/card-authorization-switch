@@ -7,6 +7,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.config.annotation.ContentNegotiationConfigurer;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+import tools.jackson.databind.json.JsonMapper;
 
 /** What Spring builds: the classes of this package and what Boot adds to them. */
 @SpringBootApplication(proxyBeanMethods = false, exclude = ErrorMvcAutoConfiguration.class)
@@ -31,5 +32,15 @@ class AdminApplication implements WebMvcConfigurer {
   @Bean
   Issuers issuers(Journal journal, Prometheus prometheus, Clock clock) {
     return new Issuers(journal::issuerIds, prometheus, clock);
+  }
+
+  @Bean
+  Streams streams(
+      Journal journal, Prometheus prometheus, Clock clock, JsonMapper json, AdminConfig config) {
+    Live live = new Live(journal::issuerIds, prometheus, clock);
+    return new Streams(
+        () -> Streams.event("snapshot", json.writeValueAsBytes(live.snapshot())),
+        () -> Streams.event("history", json.writeValueAsBytes(live.history())),
+        config.streamInterval());
   }
 }

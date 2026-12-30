@@ -2929,7 +2929,7 @@ In the measurements:
 
 **Decision.** A console in the browser with four screens shows what the switch is doing, what happened to one payment and what waits to
 be sent. It only reads. It lives in `console/`: React and TypeScript, built by npm with Vite, no UI kit. Its base is built (T38): the routes, the
-layout, the shared parts, the API client and the fakes. Screen 2 is built (T39), screens 3 and 4 too (T40); screen 1 is T41.
+layout, the shared parts, the API client and the fakes. Screen 2 is built (T39), screens 3 and 4 too (T40), screen 1 with the stream (T41).
 
 **Why.** Grafana (section 40) shows rates, but nobody can follow one payment there. Rejected:
 
@@ -2992,10 +2992,22 @@ Outages, last 24 h:  14:01:12 → now (3m 20s)   09:10:02 → 09:11:40 (1m 38s)
   the trail gives their number and not their times. It also does not store that an answer was sent, only that it was decided; the
   words say "decided". An acquirer's `0400`s come from their own list and stand before the first event that is not older than
   them. After a `requeue` the number of attempts is one less than the column says, as section 37 starts it at 1.
-- **Live figures** come from the stream of section 46. The badge says `live`, `reconnecting` or `no data`. If no snapshot came for 12 s,
-  the figures turn grey with the time of the last one. A figure that is null is a dash, never a 0.
-- **A hidden tab** closes its stream and opens it again when shown. That also keeps many tabs from using up the browser's 6 connections.
-- **Amber and red** have an icon and a word too, never colour alone. The limits are in one file:
+- **Live figures** come from the stream of section 46, through one store (`console/src/live/`). The badge is in the header of the
+  Overview: `live`, `reconnecting` while a lost or refused connection is opened again, else `no data`. If no snapshot came for 12 s,
+  the figures turn grey with the time of the last one. A figure that is null is a dash, never a 0. A switch that is `DOWN` or
+  `UNKNOWN` is said in a sentence.
+- **Only the Overview opens the stream,** and leaving it closes the stream and drops what was read, so no screen shows old figures as
+  new. A hidden tab closes its stream too and opens it again when shown. That also keeps tabs from using up the browser's 6
+  connections.
+- **Connecting again.** The browser does it after a lost connection, but not after a refusal such as a `503`: then the store does,
+  after 5 s, doubled up to 60 s. It also opens a stream anew that sent nothing for 12 s, as a proxy can keep one open after its
+  server has gone. Each new stream starts with a `history`, which takes the place of the points in the browser.
+- **At most 181 points** in each line. A snapshot within half a step of the newest point takes its place, and one from before it is
+  left out, so no moment is there twice.
+- **The stream's JSON is checked** in one place (`live/parse.ts`); what has not the shape of the API is ignored. A field that is
+  added to `openapi.yaml` does not compile until it has its check.
+- **Amber and red** have an icon and a word too, never colour alone. The limits are in one file, `live/limits.ts`, and each judges
+  the number as it is shown, so 49.6 ms shows as `50 ms` and is a warning:
 
 | Figure       | Amber              | Red                | Why                                                              |
 | ------------ | ------------------ | ------------------ | ---------------------------------------------------------------- |
@@ -3033,8 +3045,10 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 - **uPlot for the charts.** It draws lines over time, which is all that is needed, and takes plain arrays, which fit a buffer of fixed
   size. It adds 23 KB to the compressed page; Recharts 3.11.3 adds 124 KB (both measured with esbuild on top of React) and brings
   10 dependencies, uPlot none. Its price: it draws on a canvas, so it needs a small wrapper, and a screen reader sees nothing. Each chart
-  therefore has a sentence with its present, lowest and highest value. The wrapper is `console/src/ui/Chart.tsx` (T40): one line,
-  made once, at most 181 points, a gap for null, and the point under the pointer in text. jsdom can't load uPlot, so the tests fake it. Its last release is from March 2025; if it is ever left behind,
+  therefore has a sentence with its present, lowest and highest value. The wrapper is `console/src/ui/Chart.tsx` (T40, T41): made
+  once, at most 181 points, a gap for null, and the point under the pointer in text. The charts of the Overview have the time, in
+  UTC, and the values beside them. A second line (p50 under p99) is dashed and in the second colour, with a legend, so colour is not
+  alone. jsdom can't load uPlot, so the tests fake it. Its last release is from March 2025; if it is ever left behind,
   only the wrapper changes. Rejected too: our own SVG, as axes and time ticks are more work than they look.
 
 **Failure modes.**
@@ -3046,15 +3060,17 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 **Tests.** In `console/` (T38): the client against MSW (a `400`, a `503` tried again, no answer, the time limit), the formats in a zone
 that is not UTC, each shared part, `axe-core` and the keyboard on the layout, and the contrast of the colour tokens. CI also fails if the
 committed types differ from what `openapi.yaml` gives. Each screen gets its own tests with MSW (T39 to T41); T39 has the trail for each way a
-payment can go and the two screens in each state; T40 has screens 3 and 4 in each state and the chart wrapper. T42 takes an issuer down and sees it in the browser.
+payment can go and the two screens in each state; T40 has screens 3 and 4 in each state and the chart wrapper; T41 has the Overview
+with a fake `EventSource` and a clock that the test moves (live, lost, refused, hidden, grey), the limits just below and at each, and
+the check of the stream's JSON. T42 takes an issuer down and sees it in the browser.
 
 **Open questions.** None.
 
 ## 46. The console's API: `admin`
 
 **Decision.** `admin` is a Spring Boot program of its own. It answers five `GET`s, written down in `admin/openapi.yaml`, from the database
-and from Prometheus. It also serves the built console, so there is one address. The four that are not the stream were built in T37b; the
-stream is T41 and the console's files T42.
+and from Prometheus. It also serves the built console, so there is one address. The four that are not the stream were built in T37b, the
+stream in T41; the console's files are T42.
 
 **Why.** The switch stays small (section 8), and a slow search can't hold up a payment's thread. Rejected:
 
@@ -3072,10 +3088,24 @@ stream is T41 and the console's files T42.
 | `GET /api/transactions/{id}` | Database             | The row, its trail, its `0400`s and its advice                             |
 | `GET /api/saf`               | Database             | Advices that are `PENDING` or `DEAD_LETTER`, oldest first                  |
 | `GET /api/issuers`           | Prometheus, database | State, figures and the outages of 24 hours                                 |
-| `GET /api/stream`            | Prometheus           | Server-sent events: `history` once, then `snapshot` every 5 s              |
+| `GET /api/stream`            | Prometheus, database | Server-sent events: `history` once, then `snapshot` every 5 s              |
 
 - **Every 5 s and not every 2 s,** as first planned: Prometheus scrapes every 5 s, so more would repeat old figures as new ones.
-- **One reader for all streams.** One thread asks Prometheus and gives the same snapshot to each stream. It rests when there is none.
+- **One reader for all streams.** One thread asks Prometheus and gives the same snapshot to each stream. It rests when there is none
+  and keeps nothing, so the first stream after that gets figures read for it. A stream that opens within an interval gets a history
+  read then, with the last snapshot: at most 5 s old.
+- **Each stream writes on the thread of its own request,** a virtual one, so one that does not read holds up no other. Nothing queues
+  up: a slow stream finds the newest snapshot, and the older ones are gone. Tomcat's write timeout, the connection timeout of 5 s,
+  ends one that takes nothing. A stream that hears nothing from the reader for 30 s ends too. All end before the web server stops,
+  which would else wait 30 s for them. Rejected: Spring's `SseEmitter`, whose `send` and `complete` share a lock, so that a
+  stuck send can't be completed, and whose own time limit is one more thing to set; a queue for each stream, which only holds old
+  figures.
+- **The issuers of a snapshot** are those of the database, as in `/api/issuers`, so that each is named also while nothing is known
+  of it. The reader waits 1 s at most for them and keeps the names of the last read: the switch reads them once, at its start.
+- **The totals of a snapshot** are the sums of the issuers' values. One that is not known makes the sum null. Each issuer has
+  `inFlight` and `oldestPendingSeconds` too (T41): the limits of section 45 are for one issuer and for the oldest advice, which the
+  first contract of T36 gave the stream no way to know.
+- **History is 181 points,** 5 s apart, to the last full 5 s. A list whose query failed is empty.
 - **Never a guess.** `NaN`, no series or no Prometheus gives null, and an issuer is then `UNKNOWN`. `up{job="switch"}` at 0 is a switch that
   is `DOWN`, and its issuers are `UNKNOWN`: nobody knows.
 - **Card numbers.** Only `pan_masked` is read, and the database refuses the other card columns (section 47). `id` has at most 11 digits,
@@ -3147,6 +3177,8 @@ round, until the next one 5 s later. A fault of the link thread takes the issuer
 | Outages of an issuer                    | 100 in 24 h            | The older ones left out, and it says so   |
 | Outages read again                      | Every 15 s at most     | The answer of the last read               |
 | A stream that doesn't take its snapshot | 5 s                    | Closed; the browser connects again        |
+| A stream that gets nothing to send      | 30 s                   | Closed; the browser connects again        |
+| The reader's wait for the issuer names  | 1 s                    | The names of the last read                |
 
 **Failure modes.**
 
@@ -3157,6 +3189,15 @@ round, until the next one 5 s later. A fault of the link thread takes the issuer
   Measured in T40: an outage of 87 s was listed as 1 min 45 s. The screen says so; `since` and the log are exact.
 - **The switch was down.** That time is a gap and not an outage of the issuer.
 - **p99 is an estimate** between two buckets: 18 ms means somewhere from 10 to 25.
+- **A `HEAD` of the stream** is a `405`. Spring sends it to the `GET`, and the server drops the body of its answer, so no write would
+  reach the caller or fail: each one would take a place for good (found by the reviews of T41).
+- **A caller that left is noticed at a write,** and the first write after it leaves still succeeds. So its place is free at the second
+  snapshot, up to 10 s later. 30 visits of the Overview in 2 s took all 20 places (measured in T41): the next ones got `503`, and the
+  console had its stream again after its pause.
+- **An outage shows within a scrape and a snapshot,** 5 s each, so about 10 s at the very worst and 5 s on average. Measured in T41
+  under 300 requests/s, 10 outages of an issuer: shown 1.6 to 7.7 s after `issuer_down` in the log, the end 1.3 to 7.9 s after
+  `issuer_up`. With `admin` stopped, the figures turned grey 12.0 s after the last snapshot, and were live again 18 s after its start,
+  as the pause between the tries had grown.
 - **A card number in the wrong field.** Fields 37 and 42 are shown as sent, and section 20 names what can't be told apart there.
 - **Any program on this machine** can read the API. It holds masked numbers of test cards.
 
@@ -3166,6 +3207,9 @@ cursor and settings, `LiveAdminTest` by hand against a running `admin` (`ADMIN_L
 `networknt/json-schema-validator`, which reads the JSON Schema 2020-12 of OpenAPI 3.1 and runs on the Jackson 3 that Boot 4 brings. The
 tests close every object, as the file alone would let a leaked column pass. Rejected: `swagger-request-validator` 3.0.0, now only a new name
 for `openapi-request-validator`, which brings Jackson 2, a parser of its own and a cache for what one schema check does. The four
+The stream (T41): `LiveTest` for each figure against a scripted Prometheus, `StreamsTest` for the places, the one read for all and
+the rest without a stream, and `StreamApiTest` over HTTP with the real program: the order of the events, each line against the file,
+the 21st stream, a caller that does not read while another goes on, Prometheus gone and back, and the shutdown. The four
 metrics (T37a): `IssuerLinkTest` through connect, silence, a new connection, a shutdown and faults of the link thread, with a clock that the test
 moves; `InFlightTest` for what is timed and what is heard; `MetricsTest` over HTTP; an outage by hand in Compose.
 

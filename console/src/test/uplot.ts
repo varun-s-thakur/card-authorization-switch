@@ -6,7 +6,11 @@ export class FakePlot {
   destroyed = false;
 
   constructor(
-    readonly options: { hooks: { setCursor: ((plot: { cursor: { idx: number | null } }) => void)[] } },
+    readonly options: {
+      hooks: { setCursor: ((plot: { cursor: { idx: number | null } }) => void)[] };
+      series: { dash?: number[] }[];
+      axes: { show?: boolean; values?: (plot: unknown, splits: number[]) => string[] }[];
+    },
     _data: unknown,
     readonly target: HTMLElement,
   ) {

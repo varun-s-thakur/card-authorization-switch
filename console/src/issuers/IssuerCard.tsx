@@ -54,7 +54,7 @@ export function IssuerCard({ issuer, at }: { issuer: Schemas["Issuer"]; at: stri
       </dl>
       <Chart
         title={`p99 of ${issuer.id}, last 15 minutes`}
-        points={issuer.p99History}
+        lines={[{ name: "p99", points: issuer.p99History }]}
         format={milliseconds}
         height={48}
       />

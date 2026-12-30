@@ -44,6 +44,11 @@ class Errors {
     return answer(404, "Not Found", "No transaction has this id.");
   }
 
+  @ExceptionHandler(TooManyStreams.class)
+  ResponseEntity<Problem> tooManyStreams(TooManyStreams e) {
+    return answer(503, "Service Unavailable", "All streams are taken. Try again later.");
+  }
+
   @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
   ResponseEntity<Problem> notGet(HttpRequestMethodNotSupportedException e) {
     return ResponseEntity.status(405)

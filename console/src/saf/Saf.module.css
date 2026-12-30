@@ -1,0 +1,53 @@
+.totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  margin: 0 0 var(--space-4);
+}
+
+.totals dt {
+  color: var(--colour-muted);
+}
+
+.totals dd {
+  margin: 0;
+  font-size: var(--font-size-title);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabs {
+  display: flex;
+  gap: var(--space-4);
+  margin-bottom: var(--space-3);
+  border-bottom: 1px solid var(--colour-border);
+}
+
+/* The tab one is on is underlined and bold, not only coloured. */
+.tabs a {
+  padding: var(--space-2) 0;
+  text-decoration: none;
+}
+
+.tabs a[aria-current="page"] {
+  font-weight: var(--weight-bold);
+  text-decoration: underline;
+}
+
+.command {
+  white-space: nowrap;
+}
+
+.command code {
+  margin-right: var(--space-2);
+}
+
+.pages {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  margin-top: var(--space-3);
+}
+
+.muted {
+  color: var(--colour-muted);
+}

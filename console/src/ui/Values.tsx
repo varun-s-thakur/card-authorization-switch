@@ -21,8 +21,8 @@ export function Amount({ minorUnits, currency }: { minorUnits: number | null; cu
   );
 }
 
-export function UtcTime({ time }: { time: string | null }) {
-  const text = time === null ? null : formatUtc(time);
+export function UtcTime({ time, toSeconds = false }: { time: string | null; toSeconds?: boolean }) {
+  const text = time === null ? null : formatUtc(time, toSeconds);
   if (time === null || text === null) {
     return <Unknown />;
   }

@@ -1,11 +1,11 @@
-/** `2026-12-30 14:02:31.120 UTC`, or null if the text is no time. */
-export function formatUtc(time: string): string | null {
+/** `2026-12-30 14:02:31.120 UTC`, without the milliseconds if asked, or null if the text is no time. */
+export function formatUtc(time: string, toSeconds = false): string | null {
   const date = new Date(time);
   if (Number.isNaN(date.getTime())) {
     return null;
   }
   const iso = date.toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 23)} UTC`;
+  return `${iso.slice(0, 10)} ${iso.slice(11, toSeconds ? 19 : 23)} UTC`;
 }
 
 /** `14:02:31`, in UTC. */

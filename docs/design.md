@@ -2929,7 +2929,7 @@ In the measurements:
 
 **Decision.** A console in the browser with four screens shows what the switch is doing, what happened to one payment and what waits to
 be sent. It only reads. It lives in `console/`: React and TypeScript, built by npm with Vite, no UI kit. Its base is built (T38): the routes, the
-layout, the shared parts, the API client and the fakes. Screen 2 is built (T39); screens 1, 3 and 4 are T40 and T41.
+layout, the shared parts, the API client and the fakes. Screen 2 is built (T39), screens 3 and 4 too (T40); screen 1 is T41.
 
 **Why.** Grafana (section 40) shows rates, but nobody can follow one payment there. Rejected:
 
@@ -2972,6 +2972,11 @@ p99 (sparkline) │ timeouts 2.1 % │ 37 advices waiting
 Outages, last 24 h:  14:01:12 → now (3m 20s)   09:10:02 → 09:11:40 (1m 38s)
 ```
 
+- **Store-and-forward** takes the totals from `/api/issuers` and the rows from `/api/saf`, so for some seconds they can differ: the
+  switch counts its queue for the metrics apart from the table. One issuer with a figure that is null makes its total a dash. The list is
+  oldest first, so its pages are **Oldest** and **Newer**. The tab and the cursor are in the address.
+- **Store-and-forward and Issuers are read again every 10 s,** not while the tab is hidden. A failed read keeps what was read, with the
+  error and its time.
 - **The address holds the search.** Filters, tab and cursor are in the URL, so a search can be reloaded and shared. A card number can't get
   there: the field takes 4 digits.
 - **Newest and Older, no page numbers.** At 2,000 rows a second page 2 is another page a moment later, and a total needs a count of every row.
@@ -3028,7 +3033,8 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 - **uPlot for the charts.** It draws lines over time, which is all that is needed, and takes plain arrays, which fit a buffer of fixed
   size. It adds 23 KB to the compressed page; Recharts 3.11.3 adds 124 KB (both measured with esbuild on top of React) and brings
   10 dependencies, uPlot none. Its price: it draws on a canvas, so it needs a small wrapper, and a screen reader sees nothing. Each chart
-  therefore has a sentence with its present, lowest and highest value. Its last release is from March 2025; if it is ever left behind,
+  therefore has a sentence with its present, lowest and highest value. The wrapper is `console/src/ui/Chart.tsx` (T40): one line,
+  made once, at most 181 points, a gap for null, and the point under the pointer in text. jsdom can't load uPlot, so the tests fake it. Its last release is from March 2025; if it is ever left behind,
   only the wrapper changes. Rejected too: our own SVG, as axes and time ticks are more work than they look.
 
 **Failure modes.**
@@ -3040,7 +3046,7 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 **Tests.** In `console/` (T38): the client against MSW (a `400`, a `503` tried again, no answer, the time limit), the formats in a zone
 that is not UTC, each shared part, `axe-core` and the keyboard on the layout, and the contrast of the colour tokens. CI also fails if the
 committed types differ from what `openapi.yaml` gives. Each screen gets its own tests with MSW (T39 to T41); T39 has the trail for each way a
-payment can go and the two screens in each state. T42 takes an issuer down and sees it in the browser.
+payment can go and the two screens in each state; T40 has screens 3 and 4 in each state and the chart wrapper. T42 takes an issuer down and sees it in the browser.
 
 **Open questions.** None.
 
@@ -3147,6 +3153,8 @@ round, until the next one 5 s later. A fault of the link thread takes the issuer
 - **Prometheus is down.** Searches work, live figures are dashes, issuers are `UNKNOWN`. The database down: the other way round, and
   `/api/issuers` is a `503`, as the list of issuers comes from there.
 - **An outage shorter than a scrape** (5 s) is not in the list. `since` still changes. The log has it (section 35).
+- **The times of an outage are steps of 15 s,** so a start or an end can be up to about 30 s late, and a length off by as much.
+  Measured in T40: an outage of 87 s was listed as 1 min 45 s. The screen says so; `since` and the log are exact.
 - **The switch was down.** That time is a gap and not an outage of the issuer.
 - **p99 is an estimate** between two buckets: 18 ms means somewhere from 10 to 25.
 - **A card number in the wrong field.** Fields 37 and 42 are shown as sent, and section 20 names what can't be told apart there.

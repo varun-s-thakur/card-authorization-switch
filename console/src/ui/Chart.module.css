@@ -1,0 +1,15 @@
+.chart {
+  margin: 0;
+}
+
+.chart figcaption,
+.pointed {
+  color: var(--colour-muted);
+}
+
+/* Its line is kept when empty, so that nothing below moves when the pointer does. */
+.pointed {
+  min-height: calc(var(--font-size) * var(--line-height));
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}

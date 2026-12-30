@@ -11,8 +11,8 @@ const SCREENS = [
   ["/", "Overview", "No live figures"],
   ["/transactions", "Transactions", "‹ Newest"],
   ["/transactions/7", "Transaction 7", "Trail"],
-  ["/saf", "Store-and-forward", "No advices listed"],
-  ["/issuers", "Issuers", "No issuers listed"],
+  ["/saf", "Store-and-forward", "Waiting"],
+  ["/issuers", "Issuers", "Outages, last 24 hours"],
   ["/nowhere", "Page not found", "No screen has this address"],
 ] as const;
 

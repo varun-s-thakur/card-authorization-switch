@@ -19,6 +19,12 @@ class AdminApplication implements WebMvcConfigurer {
     configurer.ignoreAcceptHeader(true).defaultContentType(MediaType.APPLICATION_JSON);
   }
 
+  /** Behind {@link RequestGuard}, whose checks and headers count for these files too. */
+  @Bean
+  ConsoleFiles consoleFiles(AdminConfig config) {
+    return config.console().map(ConsoleFiles::read).orElseGet(ConsoleFiles::none);
+  }
+
   @Bean
   Clock clock() {
     return Clock.systemUTC();

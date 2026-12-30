@@ -4,13 +4,16 @@
 
 When a card is used in a shop, the shop's bank (the acquirer) asks the card's bank (the issuer) whether the purchase is
 all right. A switch sits between them: it finds the right issuer, passes the question on and brings the answer back. This is a
-small one. It speaks ISO 8583 over TCP, keeps its state in PostgreSQL, and comes with a simulated acquirer and simulated issuers.
+small one. It speaks ISO 8583 over TCP, keeps its state in PostgreSQL, and comes with a simulated acquirer, simulated issuers
+and a console in the browser that shows what it is doing.
 
 Most of the work is in what happens when something breaks. An issuer that does not answer may still have taken the money, so
 the switch has to undo a purchase whose outcome it does not know, and keep trying until the issuer confirms it.
 
 **Built from public knowledge of ISO 8583 only** (the 1987 message layout, a subset of 16 fields). It follows no real network's private
 variant. All card numbers are generated test numbers that start with `99`. This is not a product, and it must not see a real card.
+
+![The console while one issuer is down: six live figures, two charts, ISSUER_A up and ISSUER_B down with 12 advices waiting](docs/images/console-overview.png)
 
 ## How it fits together
 
@@ -22,6 +25,9 @@ flowchart LR
     S <-- "journal, routes,<br/>reversals to send" --> DB[("PostgreSQL")]
     P["Prometheus"] -- "reads /metrics" --> S
     G["Grafana"] --> P
+    B["Browser<br/>(console)"] --> AD["admin<br/>(read-only API)"]
+    AD --> P
+    AD -- "reads" --> DB
 ```
 
 What happens when an issuer does not answer:
@@ -59,7 +65,7 @@ The rules behind it:
 
 ## Run it
 
-You need Docker with Compose, and free ports 3000, 5433, 8583, 9090 and 9464. In PowerShell, or in a shell on Linux or macOS (on Windows
+You need Docker with Compose, and free ports 3000, 5433, 8080, 8583, 9090 and 9464. In PowerShell, or in a shell on Linux or macOS (on Windows
 not in Git Bash, which rewrites the path in the third line):
 
 ```
@@ -87,6 +93,15 @@ authorize ok: 1/1 answered, 1 approved
 
 `rc=00` is an approval. If the first one says `91`, the switch has not heard from the issuer yet: send it again.
 
+### The console
+
+Open <http://127.0.0.1:8080>. It has four screens, and it only reads:
+
+- **Overview:** purchases a second, latency, and for each issuer whether it is up, updated every 5 seconds.
+- **Transactions:** search by RRN, STAN, the last 4 digits of the card, state, response code or time, and open one to see its trail.
+- **Store-and-forward:** the reversals that still wait to be sent, and those that were set aside for a person.
+- **Issuers:** each issuer with its latency, timeouts and outages of the last 24 hours.
+
 ### Take an issuer down
 
 In a second terminal, in the same folder, connect to issuer B and type `silent` and Enter. It now reads and decides every purchase but
@@ -96,12 +111,22 @@ answers nothing:
 docker compose attach --sig-proxy=false issuer-b
 ```
 
-1. **Within 15 s,** send a purchase with `--bin 99000201`. After 10 s it gets `68`, and the switch has a reversal to send.
-2. **Half a minute after `silent`,** the same command gets `91` at once. `--bin 99000101` still gets `00`.
+1. **Within 15 s,** send a purchase with `--bin 99000201`. After 10 s it gets `68`, and the switch has a reversal to send. The console
+   lists it under Store-and-forward.
+2. **Half a minute after `silent`,** the Overview shows ISSUER_B down, and the same command gets `91` at once. `--bin 99000101` still
+   gets `00`.
 3. **Type `up`** in the second terminal and wait about a minute. Purchases get `00` again, and the reversal has gone out. Ctrl+C leaves the
    terminal, and the issuer goes on.
 
-The journal shows how each purchase ended:
+Under Transactions, open the purchase that got `68`. Its trail shows what happened to it:
+
+![A transaction in state REVERSED: forwarded to ISSUER_B, no answer after 10 seconds so decided 68, then the reversal advice confirmed](docs/images/console-transaction.png)
+
+The Issuers screen keeps the outage:
+
+![Both issuers up again, ISSUER_B with one outage of 1 minute 15 seconds in the last 24 hours](docs/images/console-issuers.png)
+
+The same is in the journal:
 
 ```
 docker compose exec postgres psql -U cardswitch -d cardswitch -c "select id, issuer_id, pan_masked, state, response_code from journal order by id"
@@ -122,6 +147,7 @@ Send 100 purchases a second for half a minute:
 docker compose run --rm acquirer-sim load --host switch --bin 99000101 --connections 8 --tps 100 --duration-s 30
 ```
 
+- **Console:** <http://127.0.0.1:8080>, the Overview.
 - **Grafana:** <http://127.0.0.1:3000>, user `admin`, password `GRAFANA_ADMIN_PASSWORD` in `.env`. The dashboard is the home page.
 - **Prometheus:** <http://127.0.0.1:9090/alerts> has the four alerts.
 - **Raw metrics:** <http://127.0.0.1:9464/metrics>
@@ -162,7 +188,8 @@ the same machine is in [infra/](infra/), and [section 42](docs/design.md#42-one-
 
 ## The code
 
-Java 25 with virtual threads, plain sockets, plain JDBC and an ISO 8583 parser of its own. No framework.
+Java 25 with virtual threads, plain sockets, plain JDBC and an ISO 8583 parser of its own, with no framework. Only the console's
+API, a program of its own, uses Spring Boot. The console is React and TypeScript.
 
 | Folder                         | Holds                                                                    |
 | ------------------------------ | ------------------------------------------------------------------------ |
@@ -170,6 +197,8 @@ Java 25 with virtual threads, plain sockets, plain JDBC and an ISO 8583 parser o
 | [switch/](switch/)             | The switch: connections, routing, journal, reversals, metrics            |
 | [issuer-sim/](issuer-sim/)     | An issuer with cards and balances, which can be slow, silent or gone     |
 | [acquirer-sim/](acquirer-sim/) | Sends purchases, one by one or as a load, and holds the end-to-end tests |
+| [admin/](admin/)               | The console's read-only API, described in `openapi.yaml`                 |
+| [console/](console/)           | The console in the browser, and its test against the whole system        |
 | [monitoring/](monitoring/)     | Prometheus, the alerts and the Grafana dashboard                         |
 | [infra/](infra/)               | Terraform for the benchmark machine                                      |
 
@@ -181,6 +210,22 @@ To build it and run all tests you need JDK 25, and Docker for the tests against 
 
 Two of the tests play it all together. `ChaosTest` mixes lost answers, slow answers, copies and reversals at random, and `OutageTest` takes an
 issuer down under load and brings it back. Both then check that each card has lost exactly what its purchases add up to.
+
+The console needs Node 26 for its own tests:
+
+```
+cd console
+npm ci
+npm test
+```
+
+With everything started as above, a test in a real browser takes issuer B down, watches the console show it, and waits for the
+reversal. It takes about two minutes:
+
+```
+npx playwright install chromium
+npm run e2e
+```
 
 ## Read more
 
@@ -195,7 +240,7 @@ issuer down under load and brings it back. Both then check that each card has lo
 ## What it does not do
 
 - One switch for each database. Two are not supported yet ([section 43](docs/design.md#43-scaling-to-10-times-the-load) says why).
-- No TLS and no authentication, so Compose opens its ports on this machine only.
+- No TLS and no authentication, also not on the console, so Compose opens its ports on this machine only.
 - Purchases and full reversals only: no PIN, no chip data, no partial reversals, no clearing or settlement.
 
 ## Licence

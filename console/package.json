@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "vitest run",
+    "e2e": "playwright test",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc",
     "format": "prettier --write .",
@@ -24,7 +25,9 @@
     "uplot": "1.6.32"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.1",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.15",

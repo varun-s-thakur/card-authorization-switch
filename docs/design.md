@@ -2603,8 +2603,9 @@ rows set by hand in the database). `SafStoreTest`: the claim that a stop cuts of
 
 ## 41. One `docker compose up`
 
-**Decision.** `compose.yaml` starts the whole system: PostgreSQL, the switch, two issuers, Prometheus and Grafana. It
-builds the three programs from the source in a `Dockerfile`, so a clone needs Docker and nothing else. Built in T31.
+**Decision.** `compose.yaml` starts the whole system: PostgreSQL, the switch, two issuers, Prometheus, Grafana and the
+ops console. It builds the programs and the console from the source in a `Dockerfile`, so a clone needs Docker and nothing
+else. Built in T31, the console added in T42.
 
 **Why.** A reader of a public repository tries it only if that is one step. Rejected:
 
@@ -2629,23 +2630,28 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 - **Settings.** The first line writes `.env` with new random test keys and passwords. It refuses a file that exists, and
   git ignores it. The environment wins over the file. Without `DB_USER` and `DB_PASSWORD` Compose stops and names the
   script; without the card keys the switch stops and names the variable; without `GRAFANA_ADMIN_PASSWORD` Grafana stops;
-  without `CONSOLE_DB_PASSWORD` `console-user` stops, and `up --wait` ends with an error, but the switch runs.
+  without `CONSOLE_DB_PASSWORD` `console-user` stops, `admin` is not started and `up --wait` ends with an error, but the
+  switch runs.
   Only the first two are required by the file itself, so that `docker compose up -d --wait postgres` needs no more.
 - **Order.** `postgres` healthy, then `migrate` makes the tables, then `seed` runs `demo/routes.sql` and
   `demo/compose-hosts.sql` in one transaction, which points the two issuers at their services, then the switch starts and reads them.
   `console-user` runs `admin/db/console-reader.sql` beside `seed` (section 47).
-  These three end with 0 and run again at each `up`, which changes nothing.
-- **The switch waits for `console-user`, but as an optional dependency** (`required: false`), so it starts without it. The switch does not need
-  it. The wait is there because `up --wait` takes a container that has ended, also with 0, for a failure unless another service waits
-  for its end (tried in T37a). Once `admin` runs in Compose and depends on it (T42), the switch need not.
-- **Health.** The switch is healthy when it listens on 8583 and 9464, an issuer when it listens on its port. Neither
-  check opens a connection. A purchase right after `up` can still get `91` for the moment until the first echo of an
+  These three end with 0 and run again at each `up`, which changes nothing. `admin` starts after `console-user` has ended
+  and Prometheus is ready.
+- **Each service that ends is waited for,** as `up --wait` takes a container that has ended, also with 0, for a failure unless
+  another service waits for its end (lesson L63). `admin` waits for `console-user`; the switch did until T42, without needing it.
+- **Health.** The switch is healthy when it listens on 8583 and 9464, an issuer when it listens on its port, `admin` when it
+  listens on 8080. No check opens a connection. A purchase right after `up` can still get `91` for the moment until the first echo of an
   issuer is answered.
-- **Addresses.** Inside the network the switch and the issuers listen on all addresses. The switch (8583, 9464),
-  PostgreSQL (5433), Prometheus (9090) and Grafana (3000) are published on 127.0.0.1 only; the issuers are not
-  published. There is no authentication on the switch.
-- **Images.** One `Dockerfile`, one build stage, a target for each program. Base images are pinned to a patch version.
-  The programs run as user 10001. `.dockerignore` lets in the sources of the build and nothing else.
+- **Addresses.** Inside the network the switch, the issuers and `admin` listen on all addresses. The switch (8583, 9464),
+  `admin` (8080), PostgreSQL (5433), Prometheus (9090) and Grafana (3000) are published on 127.0.0.1 only; the issuers
+  are not published. There is no authentication on the switch or on the console.
+- **The console's settings** are three: `CONSOLE_DB_URL`, `CONSOLE_DB_PASSWORD` and `PROMETHEUS_URL`. It gets no card key
+  and not the owner's password, so that a fault in it can't read a card number (section 47).
+- **Images.** One `Dockerfile` with a target for each program: one stage builds the Java programs with Gradle, one the
+  console with Node, and the target `admin` takes its program from the first and the console's files from the second.
+  Base images are pinned to a patch version. The programs run as user 10001. `.dockerignore` lets in the sources of the
+  build and nothing else: no `node_modules` and not the browser test.
 - **Stop.** `stop_grace_period` is 20 s, above the 14 s of section 15. Java is process 1, as the start script uses
   `exec`, so it gets the signal.
 - **Out of memory.** The switch's image sets `-XX:+ExitOnOutOfMemoryError`, and Compose starts a failed switch again,
@@ -2657,6 +2663,7 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 - **Switch on the host.** After a full `up`, first `docker compose stop switch issuer-a issuer-b`. The switch holds
   ports 8583 and 9464; the issuers hold none, and are only not needed. Start only `postgres` and, for monitoring, `grafana` with
   `PROMETHEUS_CONFIG=prometheus.host.yml` (section 40). Run `demo/routes.sql` again, which puts the issuer hosts back.
+  An `admin` run on the host needs port 8080, so stop the one of Compose too.
 
 **Failure modes.**
 
@@ -2665,12 +2672,13 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 - **A `.env` from before T37a** has no `CONSOLE_DB_PASSWORD`, and the script does not change a file that exists. `up --wait` then ends with
   `set CONSOLE_DB_PASSWORD` in the log of `console-user`. Add the line by hand.
 - **New card keys over an old volume** leave stored card numbers unreadable (section 22).
-- **A port that is taken,** such as by a switch on the host, stops `up` with Docker's message.
+- **A port that is taken,** such as by a switch on the host, or 8080 by another program, stops `up` with Docker's message.
 - **The issuers forget** their balances and requests when their containers are made again.
 - **On Linux** the `.env` written by the script belongs to root, and every user of the machine can read it. It holds test keys only;
   `sudo chown "$USER" .env && chmod 600 .env` keeps it to yourself. The EC2 instance does this (section 42).
 
-**Tests.** No automated test starts the stack. By hand in T31, from a copy of the files a clone gets and with no volumes:
+**Tests.** The CI job `e2e` (T42) builds every image from the source, starts the stack with new keys and runs the browser
+test of section 45. `ComposeTest` in `admin` checks what Compose hands the console. By hand in T31, from a copy of the files a clone gets and with no volumes:
 `up --wait` ended with every service healthy, a purchase at each issuer was approved, the journal held both, Grafana
 showed them, `stop` ended the switch with exit code 143 in under 2 s, a second `up` worked, and a typed outage gave `91`
 and then `00` again. PostgreSQL was published on 5434 there, as 5433 was taken. In T34 the
@@ -2679,8 +2687,9 @@ commands of `README.md` ran on a clone from GitHub, on 5433: about 40 s to the f
 cover `migrate`, `MonitoringTest` both Prometheus files, `DemoRoutesTest` (T35) that the two SQL files set the hosts and put them
 back. That `make-env.sh` refuses a file that exists was tried by hand in T35. In T37a: `up --wait` from no
 volumes ended with 0, and with 1 and the message without `CONSOLE_DB_PASSWORD`, while the switch started; `postgres` alone still needs only two variables.
+In T42 both held again with `admin` in the stack, and the commands of `README.md` ran on a copy of the files a clone gets.
 
-**Open questions.** Whether CI should build the images. The first run on Linux was that of T32 (section 42).
+**Open questions.** None.
 
 ## 42. One EC2 instance for the benchmark
 
@@ -2707,7 +2716,8 @@ middle of a run. Rejected:
   public key; the instance with an encrypted gp3 volume of 30 GiB; a budget. What Terraform itself makes and that takes
   a tag has `Project=card-authorization-switch`.
 - **The way in** is port 22 from `my_ip_cidr`, which must be one address with `/32`. Grafana, Prometheus, the switch and
-  PostgreSQL listen on 127.0.0.1 of the instance (section 41); an SSH tunnel reaches them. Everything may go out.
+  PostgreSQL listen on 127.0.0.1 of the instance (section 41), and so does the console; an SSH tunnel reaches them. The
+  output `tunnel` forwards the console (8080), Grafana and Prometheus. Everything may go out.
 - **Settings** are in `terraform.tfvars`, which git ignores; `terraform.tfvars.example` shows the three that have no
   default. The private key, the state and saved plans are not in git either.
 - **First start** (`user-data.sh.tftpl`, as root): the timer below, Docker from Docker's repository, the clone at
@@ -2782,7 +2792,8 @@ its histograms. A generator on the host would go through Docker's proxy for the 
 
 **Tests.** `infra/tests/plan.tftest.hcl` (`terraform -chdir=infra test`, AWS mocked, not run by CI): SSH from the one address,
 a range and `0.0.0.0/0` refused, a private key path refused, the instance ends on a shutdown, the deadline has `max_hours`; a lifetime,
-a URL and a ref that the start script could not take as they are refused (T35).
+a URL and a ref that the start script could not take as they are refused (T35); the tunnel forwards the console, and the files
+hold one ingress rule (T42). The console on an instance was not tried: nothing was applied in T42.
 
 **Open questions.** Whether CI should run `terraform validate` and these tests.
 
@@ -3062,7 +3073,15 @@ that is not UTC, each shared part, `axe-core` and the keyboard on the layout, an
 committed types differ from what `openapi.yaml` gives. Each screen gets its own tests with MSW (T39 to T41); T39 has the trail for each way a
 payment can go and the two screens in each state; T40 has screens 3 and 4 in each state and the chart wrapper; T41 has the Overview
 with a fake `EventSource` and a clock that the test moves (live, lost, refused, hidden, grey), the limits just below and at each, and
-the check of the stream's JSON. T42 takes an issuer down and sees it in the browser.
+the check of the stream's JSON.
+
+`console/e2e/` (T42) is the one test with nothing faked: Playwright drives a browser against the stack of section 41, which
+must be running. It finds a purchase by its STAN and reads the trail. Then it types `silent` into issuer B, sends a purchase,
+and waits for the Overview to say `down`, for the advice under Store-and-forward and the outage under Issuers; after `up` the
+trail must end in `REVERSED`. On each screen axe finds nothing serious, in light and in dark, and the browser logs no error,
+which is also how a refusal by the Content-Security-Policy shows. The test makes its own purchases and leaves the issuer up,
+so it runs again on the same stack. It does not start the stack itself: a person has one running, and CI starts it in a step
+of its own. CI keeps the trace of a failure.
 
 **Open questions.** None.
 
@@ -3070,7 +3089,7 @@ the check of the stream's JSON. T42 takes an issuer down and sees it in the brow
 
 **Decision.** `admin` is a Spring Boot program of its own. It answers five `GET`s, written down in `admin/openapi.yaml`, from the database
 and from Prometheus. It also serves the built console, so there is one address. The four that are not the stream were built in T37b, the
-stream in T41; the console's files are T42.
+stream in T41, the console's files in T42.
 
 **Why.** The switch stays small (section 8), and a slow search can't hold up a payment's thread. Rejected:
 
@@ -3113,14 +3132,25 @@ stream in T41; the console's files are T42.
   number into a field one day.
 - **No login,** so it listens on 127.0.0.1:8080 unless told otherwise. It answers only for the hosts `localhost` and `127.0.0.1`: otherwise
   a page on the internet could point its own name at this address and read the journal. It sends no CORS headers.
-- **Settings.** `CONSOLE_DB_URL`, `CONSOLE_DB_PASSWORD` and `PROMETHEUS_URL` from the environment, `--bind` and `--port` on the command line.
+- **The console's files** come from the folder of `--console`, which the image sets; without it only the API answers, as behind
+  the dev server. They are read into memory at the start, so a request never reaches the disk and no address can lead out of
+  the folder; more than 100 files or 10 MB stop the start. A file whose name holds Vite's hash is kept by the browser for a
+  year (`immutable`), every other answer is `no-store`. An address that is no file gives `index.html`, as the console's router
+  knows its screens. Under `/api/`, and for a missing file under `/assets/`, it is a `404`: a script that is gone must not
+  come back as a page. Rejected: Spring's resource handler, which would need a resolver of our own for the fallback and
+  another rule for each cache header.
+- **Content-Security-Policy,** on every answer of the program's own (a request that Tomcat itself refuses gets none): `default-src 'none'`, and scripts, styles and calls, the stream too, from its
+  own address. The only exception is `img-src data:` for the empty icon of `index.html`. No inline script or style is needed:
+  uPlot and React set styles through the DOM's properties, which the policy does not stop. No page may frame it.
+- **Settings.** `CONSOLE_DB_URL`, `CONSOLE_DB_PASSWORD` and `PROMETHEUS_URL` from the environment; `--bind`, `--port` and `--console` on the command line.
   The user is always `console_reader`. No variable of Spring's, such as `SERVER_ADDRESS`, changes these. It starts without the database, never
   migrates and never gets a card key.
 - **Errors.** A wrong, unknown or repeated parameter is a `400`; an unknown one is not named, as its name is as much what was sent as a value
-  is. A query the server can't read is a `400`, or a filter would be dropped and everything shown. `405` for any method but `GET`, `404` for
-  another path. The problem has no `instance`, which would repeat the path.
+  is. A query the server can't read is a `400`, or a filter would be dropped and everything shown. Under `/api/`, `405` for any method but
+  `GET` and `404` for another path. Outside it, a `GET` is answered by the console's files, and another method gets a `404`. A `HEAD` is a
+  `405` at every address. The problem has no `instance`, which would repeat the path.
 - **Log.** One line for each request: `event=request method=GET path=/api/transactions/{id} status=200 ms=3`, with the path as declared and
-  never as sent. An exception is logged by its class and SQL state, never its message. Spring's logger for unknown paths is off and Tomcat's
+  never as sent; for one of the console's files it is `path=console`. An exception is logged by its class and SQL state, never its message. Spring's logger for unknown paths is off and Tomcat's
   log at `warn`: both repeat what was sent.
 - **Without the metrics** the history of an issuer is empty and its outages are null. So are the outages if only the query of the 24 hours
   fails: an empty list would say that there was none. One request reads them at a time, and a failure is kept for the 15 s too, so that a
@@ -3189,8 +3219,9 @@ round, until the next one 5 s later. A fault of the link thread takes the issuer
   Measured in T40: an outage of 87 s was listed as 1 min 45 s. The screen says so; `since` and the log are exact.
 - **The switch was down.** That time is a gap and not an outage of the issuer.
 - **p99 is an estimate** between two buckets: 18 ms means somewhere from 10 to 25.
-- **A `HEAD` of the stream** is a `405`. Spring sends it to the `GET`, and the server drops the body of its answer, so no write would
-  reach the caller or fail: each one would take a place for good (found by the reviews of T41).
+- **A `HEAD`** is refused before Spring sees it. Spring sends it to the `GET`, and the server drops the body of its answer: on
+  the stream no write would reach the caller or fail, so each one would take a place for good (found by the reviews of T41).
+  The other four answered it until T42.
 - **A caller that left is noticed at a write,** and the first write after it leaves still succeeds. So its place is free at the second
   snapshot, up to 10 s later. 30 visits of the Overview in 2 s took all 20 places (measured in T41): the next ones got `503`, and the
   console had its stream again after its pause.
@@ -3198,6 +3229,9 @@ round, until the next one 5 s later. A fault of the link thread takes the issuer
   under 300 requests/s, 10 outages of an issuer: shown 1.6 to 7.7 s after `issuer_down` in the log, the end 1.3 to 7.9 s after
   `issuer_up`. With `admin` stopped, the figures turned grey 12.0 s after the last snapshot, and were live again 18 s after its start,
   as the pause between the tries had grown.
+- **`admin` stops while it serves the console itself** (tried in T42 in Compose): the stream closes at once, the badge says
+  `reconnecting`, the figures turn grey, and a screen with a `GET` says that there is no answer. It was live again 11 s after
+  the start. Behind the dev server's proxy the stream had stayed open (lesson L71).
 - **A card number in the wrong field.** Fields 37 and 42 are shown as sent, and section 20 names what can't be told apart there.
 - **Any program on this machine** can read the API. It holds masked numbers of test cards.
 
@@ -3211,7 +3245,10 @@ The stream (T41): `LiveTest` for each figure against a scripted Prometheus, `Str
 the rest without a stream, and `StreamApiTest` over HTTP with the real program: the order of the events, each line against the file,
 the 21st stream, a caller that does not read while another goes on, Prometheus gone and back, and the shutdown. The four
 metrics (T37a): `IssuerLinkTest` through connect, silence, a new connection, a shutdown and faults of the link thread, with a clock that the test
-moves; `InFlightTest` for what is timed and what is heard; `MetricsTest` over HTTP; an outage by hand in Compose.
+moves; `InFlightTest` for what is timed and what is heard; `MetricsTest` over HTTP; an outage by hand in Compose. The console's files
+(T42): `ConsoleFilesTest` over HTTP with the real program and a folder laid out as Vite's, for the cache headers, the fallback,
+what is not found, the policy, `HEAD`, the host and the limits on the folder; the browser test of section 45 against the image. `LiveAdminTest` passed
+against the `admin` of Compose in T42.
 
 **Open questions.** None.
 

@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
+import java.nio.file.Path;
 import java.time.Duration;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -36,6 +37,13 @@ final class RunningAdmin implements AutoCloseable {
     return start(
         new AdminConfig(
             "127.0.0.1", 0, database.url(), AdminDatabase.PASSWORD, prometheus, streamInterval));
+  }
+
+  /** With the built console too. */
+  static RunningAdmin start(AdminDatabase database, URI prometheus, Path console) {
+    return start(
+        new AdminConfig("127.0.0.1", 0, database.url(), AdminDatabase.PASSWORD, prometheus)
+            .withConsole(console));
   }
 
   private static RunningAdmin start(AdminConfig config) {

@@ -3,10 +3,14 @@ package cardswitch.admin;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -44,6 +48,18 @@ class RequestTest {
     assertThat(config.toString()).doesNotContain("password");
     assertThat(AdminConfig.read(new String[] {"--bind", "0.0.0.0", "--port", "65535"}, ENVIRONMENT))
         .satisfies(other -> assertThat(other.port()).isEqualTo(65_535));
+  }
+
+  @Test
+  void theFolderOfTheConsole_mustHoldItsPage(@TempDir Path folder) throws IOException {
+    String[] line = {"--console", folder.toString()};
+
+    assertThatThrownBy(() -> AdminConfig.read(line, ENVIRONMENT))
+        .hasMessage("--console must name a folder that holds index.html");
+
+    Files.writeString(folder.resolve("index.html"), "<!doctype html>");
+    assertThat(AdminConfig.read(line, ENVIRONMENT).console()).hasValue(folder);
+    assertThat(AdminConfig.read(new String[0], ENVIRONMENT).console()).isEmpty();
   }
 
   @ParameterizedTest

@@ -10,6 +10,14 @@
 !issuer-sim
 !acquirer-sim
 !admin
+!console
+**/node_modules
+console/dist
+console/coverage
+console/e2e
+console/playwright.config.ts
+console/playwright-report
+console/test-results
 **/build
 **/bin
 **/out

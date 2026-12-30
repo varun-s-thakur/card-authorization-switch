@@ -26,7 +26,9 @@ would need and 44 what went wrong (T34). Milestone 7, the ops console, is design
 the indexes of the searches, and `admin/db/console-reader.sql` makes the read-only user (design 46, 47). `admin` answers the four
 `GET`s (T37b) and the stream (T41); `console/` has its routes, layout and shared parts
 (T38), the transactions screen with the trail of a payment (T39), the screens Store-and-forward and Issuers (T40) and the
-live Overview (T41). Current task:
+live Overview (T41).
+`docker compose up` now starts the console too, on 127.0.0.1:8080, where `admin` serves its files; a Playwright run takes an issuer down
+and sees it there, also in CI (job `e2e`, T42, design 45 and 46). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -114,12 +116,13 @@ not what you want.
 | `.\gradlew.bat build`                                                                                                          | Compile, format check, all tests                                                                                 |
 | `.\gradlew.bat test`                                                                                                           | Tests that need no Docker                                                                                        |
 | `.\gradlew.bat integrationTest`                                                                                                | Tests against PostgreSQL 18; needs Docker                                                                        |
-| `docker compose up -d --wait`                                                                                                  | Everything in containers: switch, two issuers, database, monitoring; `.env` first (design 41)                    |
+| `docker compose up -d --wait`                                                                                                  | Everything in containers: switch, issuers, database, monitoring, console on :8080; `.env` first (design 41)      |
 | `docker compose up -d --wait postgres`                                                                                         | Only PostgreSQL 18 on 127.0.0.1:5433, for a switch on the host                                                   |
 | `$env:PROMETHEUS_CONFIG='prometheus.host.yml'; docker compose up -d --wait postgres grafana`                                   | Monitoring of a switch on the host (design 40)                                                                   |
-| `.\admin\build\install\admin\bin\admin.bat`                                                                                    | The console's API on 127.0.0.1:8080; needs `CONSOLE_DB_URL`, `CONSOLE_DB_PASSWORD`, `PROMETHEUS_URL` (design 46) |
+| `.\admin\build\install\admin\bin\admin.bat`                                                                                    | The console's API on :8080, its files too with `--console`; `CONSOLE_DB_URL`, `_PASSWORD`, `PROMETHEUS_URL` (46) |
 | `npm ci`, then `npm run dev`, in `console/`                                                                                    | The console on localhost:5173; `/api` goes to `admin` on 8080 (design 45)                                        |
 | `npm run api`, `typecheck`, `lint`, `format:check`, `test`, `build`, in `console/`                                             | Types from `admin/openapi.yaml`, then the checks of CI                                                           |
+| `npm run e2e`, in `console/`                                                                                                   | Browser test on a running stack; first `npx playwright install chromium` (design 45)                             |
 | `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                                                                   |
 | `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                                                                      |
 | `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C                                                  |

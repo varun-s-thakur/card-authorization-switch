@@ -1,5 +1,5 @@
-# The whole system on one machine: PostgreSQL, the switch, two issuers, Prometheus and Grafana
-# (docs/design.md sections 40 and 41). `docker compose up --wait` starts it; Docker is all it needs.
+# The whole system on one machine: PostgreSQL, the switch, two issuers, Prometheus, Grafana and the
+# ops console (docs/design.md sections 40, 41 and 46). `docker compose up --wait` starts it; Docker is all it needs.
 # For a switch run on the host, start only `postgres`. Tests start their own database.
 # The settings come from the environment, or from a local .env that git ignores; demo/make-env.sh
 # writes one with new test keys.
@@ -137,11 +137,6 @@ services:
     depends_on:
       seed:
         condition: service_completed_successfully
-      # The switch does not need it and starts without it. But "up --wait" takes a container that has
-      # ended for a failure, unless another one waited for its end.
-      console-user:
-        condition: service_completed_successfully
-        required: false
       issuer-a:
         condition: service_healthy
       issuer-b:
@@ -174,6 +169,29 @@ services:
       - prometheus:/prometheus
     healthcheck:
       test: ["CMD", "wget", "-qO/dev/null", "http://127.0.0.1:9090/-/ready"]
+      <<: *listening
+
+  # The ops console and its API, on http://127.0.0.1:8080. It reads the database as console_reader and
+  # gets no card key and not the owner's password.
+  admin:
+    build:
+      context: .
+      target: admin
+    command: ["--bind", "0.0.0.0"]
+    environment:
+      CONSOLE_DB_URL: jdbc:postgresql://postgres:5432/cardswitch
+      # Not ":?": Compose reads it even to start postgres alone. admin refuses an empty one.
+      CONSOLE_DB_PASSWORD: ${CONSOLE_DB_PASSWORD:-}
+      PROMETHEUS_URL: http://prometheus:9090
+    # There is no login, so this machine only.
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      console-user:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "netstat -ltn | grep -q ':8080 '"]
       <<: *listening
 
   grafana:

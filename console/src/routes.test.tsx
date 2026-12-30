@@ -1,40 +1,33 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { describe, expect, it, vi } from "vitest";
-import { routes } from "./routes";
 import { RouteError } from "./screens/RouteError";
-
-function open(path: string) {
-  document.documentElement.lang = "en";
-  return render(<RouterProvider router={createMemoryRouter(routes, { initialEntries: [path] })} />);
-}
+import { expectNoAxeViolations } from "./test/axe";
+import { open } from "./test/open";
 
 const SCREENS = [
   ["/", "Overview", "No live figures"],
-  ["/transactions", "Transactions", "No transactions listed"],
-  ["/transactions/7", "Transaction 7", "No trail shown"],
+  ["/transactions", "Transactions", "‹ Newest"],
+  ["/transactions/7", "Transaction 7", "Trail"],
   ["/saf", "Store-and-forward", "No advices listed"],
   ["/issuers", "Issuers", "No issuers listed"],
   ["/nowhere", "Page not found", "No screen has this address"],
 ] as const;
 
 describe("the screens", () => {
-  it.each(SCREENS)("%s shows its title and empty state", async (path, title, empty) => {
+  it.each(SCREENS)("%s shows its title and content", async (path, title, content) => {
     open(path);
     await screen.findByRole("heading", { level: 1, name: title });
     expect(document.title).toBe(`${title} – Card switch`);
-    screen.getByText(empty);
+    await screen.findByText(content);
   });
 
-  // jsdom does not lay out, so it cannot judge colours: tokens.test.ts and the real browser do.
   it.each(SCREENS)("%s passes axe", async (path, title) => {
     open(path);
     await screen.findByRole("heading", { level: 1, name: title });
-    const { violations } = await axe.run(document, { rules: { "color-contrast": { enabled: false } } });
-    expect(violations).toEqual([]);
+    await expectNoAxeViolations();
   });
 
   // Twelve digits or more could be a card number, which must not end up in the heading or the tab's title.

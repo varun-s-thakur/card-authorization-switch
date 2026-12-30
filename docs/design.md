@@ -2929,7 +2929,7 @@ In the measurements:
 
 **Decision.** A console in the browser with four screens shows what the switch is doing, what happened to one payment and what waits to
 be sent. It only reads. It lives in `console/`: React and TypeScript, built by npm with Vite, no UI kit. Its base is built (T38): the routes, the
-layout, the shared parts, the API client and the fakes. The screens themselves are T39 to T42.
+layout, the shared parts, the API client and the fakes. Screen 2 is built (T39); screens 1, 3 and 4 are T40 and T41.
 
 **Why.** Grafana (section 40) shows rates, but nobody can follow one payment there. Rejected:
 
@@ -2975,10 +2975,18 @@ Outages, last 24 h:  14:01:12 → now (3m 20s)   09:10:02 → 09:11:40 (1m 38s)
 - **The address holds the search.** Filters, tab and cursor are in the URL, so a search can be reloaded and shared. A card number can't get
   there: the field takes 4 digits.
 - **Newest and Older, no page numbers.** At 2,000 rows a second page 2 is another page a moment later, and a total needs a count of every row.
+- **The search is checked before it is sent** (`console/src/transactions/search.ts`), against the same limits as `openapi.yaml`. A wrong
+  value is not put into the address; one that came with the address is shown at its field, and nothing is searched. A `panLast4` of more
+  than 4 characters is taken out of the address at once, without a new history entry. Times are typed as text, `YYYY-MM-DD HH:MM`, and
+  read as UTC. Rejected: the browser's date field, which shows the format of its locale, names no zone and empties a value it can't read.
+  Searching again, or Newest, reads the rows again, as new ones arrive all the time.
+- **A transaction in `FORWARDED`, `TIMED_OUT` or `REVERSING` is read again every 5 s,** not while the tab is hidden. If such a read
+  fails, what was read stays, with the error and the time of the last read above it.
 - **The trail** is made from the rows of `journal_event`, with the time and the gap since the step before. Each kind of event has a sentence.
   An unknown kind is shown by its name, so a new one is not lost. The journal does not store when each `0420` or `0421` went out, so
   the trail gives their number and not their times. It also does not store that an answer was sent, only that it was decided; the
-  words say "decided".
+  words say "decided". An acquirer's `0400`s come from their own list and stand before the first event that is not older than
+  them. After a `requeue` the number of attempts is one less than the column says, as section 37 starts it at 1.
 - **Live figures** come from the stream of section 46. The badge says `live`, `reconnecting` or `no data`. If no snapshot came for 12 s,
   the figures turn grey with the time of the last one. A figure that is null is a dash, never a 0.
 - **A hidden tab** closes its stream and opens it again when shown. That also keeps many tabs from using up the browser's 6 connections.
@@ -3031,8 +3039,8 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 
 **Tests.** In `console/` (T38): the client against MSW (a `400`, a `503` tried again, no answer, the time limit), the formats in a zone
 that is not UTC, each shared part, `axe-core` and the keyboard on the layout, and the contrast of the colour tokens. CI also fails if the
-committed types differ from what `openapi.yaml` gives. Each screen gets its own tests with MSW (T39 to T41); T42 takes an issuer down
-and sees it in the browser.
+committed types differ from what `openapi.yaml` gives. Each screen gets its own tests with MSW (T39 to T41); T39 has the trail for each way a
+payment can go and the two screens in each state. T42 takes an issuer down and sees it in the browser.
 
 **Open questions.** None.
 

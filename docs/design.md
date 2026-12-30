@@ -7,7 +7,8 @@ time, before the code. Sections 2 to 9 cover the stack. Sections 10 to 19 cover 
 and the acquirer simulator speak ISO 8583 over TCP and prove it with an `0800/0810` echo. Sections 20 to 29
 cover milestone 2: the journal, two issuers, routing and card encryption. Sections 30 to 34 cover milestone 3:
 timeouts, reversals, copies and unfinished rows. Sections 35 to 37 cover milestone 4: issuers that are down, back-off, dead letters
-and `requeue`. Sections 38 to 40 cover milestone 5: the load mode, the metrics, and the alerts on them. Section 19 holds the limits of all milestones. A rule of milestone 4 holds once the task named beside it (T19
+and `requeue`. Sections 38 to 40 cover milestone 5: the load mode, the metrics, and the alerts on them. Sections 41 to 44 cover milestone 6: the
+stack in containers, the benchmark machine, what 10 times the load would need, and what went wrong. Section 19 holds the limits of all milestones. A rule of milestone 4 holds once the task named beside it (T19
 to T22) is done.
 
 **Why.** A wrong decision about framing or parsing is cheap to change on paper and expensive to change
@@ -2653,7 +2654,9 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 **Tests.** No automated test starts the stack. By hand in T31, from a copy of the files a clone gets and with no volumes:
 `up --wait` ended with every service healthy, a purchase at each issuer was approved, the journal held both, Grafana
 showed them, `stop` ended the switch with exit code 143 in under 2 s, a second `up` worked, and a typed outage gave `91`
-and then `00` again. PostgreSQL was published on 5434 there, as 5433 was taken. `SwitchMainTest` and `SwitchProgramTest`
+and then `00` again. PostgreSQL was published on 5434 there, as 5433 was taken. In T34 the
+commands of `README.md` ran on a clone from GitHub, on 5433: about 40 s to the first approved purchase with the base images there, then
+`silent` at issuer B gave `68` and `91`, and after `up` the reversal was confirmed. `SwitchMainTest` and `SwitchProgramTest`
 cover `migrate`, `MonitoringTest` both Prometheus files.
 
 **Open questions.** Whether CI should build the images. The first run on Linux was that of T32 (section 42).
@@ -2760,3 +2763,142 @@ its histograms. A generator on the host would go through Docker's proxy for the 
 a range and `0.0.0.0/0` refused, a private key path refused, the instance ends on a shutdown, the deadline has `max_hours`.
 
 **Open questions.** Whether CI should run `terraform validate` and these tests.
+
+## 43. Scaling to 10 times the load
+
+**Decision.** Nothing in this section is built. It says what breaks first on the way from 2,000 to 20,000 requests/s, and in
+which order to change it: find the cause of the stalls, give each program a machine of its own, run several switches, then split
+the database by acquirer. Both commits of a request stay.
+
+**Why.** The start is measured: 2,000 requests/s with p99 38.5 ms and no refusals on one `c7a.2xlarge` that runs everything
+(`BENCHMARKS.md`). The rest is arithmetic from that run and has not been tried. Rejected:
+
+- `synchronous_commit=off`, or one commit for each request. A crash could then lose a state that a message already reflects
+  (section 21). Speed bought there is paid for in money that no longer adds up.
+- The idempotency key in a cache instead of the unique index. The key must be stored with the row or not at all; two stores can
+  disagree after a crash.
+- A message queue in front of the issuers. The acquirer waits for its answer, so a request that queues is a late one. Refusing with
+  `91` at once is the better answer.
+- Netty or NIO. The load came over 8 connections, and in the profile on the laptop the switch used about 6% of the processor (`BENCHMARKS.md`).
+
+**Behaviour.** What 10 times the load needs, if every request costs what it costs now:
+
+| What                             | At 2,000 requests/s                          | At 20,000              | Limit today                                 | Reached at about              |
+| -------------------------------- | -------------------------------------------- | ---------------------- | ------------------------------------------- | ----------------------------- |
+| Processor, everything on one box | About 30% of 8 cores (measured), so 2.4      | 24 cores               | 8                                           | 6,700 requests/s              |
+| Database connections in use      | About 6: two steps of 1.4 ms (measured) each | 56                     | 30 (section 23)                             | 10,700                        |
+| Places in flight for one issuer  | About 44: each is held for about 22 ms       | 440                    | 256 (section 25)                            | 11,600                        |
+| Writes to the disk               | About 16 MB/s (20 measured at 2,500)         | 160 MB/s               | 125 MB/s on that volume                     | 15,600                        |
+| Commits a second                 | 4,000                                        | 40,000                 | Not known; the disk does the flushes        | Not known                     |
+| The switch's trace numbers       | Come round after 500 s                       | After 50 s             | Must be longer than the 10 s of an answer   | 100,000                       |
+| Requests in hand                 | About 48                                     | 480 on all connections | 4,096: 64 on each of 64                     | 170,000                       |
+| New `journal` rows a day         | 173 million, and two events for each         | 1.7 billion            | No partitions, nothing deleted (section 20) | A matter of days, not of rate |
+
+These are averages, and averages are the kind side of it: on the instance `91` came in bursts from 2,250 requests/s on, far below every
+rate in the last column. That is why the stalls come first.
+
+The order of the work:
+
+1. **Find the stalls.** On average the switch has room today. What limits it is short moments in which commits fall behind.
+   The 256 places then fill in about 0.1 s at 2,000 requests/s, and `91` follows. At 20,000 it would take 2,560 places to bear the same
+   0.1 s. More places without the cause only move the limit, and let more purchases end in `68` when an issuer goes silent (section 35).
+2. **A machine for each program.** PostgreSQL gets its own, with a disk made for many small flushes and the log apart from the
+   tables. This needs no code. Then measure again: the time of a flush decides the size of the pool, so 30 is not the answer there.
+3. **Several switches on one database.** One database takes three switches by its connections (section 23), but section 34 says
+   that two are not supported. These parts look only at their own process:
+
+   | Part                                          | With a second switch                                                                             | Needs                                                             |
+   | --------------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+   | Copies in flight, `RequestsInHand` (33)       | A copy that reaches the other switch finds `FORWARDED`, takes it as left over and times it out   | The owner of a row in the row, with a lease                       |
+   | The sweep (34)                                | Can time out what the other one waits for, if that takes over 60 s                               | The same owner and lease                                          |
+   | One connection for each issuer (24)           | Two connections, so the queue no longer keeps an `0420` behind its `0100`; only the 10 s do (31) | An advice goes out on the switch that sent the purchase, or later |
+   | SAF claims (31), route changes (26)           | Work: `SKIP LOCKED` and `LISTEN/NOTIFY` do not care how many there are                           | Nothing                                                           |
+   | The unique index and the compare-and-set (21) | Work: they are in the database                                                                   | Nothing                                                           |
+
+   So with two switches the money would still add up, as every change is a compare-and-set. But good purchases would be turned into
+   `68` and reversed, and that is why it is not supported.
+
+4. **Split the database by acquirer.** The idempotency key starts with the acquirer ID, and an `0400` names the acquirer of its
+   `0100`, so everything that must be unique or found together stays in one part. Each part has its own switches, trace
+   numbers and SAF queue. An issuer tells the requests of two parts apart by field 32. What this does not solve is one very large acquirer.
+5. **Partition `journal` by day,** on `transmitted_at`, so that old days are dropped and not deleted row by row. PostgreSQL wants the
+   partition column in every unique index. The idempotency key has it. The primary key, the index on the issuer's trace number and
+   the foreign keys of `journal_event`, `saf` and `reversal` do not, so all of them change. This is due by the number of rows and not by
+   the rate, so it may come before step 3.
+
+**Failure modes.**
+
+- **The reversals fall behind.** One worker for each issuer sends one advice at a time. If an advice takes as long as a purchase, about
+  24 ms, that is about 40 a second. A silent issuer can leave three times its places in advices (section 35): 768 today, gone in
+  about 20 s, but 7,680 with 2,560 places, which take over 3 minutes. Then the worker needs several places.
+- **All of it at once.** Each step changes what the next one should be. Steps 2 to 4 each need a benchmark before the next starts.
+
+**Tests.** None, as nothing is built. The figures come from the EC2 entry of `BENCHMARKS.md`; the places are worked out from its times
+(rate times time held).
+
+**Open questions.** What causes the stalls (section 23). How many commits a second one PostgreSQL takes on a good disk.
+
+## 44. What went wrong
+
+**Decision.** The mistakes worth knowing are written down here with what they cost and what changed. All of them were made in this
+repository.
+
+**Why.** A design that lists only what worked hides how it was found. The rejected alternative was the list in
+`.claude/knowledge/lessons.md` alone: it is complete, but written for the next task and not for a reader.
+
+**Behaviour.**
+
+In the switch:
+
+- **The pool of 10 connections was a guess, and it was the bottleneck.** A request commits twice, and each commit waits for
+  PostgreSQL's log to reach the disk. Commits that wait inside PostgreSQL share a flush; threads that wait for a connection can't. On the
+  laptop at 900 requests/s, 30 connections in place of 10 took p99 from 325 to 58 ms and ended 5,577 refusals and 509 lost answers. The
+  median hardly moved. At 600 requests/s there was no difference at all, so a gentler benchmark would have shown nothing.
+- **The health check that load switched off.** An issuer was to count as down after three echoes without an answer, and an echo was sent
+  when nothing had been _sent_ for 30 s. Under load something is sent all the time, so a silent issuer would never have been asked. It
+  was found by reading the code before the design was written. Echoes now depend on what was _heard_ (section 35).
+- **A limit that let go too early.** 64 messages in hand for each connection looked like a cap on the handlers. But a connection gave its
+  place back when its socket closed, while its handlers ran on for up to 16 s. A peer that sent and reconnected had no limit. A
+  reviewer found it; no test did. A connection now keeps its place until its work has ended (section 27).
+- **A copy compared with the wrong request.** A copy was compared with the request being worked on. That one can itself be another
+  purchase with a used trace number, and the true copy would have got `94`. Everyone now compares with what the row says (section 33).
+- **"Rare" was 17 times in 20.** Two runs of `authorize` in the same second could use the same trace number. It was written down as a known
+  limit, until somebody counted: with the documented commands 17 of 20 second runs were lost (section 29).
+- **A password in the log.** The switch left a bad `DB_URL` out of its own message. The PostgreSQL driver had already logged it, with the password.
+  The shape is now checked before the driver sees it (section 23).
+- **A lost wakeup in the JDK on Windows.** A virtual thread that writes to a socket while another reads from it can stay parked for ever
+  (JDK-8334574). That is why each writer is a platform thread (section 15).
+
+In the tests, which were green for the wrong reason:
+
+- **A test of 1,000 mixed endings did 32.** An early step closed the connection they all shared. It now counts what ran and checks the count.
+- **A helper repaired the fault.** The test acquirer sends an `0400` when it gets no answer, as a real one does. So a switch that left
+  purchases unanswered passed, because the balances were right in the end. The test now also checks that each purchase got one answer.
+- **Two checks hid each other.** With either one removed, the test of both still passed. Each now has a case that only it can stop.
+- **A counter that could not see its fault.** The issuer's count of requests seen twice goes by the switch's own trace number, and a request
+  forwarded twice would get a new one. The test now looks for a retrieval reference number that was decided twice.
+- **A build that ran nothing.** Gradle took the test results from its cache. For the record of a task the tests now run with `--rerun`.
+
+What helped against these was to put the fault in on purpose and see the test fail. Races that showed only on Linux with two
+processors, or only in CI, were the other half.
+
+In the measurements:
+
+- **The profiler left out most of the reads.** JDK 25 records at most 300 socket reads a second unless told otherwise, so the first profile
+  showed 150 database reads a second where there were 1,200.
+- **Refusals outside the report.** The load generator prints the codes of the measured part only. 442 answers `91` of a warm-up came to
+  light by counting the rows of the journal. Every run is now checked against the journal.
+- **A log line is not an outcome.** `event=issuer_unavailable` was logged 6,950 times for 6,649 answers `91`: the line comes before the
+  refusal is stored, and some were never stored or sent.
+
+**Failure modes.** What is still wrong, or not understood:
+
+- **The stalls.** In some runs commits fall behind for up to a few seconds, on the laptop and in a shorter form on EC2. The places of the issuer
+  run out and purchases get `91`. The cause was not found. It is what limits the figure of 2,000 requests/s.
+- **A cold switch refuses work.** At 2,000 requests/s from its first second it answered 465 and 602 purchases with `91` in the first
+  minute. The benchmark leaves that minute out and says so.
+- **Two switches on one database** are not supported (sections 34 and 43).
+
+**Tests.** The sections named above list the tests that came out of each mistake.
+
+**Open questions.** The cause of the stalls.

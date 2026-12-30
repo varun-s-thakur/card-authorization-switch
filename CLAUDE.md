@@ -20,7 +20,8 @@ log flush of PostgreSQL, and the pool of 10 made a queue of it. The pool now has
 requests/s is much shorter, and p99 under 50 ms now holds at 700, only just. Milestone 5 is done and reviewed. Milestone 6, ship it,
 has started: `docker compose up` runs the whole system in containers (T31, design 41). `infra/` makes one EC2 instance that runs it, and destroys
 it; the stack ran there unchanged (T32, design 42). On that instance, a `c7a.2xlarge`, the rate with p99 under 50 ms
-and no refusals is 2,000 requests/s (T33, `BENCHMARKS.md`); it was destroyed afterwards. Current task:
+and no refusals is 2,000 requests/s (T33, `BENCHMARKS.md`); it was destroyed afterwards. `README.md` is written for strangers; design 43 says what 10 times the load
+would need and 44 what went wrong (T34). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules

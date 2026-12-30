@@ -1294,8 +1294,10 @@ nothing, nor does `synchronous_commit` off in the database; a blocked migration 
 refused, and nothing of it is printed or logged. `SwitchMainTest` (T09b): exit code 2 for each bad
 setting. `RouteListenerTest` (T09b) checks the connection outside the pool.
 
-**Open questions.** What causes the stalls of a few seconds in some load runs; they came with pools of 10, 30 and 40. The size also
-depends on how long the disk takes for a flush (1.5 ms here), so T33 looks at it again on EC2.
+**Open questions.** What causes the stalls of a few seconds in some load runs; they came with pools of 10, 30 and 40, and shorter
+ones on EC2 (T33). The size also depends on how long the disk takes for a flush (1.5 ms on the laptop). On EC2 with 30 connections a
+step held one for 1.4 ms and waited 0.1 ms for it at 2,000 requests/s (`BENCHMARKS.md`), so the pool stays; no other size was tried
+there.
 
 ## 24. Issuer links
 
@@ -2731,11 +2733,16 @@ minute later, its volume deleted. `destroy` removed the other 10 resources. For 
 still lists the instance, its volume and the two rules; asking for each by its ID shows that only the record of the
 terminated instance is left, which AWS drops by itself.
 
+**The benchmark** (T33, 2026-12-29) ran on this setup unchanged, at `main`: 2,000 requests/s with p99 under 50 ms and no refusals
+(`BENCHMARKS.md`). The load generator ran as the `acquirer-sim` container on the Docker network, with a folder of the host mounted for
+its histograms. A generator on the host would go through Docker's proxy for the port on 127.0.0.1.
+
 **Failure modes.**
 
 - **The instance restarts:** most services of `compose.yaml` have no restart policy, so run `docker compose up -d --wait`
   again. Not tried.
-- **Ubuntu updates itself** on a timer, which can fall into a measured run. T33 looks at that.
+- **Ubuntu updates itself** on a timer, which can fall into a measured run. For the benchmark the timers and `unattended-upgrades`
+  were stopped by hand (`BENCHMARKS.md`). The start script leaves them on, so that an instance kept for other work gets its updates.
 - **Windows' own SSH refuses the key** (`bad permissions`) if another account or group can read the file, as a new file in
   `.ssh` may allow. `icacls <key> /inheritance:r /grant:r "$($env:USERNAME):(F)"` in PowerShell leaves it to you alone.
   Git's SSH does not check this.

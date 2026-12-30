@@ -291,3 +291,101 @@ one above.
 - Laptop figures for before and after only. T33 measures on EC2.
 
 Scripts, reports and histograms are in `.claude/logs/bench/T30/` on the machine that ran it (not tracked).
+
+## 2026-12-29 - EC2 c7a.2xlarge: the figure for the outside
+
+**Highest steady rate with p99 under 50 ms and no refusals: 2,000 requests/s** (p99 38.5 ms, the median of six runs of 60 s in two
+blocks, 36.6 to 44.5 ms; all 720,000 requests approved). One AWS `c7a.2xlarge` ran everything: the load generator, the switch, the
+simulated issuer and PostgreSQL.
+
+| Item       | Value                                                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Machine    | EC2 `c7a.2xlarge` in `us-east-1`: AMD EPYC 9R14, 8 vCPUs that are 8 cores, 16 GB RAM, no swap; Ubuntu 24.04.5, kernel 7.0.0-1021-aws; Docker 29.10.2, Compose 5.8.1                                                |
+| Disk       | One gp3 volume of 30 GiB, 3,000 IOPS and 125 MB/s                                                                                                                                                                  |
+| Commit     | `18d0b24`, working tree clean, built on the instance by `compose.yaml` (design 41)                                                                                                                                 |
+| JVM        | Temurin 25.0.5.1 in the images; no flags but the switch's `-XX:+ExitOnOutOfMemoryError`, default heap                                                                                                              |
+| Database   | PostgreSQL 18.7 (`postgres:18.7-alpine3.24`), defaults: `shared_buffers` 128MB, `max_wal_size` 1GB, `checkpoint_timeout` 300s, `fsync` and `synchronous_commit` on; switch pool 30; a fresh volume for every block |
+| Load       | As the baseline: 8 connections, one 60 s warm-up run (not measured), three runs of 60 s, `0100` purchases of amount 1, 100 cards, seed 1. `acquirer-sim load` in its container, on the Docker network              |
+| Issuer     | `issuer-sim` (ISSUER_A), latency 20 ms. ISSUER_B ran idle                                                                                                                                                          |
+| Conditions | Prometheus and Grafana not running; metrics endpoint on, read twice in a block, not in a run. Ubuntu's apt timers and unattended upgrades stopped                                                                  |
+| Target     | p99 under 50 ms, from the planned send time                                                                                                                                                                        |
+
+### Results at 2,000 requests/s
+
+| Run        | Sustained TPS | p50 ms | p99 ms | p99.9 ms | Errors | Timeouts | Notes        |
+| ---------- | ------------- | ------ | ------ | -------- | ------ | -------- | ------------ |
+| 1          | 1999.2        | 24.1   | 39.7   | 65.0     | 0      | 0        | first block  |
+| 2          | 1999.2        | 24.1   | 44.5   | 100.5    | 0      | 0        |              |
+| 3          | 1999.2        | 24.1   | 36.8   | 56.1     | 0      | 0        |              |
+| 4          | 1999.2        | 24.1   | 36.6   | 58.4     | 0      | 0        | second block |
+| 5          | 1999.2        | 24.1   | 37.3   | 59.1     | 0      | 0        |              |
+| 6          | 1999.2        | 24.1   | 42.6   | 72.9     | 0      | 0        |              |
+| **Median** | 1999.2        | 24.1   | 38.5   | 62.1     | 0      | 0        |              |
+
+### Every block
+
+p99 in ms. Every run sent its requests on time (send lag p99 at most 0.3 ms, none waited for a place) and every request got an
+answer. The journal had one row for each.
+
+| Requests/s | Blocks | p99 of each run                        | Median p99 | `91` in the measured runs | `91` in the warm-ups |
+| ---------- | ------ | -------------------------------------- | ---------- | ------------------------- | -------------------- |
+| 2,000      | 2      | 39.7, 44.5, 36.8 and 36.6, 37.3, 42.6  | 38.5       | 0                         | 602 and 465          |
+| 2,250      | 1      | 40.1, 50.3, 30.2                       | 40.1       | 310                       | 1,307                |
+| 2,500      | 2      | 70.1, 93.2, 28.8 and 53.0, 52.1, 27.5  | 52.6       | 1,500                     | 1,886 and 1,949      |
+| 3,000      | 2      | 45.7, 62.0, 31.8 and 43.2, 46.9, 268.7 | 46.3       | 2,741                     | 3,860 and 4,059      |
+
+Before the blocks, single runs of 30 s after 10 s of warm-up, on two switches whose databases kept growing, gave p99 25 to 46 ms
+from 600 to 2,500 requests/s, 43 ms at 3,000, 51 ms at 3,500, 576 ms at 4,000, 70 ms at 5,000 and 424 ms at 6,000, where 70,025 of
+180,000 were refused. They only chose the rates above.
+
+### Reading
+
+- **The median does not move.** It is 24.1 to 24.4 ms from 1,000 to 3,000 requests/s, 20 ms of it the simulated issuer. On the laptop
+  it was 29 ms.
+- **The limit is short stalls, not a lack of processor or connections.** At 2,000 requests/s the machine was about 30% busy and a step
+  waited 0.1 ms on average for a connection. Above that rate the issuer's 256 places (design 25) run out in bursts and the switch
+  answers `91`. A run without a burst has p99 under 50 ms at every rate up to 3,000; a run with one can have 269 ms. The median of
+  3,000 is under the target, but with 2,741 refusals in two blocks it is not called steady.
+- **The cause of the stalls was not found.** The two bursts looked at, in one block at 2,500, fell in seconds where the disk wrote
+  90 to 115 MB, against 20 MB/s on average; one of them was before the first checkpoint of that block.
+- **A cold switch refuses work** in the warm-up at 2,000 requests/s and above. A figure that counted the first minute would be lower.
+- **Compared with the laptop** (the entry above: 700 requests/s, only just) the same method gives 2,000. The two differ in processor,
+  disk, operating system and in where the programs run, so this says nothing about any one of them.
+
+### Scraping `/metrics` in a loop
+
+The switch was held to two processors (`docker update --cpuset-cpus 0,1`, then a restart, so that the JVM saw two) at 1,000
+requests/s. A loop on the other six read `/metrics` again as soon as it had an answer: about 150 reads a second, 1.6 ms each, all
+`200`. Blocks in the order off, on, on, off; medians of six runs each.
+
+| Scrape loop | p50 ms | p99 ms | p99.9 ms | p99 of each run                       |
+| ----------- | ------ | ------ | -------- | ------------------------------------- |
+| Off         | 24.1   | 26.1   | 47.6     | 26.7, 25.9, 26.0 and 26.3, 26.2, 25.8 |
+| On          | 24.3   | 28.7   | 50.1     | 29.2, 28.2, 28.6 and 28.8, 28.1, 29.0 |
+
+It costs about 2.6 ms at p99, at a rate of reads that is far above Prometheus's one every few seconds. No run was refused anything.
+Not tried: two processors near their limit, or one processor.
+
+### Repeating it
+
+`terraform apply` as in design 42, then on the instance, in the clone:
+
+```sh
+sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
+# for each block: a fresh volume and a new switch
+docker compose down -v && docker compose up -d --wait switch
+mkdir -p ~/bench && chmod 777 ~/bench   # the load generator writes as user 10001
+# once as warm-up, then three times, 10 s apart
+docker compose run --rm -T -v ~/bench:/out acquirer-sim load --host switch --bin 99000101 --connections 8 --tps 2000 \
+  --duration-s 60 --amount 1 --histogram-out /out/run1.hlog
+```
+
+Reports, histograms, `vmstat` and switch logs, and the scripts that ran the blocks, are in `.claude/logs/bench/T33/` on the machine
+that started the run (not tracked). The instance ran for 80 minutes, about $0.56 at the prices of design 42, and was destroyed.
+
+### Limits of this
+
+- One session on one instance. 2,000 rests on two blocks, and 2,250 has only one, so the limit could be a little to either side.
+- A run is 60 s on a fresh database. What happens over hours, or with a large journal, was not measured.
+- The load generator, the issuer and the database share the machine with the switch.
+- The disk is a network volume with its provisioned defaults; another volume would give another figure.

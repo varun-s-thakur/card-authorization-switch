@@ -55,6 +55,6 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 42  | One EC2 instance for the benchmark   | 2685-2787 | T32, T33, T34; `infra/`, instance type, first start, cost, destroy, what stays behind                      |
 | 43  | Scaling to 10 times the load         | 2789-2861 | T34, T35; what breaks first above 2,000 requests/s, a second switch, splitting or partitioning the journal |
 | 44  | What went wrong                      | 2863-2926 | T34, T35; writing public text about mistakes, what is still not understood                                 |
-| 45  | The ops console: screens             | 2928-3029 | T38 to T42; screens, limits for amber and red, libraries and versions, why uPlot                           |
-| 46  | The console's API: `admin`           | 3031-3144 | T37a, T37b, T41; endpoints, Prometheus expressions, the four new metrics of the switch, limits             |
-| 47  | What the console reads               | 3146-3243 | T37a, T37b; `V8` and its cost, each search with its index, the user `console_reader`                       |
+| 45  | The ops console: screens             | 2928-3037 | T38 to T42; screens, limits for amber and red, libraries and versions, why uPlot                           |
+| 46  | The console's API: `admin`           | 3039-3156 | T37a, T37b, T41; endpoints, Prometheus expressions, the four new metrics of the switch, limits             |
+| 47  | What the console reads               | 3158-3255 | T37a, T37b; `V8` and its cost, each search with its index, the user `console_reader`                       |

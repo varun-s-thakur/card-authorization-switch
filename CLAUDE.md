@@ -24,20 +24,20 @@ and no refusals is 2,000 requests/s (T33, `BENCHMARKS.md`); it was destroyed aft
 would need and 44 what went wrong (T34). Milestone 7, the ops console, is designed (T36): screens and libraries in design 45, the API in
 46 and `admin/openapi.yaml`. The switch does its part of it (T37a): it says for each issuer whether it is up, since when and how fast it answers, `V8` holds
 the indexes of the searches, and `admin/db/console-reader.sql` makes the read-only user (design 46, 47). `admin` answers the four
-`GET`s that are not the stream (T37b); `console/` is not built yet. Current task:
+`GET`s that are not the stream (T37b); `console/` has its routes, layout and shared parts but no screen yet (T38). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
 
-| Decision | Choice                                                                                                   |
-| -------- | -------------------------------------------------------------------------------------------------------- |
-| Language | Java 25 (LTS), no preview features. Virtual threads; each connection's writer is a platform thread       |
-| TCP      | Plain blocking sockets. Netty only if milestone 5 profiling shows a need                                 |
-| ISO 8583 | Own parser for a 16-field subset. Framing: 2-byte unsigned big-endian length prefix                      |
-| Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA)                                                     |
-| Tests    | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service              |
-| Build    | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim` |
-| Console  | `admin` (module, Spring Boot, read-only API); `console/` (React + TypeScript) later in milestone 7       |
+| Decision | Choice                                                                                                                     |
+| -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Language | Java 25 (LTS), no preview features. Virtual threads; each connection's writer is a platform thread                         |
+| TCP      | Plain blocking sockets. Netty only if milestone 5 profiling shows a need                                                   |
+| ISO 8583 | Own parser for a 16-field subset. Framing: 2-byte unsigned big-endian length prefix                                        |
+| Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA)                                                                       |
+| Tests    | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service                                |
+| Build    | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim`                   |
+| Console  | `admin` (module, Spring Boot, read-only API); `console/` (React + TypeScript, npm, Vite); its screens later in milestone 7 |
 
 ## Rules
 
@@ -116,6 +116,8 @@ not what you want.
 | `docker compose up -d --wait postgres`                                                                                         | Only PostgreSQL 18 on 127.0.0.1:5433, for a switch on the host                                                   |
 | `$env:PROMETHEUS_CONFIG='prometheus.host.yml'; docker compose up -d --wait postgres grafana`                                   | Monitoring of a switch on the host (design 40)                                                                   |
 | `.\admin\build\install\admin\bin\admin.bat`                                                                                    | The console's API on 127.0.0.1:8080; needs `CONSOLE_DB_URL`, `CONSOLE_DB_PASSWORD`, `PROMETHEUS_URL` (design 46) |
+| `npm ci`, then `npm run dev`, in `console/`                                                                                    | The console on localhost:5173; `/api` goes to `admin` on 8080 (design 45)                                        |
+| `npm run api`, `typecheck`, `lint`, `format:check`, `test`, `build`, in `console/`                                             | Types from `admin/openapi.yaml`, then the checks of CI                                                           |
 | `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                                                                   |
 | `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                                                                      |
 | `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C                                                  |

@@ -2928,7 +2928,8 @@ In the measurements:
 ## 45. The ops console: screens
 
 **Decision.** A console in the browser with four screens shows what the switch is doing, what happened to one payment and what waits to
-be sent. It only reads. It lives in `console/`: React and TypeScript, built by npm with Vite, no UI kit. Not built yet: T38 to T42.
+be sent. It only reads. It lives in `console/`: React and TypeScript, built by npm with Vite, no UI kit. Its base is built (T38): the routes, the
+layout, the shared parts, the API client and the fakes. The screens themselves are T39 to T42.
 
 **Why.** Grafana (section 40) shows rates, but nobody can follow one payment there. Rejected:
 
@@ -2995,6 +2996,8 @@ Outages, last 24 h:  14:01:12 → now (3m 20s)   09:10:02 → 09:11:40 (1m 38s)
 - **Every screen** has a loading state, an empty state that says what is missing, and an error state with a button to try again. It works by
   keyboard, with visible focus, table headers and labelled inputs. Width 768 to 1280 px and more. Times are UTC and say so.
 - **Amounts** are shown with the decimals of their currency from a short list; for a currency that is not in it, in minor units with a note.
+- **A call gives up after 10 s,** twice the 5 s that `admin` gives a statement. A `503` and no answer are tried twice more; nothing else is.
+- **An answer that is no `Problem`,** such as a `502` of the dev server when `admin` is not running, is shown as one with its status.
 
 Libraries, each current in December 2026 and pinned by the lockfile. The whole set was resolved together by npm in T36:
 
@@ -3011,6 +3014,8 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 | Playwright, `@axe-core/playwright`, `axe-core` | 1.66.1, 4.14.1, 4.x           | One run against the whole system; accessibility. `vitest-axe` is from 2022, so the tests call `axe-core` directly |
 | ESLint, `typescript-eslint`, hooks plugin      | 10.17.0, 8.79.0, 7.1.1        | `eslint-plugin-jsx-a11y` stops at ESLint 9, so axe and queries by role cover that                                 |
 | Prettier                                       | 3.10.3                        | Format                                                                                                            |
+| Testing Library `dom`, `user-event`            | 10.4.2, 14.6.15               | `dom` is what `react` of Testing Library builds on; `user-event` types and tabs as a person does                  |
+| `@eslint/js`; types of React and Node          | 10.0.1; 19.3.x, 26.6.12       | ESLint's own rules; types that the packages don't bring themselves                                                |
 
 - **uPlot for the charts.** It draws lines over time, which is all that is needed, and takes plain arrays, which fit a buffer of fixed
   size. It adds 23 KB to the compressed page; Recharts 3.11.3 adds 124 KB (both measured with esbuild on top of React) and brings
@@ -3024,7 +3029,10 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 - **Two rows with the same time** are kept apart by the id in the cursor.
 - **A row changes while it is looked at.** The detail of a transaction that is not final is read again every 5 s.
 
-**Tests.** None yet. Each screen gets tests with MSW (T38 to T41); T42 takes an issuer down and sees it in the browser.
+**Tests.** In `console/` (T38): the client against MSW (a `400`, a `503` tried again, no answer, the time limit), the formats in a zone
+that is not UTC, each shared part, `axe-core` and the keyboard on the layout, and the contrast of the colour tokens. CI also fails if the
+committed types differ from what `openapi.yaml` gives. Each screen gets its own tests with MSW (T39 to T41); T42 takes an issuer down
+and sees it in the browser.
 
 **Open questions.** None.
 

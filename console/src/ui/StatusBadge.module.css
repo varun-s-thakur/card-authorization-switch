@@ -1,0 +1,19 @@
+.badge {
+  white-space: nowrap;
+}
+
+.good {
+  color: var(--colour-good);
+}
+
+.warn {
+  color: var(--colour-warn);
+}
+
+.bad {
+  color: var(--colour-bad);
+}
+
+.neutral {
+  color: var(--colour-muted);
+}

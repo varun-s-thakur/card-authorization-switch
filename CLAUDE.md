@@ -17,8 +17,8 @@ sections 35 to 37). Milestone 5, load and measure, has started: `acquirer-sim lo
 (T25, design 39). Prometheus,
 one Grafana dashboard and four alerts are in `monitoring/` (T26, design 40). The baseline (T27, `BENCHMARKS.md`) is 600 requests/s with p99 under 50 ms. T28 found what grew the tail: commits wait for the
 log flush of PostgreSQL, and the pool of 10 made a queue of it. The pool now has 30 connections (T29, design 23). T30 measured both pools in one session: the median is the same, the tail above 600
-requests/s is much shorter, and p99 under 50 ms now holds at 700, only just. Milestone 5 is done and reviewed. Milestone 6, ship it,
-has started: `docker compose up` runs the whole system in containers (T31, design 41). `infra/` makes one EC2 instance that runs it, and destroys
+requests/s is much shorter, and p99 under 50 ms now holds at 700, only just. Milestone 5 is done and reviewed. Milestone 6, ship it, is
+done and reviewed (T35): `docker compose up` runs the whole system in containers (T31, design 41). `infra/` makes one EC2 instance that runs it, and destroys
 it; the stack ran there unchanged (T32, design 42). On that instance, a `c7a.2xlarge`, the rate with p99 under 50 ms
 and no refusals is 2,000 requests/s (T33, `BENCHMARKS.md`); it was destroyed afterwards. `README.md` is written for strangers; design 43 says what 10 times the load
 would need and 44 what went wrong (T34). Current task:

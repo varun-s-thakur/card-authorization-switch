@@ -4,6 +4,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -159,6 +160,48 @@ class MetricsServerTest {
       for (Socket socket : open) {
         socket.close();
       }
+    }
+  }
+
+  @Test
+  void aRequestWithTooManyHeaders_isRefusedAndTheNextOneWorks() throws IOException {
+    int port = open(TEXT);
+
+    assertThat(answerTo(port, headers(50, 1))).startsWith("HTTP/1.1 200 ");
+    assertThat(answerTo(port, headers(51, 1))).doesNotContain(TEXT, "HTTP/1.1 200");
+    assertThat(Scrape.metrics(port)).isEqualTo(TEXT);
+  }
+
+  @Test
+  void aRequestWithTooLargeHeaders_isRefusedAndTheNextOneWorks() throws IOException {
+    int port = open(TEXT);
+
+    // Few headers, so that only their size can be the reason.
+    assertThat(answerTo(port, headers(6, 1_900))).startsWith("HTTP/1.1 200 ");
+    assertThat(answerTo(port, headers(6, 2_100))).doesNotContain(TEXT, "HTTP/1.1 200");
+    assertThat(Scrape.metrics(port)).isEqualTo(TEXT);
+  }
+
+  /** So many headers, each with a name of its own and a value of so many characters. */
+  private static String headers(int count, int valueLength) {
+    StringBuilder headers = new StringBuilder("Host: localhost\r\nConnection: close\r\n");
+    for (int i = 2; i < count; i++) {
+      headers.append("X-").append(i).append(": ").append("v".repeat(valueLength)).append("\r\n");
+    }
+    return headers.toString();
+  }
+
+  /** What came back until the connection ended, orderly or by a reset. */
+  private static String answerTo(int port, String headers) throws IOException {
+    try (Socket socket = Scrape.connect(port)) {
+      Scrape.send(socket, "GET /metrics HTTP/1.1\r\n" + headers + "\r\n");
+      ByteArrayOutputStream answer = new ByteArrayOutputStream();
+      try {
+        socket.getInputStream().transferTo(answer);
+      } catch (SocketException reset) {
+        // Also the end.
+      }
+      return answer.toString(UTF_8);
     }
   }
 

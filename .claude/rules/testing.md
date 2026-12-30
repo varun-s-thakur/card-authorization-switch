@@ -25,6 +25,8 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
   shrink the buffers and send enough data, instead of assuming the write blocks.
 - **Assert the premise.** If a test needs a state to prove anything (a full queue, a stalled writer), it
   asserts that state first, or it can pass without the fix.
+- **A test that something is refused also shows its nearest accepted neighbour** (50 headers pass, 51 do not). Without it the
+  refusal can have another reason (lesson L59).
 - **One behaviour per test**, named for the behaviour (`duplicateAfterCompletion_isAnsweredFromJournal`).
   Arrange, act, assert; AssertJ assertions with a clear failure message.
 - **No shared mutable state between tests.** Each test owns its data (a fresh schema or unique keys).

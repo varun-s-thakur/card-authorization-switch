@@ -80,3 +80,43 @@ run "refuses_a_private_key_path" {
 
   expect_failures = [var.ssh_public_key_file]
 }
+
+run "refuses_no_lifetime" {
+  command = plan
+
+  variables {
+    max_hours = 0
+  }
+
+  expect_failures = [var.max_hours]
+}
+
+run "refuses_a_url_without_tls" {
+  command = plan
+
+  variables {
+    repo_url = "http://example.com/repo.git"
+  }
+
+  expect_failures = [var.repo_url]
+}
+
+run "refuses_a_url_the_shell_would_read" {
+  command = plan
+
+  variables {
+    repo_url = "https://example.com/repo.git;id"
+  }
+
+  expect_failures = [var.repo_url]
+}
+
+run "refuses_a_ref_that_looks_like_an_option" {
+  command = plan
+
+  variables {
+    repo_ref = "-main"
+  }
+
+  expect_failures = [var.repo_ref]
+}

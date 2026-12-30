@@ -5,8 +5,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,10 +31,18 @@ final class LoadClient {
     static final Limits DEFAULT = new Limits(1_000, Duration.ofSeconds(30));
   }
 
+  /** Where the histogram goes. Opening it empties what was there. */
+  @FunctionalInterface
+  interface HistogramFile {
+
+    OutputStream open() throws IOException;
+  }
+
   /**
    * @param histogramOut the file for the histogram, if one is wanted
    */
-  record Target(String host, int port, List<Pan> cards, long amount, Optional<Path> histogramOut) {}
+  record Target(
+      String host, int port, List<Pan> cards, long amount, Optional<HistogramFile> histogramOut) {}
 
   /** Between the start of the threads and the first request, so that none starts late. */
   private static final Duration LEAD = Duration.ofMillis(100);
@@ -210,11 +216,10 @@ final class LoadClient {
     return !failed;
   }
 
-  private static Optional<PrintStream> open(Optional<Path> path) throws IOException {
-    if (path.isEmpty()) {
+  private static Optional<PrintStream> open(Optional<HistogramFile> file) throws IOException {
+    if (file.isEmpty()) {
       return Optional.empty();
     }
-    return Optional.of(
-        new PrintStream(Files.newOutputStream(path.get()), false, StandardCharsets.UTF_8));
+    return Optional.of(new PrintStream(file.get().open(), false, StandardCharsets.UTF_8));
   }
 }

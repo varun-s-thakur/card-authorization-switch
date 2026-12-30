@@ -48,7 +48,7 @@ was changed may not be active until the next session starts.
 | `rules/gradle.md`      | `**/*.gradle.kts`, `gradle/**`                         | Sonnet 5.5 / medium / AUTO |
 | `rules/testing.md`     | `**/src/test/**`                                       | Sonnet 5.5 / medium / AUTO |
 | `rules/infra.md`       | `infra/**`                                             | Sonnet 5.5 / medium / AUTO |
-| `rules/react-ts.md`    | Added in milestone 7 (T36)                             | Sonnet 5.5 / medium / AUTO |
+| `rules/react-ts.md`    | `console/**` (`.ts`, `.tsx`, `.css`)                   | Sonnet 5.5 / medium / AUTO |
 
 ## Knowledge (read on purpose)
 

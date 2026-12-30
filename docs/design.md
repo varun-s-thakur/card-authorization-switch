@@ -8,7 +8,7 @@ and the acquirer simulator speak ISO 8583 over TCP and prove it with an `0800/08
 cover milestone 2: the journal, two issuers, routing and card encryption. Sections 30 to 34 cover milestone 3:
 timeouts, reversals, copies and unfinished rows. Sections 35 to 37 cover milestone 4: issuers that are down, back-off, dead letters
 and `requeue`. Sections 38 to 40 cover milestone 5: the load mode, the metrics, and the alerts on them. Sections 41 to 44 cover milestone 6: the
-stack in containers, the benchmark machine, what 10 times the load would need, and what went wrong. Section 19 holds the limits of all milestones. A rule of milestone 4 holds once the task named beside it (T19
+stack in containers, the benchmark machine, what 10 times the load would need, and what went wrong. Sections 45 to 47 cover milestone 7: the console, its API and what it reads. Section 19 holds the limits of all milestones. A rule of milestone 4 holds once the task named beside it (T19
 to T22) is done.
 
 **Why.** A wrong decision about framing or parsing is cheap to change on paper and expensive to change
@@ -194,7 +194,7 @@ the objects.
 
 **Tests.** None in milestone 1.
 
-**Open questions.** None until milestone 7.
+**Open questions.** None. What `admin` does is in section 46.
 
 ## 9. Logging: `System.Logger`
 
@@ -2167,8 +2167,8 @@ stay within their limits and start again. `InFlightTest` (T20): the first answer
 `SafWorkerTest` (T20): `attempts` stays as it is during an outage. `OutageTest` (T22, section 29): under load, `91` while the
 issuer is down, no attempt counted, also over a restart, and nothing sent to an issuer that has answered no echo.
 
-**Open questions.** None. Milestone 5 measures whether 25 s is right under load. The console shows the state of each issuer and
-past outages: where it reads them is decided in T36.
+**Open questions.** None. Milestone 5 measures whether 25 s is right under load. The console reads the state of
+each issuer and past outages from new metrics of the switch (section 46, T37a).
 
 ## 36. Back-off, the retry cap and dead letters
 
@@ -2908,3 +2908,292 @@ In the measurements:
 **Tests.** The sections named above list the tests that came out of each mistake.
 
 **Open questions.** The cause of the stalls.
+
+## 45. The ops console: screens
+
+**Decision.** A console in the browser with four screens shows what the switch is doing, what happened to one payment and what waits to
+be sent. It only reads. It lives in `console/`: React and TypeScript, built by npm with Vite, no UI kit. Not built yet: T38 to T42.
+
+**Why.** Grafana (section 40) shows rates, but nobody can follow one payment there. Rejected:
+
+- Links from Grafana to SQL. The trail of a payment is the point, and it needs a screen made for it.
+- Buttons, such as one for `requeue`. A way to change money needs a login and a record of who did it. The console shows the command of
+  section 37 instead.
+- Angular or a UI kit. Four screens don't need a kit, and the parts that matter here, the trail and the live figures, are in none.
+
+**Behaviour.**
+
+```
+1. Overview  /
+┌ Card switch · ● live · UTC 14:02:31 ───────────────────────────────────┐
+│ TPS 412 │ p99 18 ms │ In flight 23 │ Timeouts/min 0 │ SAF 0 │ Dead 0    │
+├─────────────────────────────────────────┬──────────────────────────────┤
+│ TPS, last 15 min                        │ ISSUER_A  ● up   p99 12 ms   │
+│ p50 / p99, last 15 min                  │ ISSUER_B  ▲ down since 14:01 │
+│                                         │           37 advices waiting │
+└─────────────────────────────────────────┴──────────────────────────────┘
+
+2. Transactions  /transactions  and  /transactions/:id
+RRN [____] STAN [____] Last 4 [____] State [▾] Code [▾] From [____] To [____]
+Time (UTC)    Card              Amount  Issuer    State      Code
+14:01:07.120  990002******1234   25.00  ISSUER_B  REVERSED   68
+                                              [‹ Newest]  [Older ›]
+── detail ────────────────────────────────────────────────────────────────
+14:01:07.120            0100 received, forwarded to ISSUER_B
+14:01:17.131  +10.0 s   No answer (timeout): 68, reversal advice queued
+14:03:02.480  +1m 45s   Advice confirmed after 3 attempts: REVERSED
+
+3. Store-and-forward  /saf
+Waiting 37 · oldest 2m 10s · dead letters 1        [Pending] [Dead letters]
+Transaction  Issuer    Next MTI  Attempts  Refusals  Next attempt  Why
+#1234567     ISSUER_B  0421      3         0         14:05:10      timeout
+Dead letter: last code 96 · switch requeue 1234567 [copy]
+
+4. Issuers  /issuers
+ISSUER_B ▲ down since 14:01:12 │ last heard 48 s ago │ in flight 0
+p99 (sparkline) │ timeouts 2.1 % │ 37 advices waiting
+Outages, last 24 h:  14:01:12 → now (3m 20s)   09:10:02 → 09:11:40 (1m 38s)
+```
+
+- **The address holds the search.** Filters, tab and cursor are in the URL, so a search can be reloaded and shared. A card number can't get
+  there: the field takes 4 digits.
+- **Newest and Older, no page numbers.** At 2,000 rows a second page 2 is another page a moment later, and a total needs a count of every row.
+- **The trail** is made from the rows of `journal_event`, with the time and the gap since the step before. Each kind of event has a sentence.
+  An unknown kind is shown by its name, so a new one is not lost. The journal does not store when each `0420` or `0421` went out, so
+  the trail gives their number and not their times. It also does not store that an answer was sent, only that it was decided; the
+  words say "decided".
+- **Live figures** come from the stream of section 46. The badge says `live`, `reconnecting` or `no data`. If no snapshot came for 12 s,
+  the figures turn grey with the time of the last one. A figure that is null is a dash, never a 0.
+- **A hidden tab** closes its stream and opens it again when shown. That also keeps many tabs from using up the browser's 6 connections.
+- **Amber and red** have an icon and a word too, never colour alone. The limits are in one file:
+
+| Figure       | Amber              | Red                | Why                                                              |
+| ------------ | ------------------ | ------------------ | ---------------------------------------------------------------- |
+| p99          | 50 ms              | 1 s                | The target of `BENCHMARKS.md`; a tenth of the wait for an issuer |
+| In flight    | 128 for one issuer | 230 for one issuer | Half and nine tenths of its 256 places (section 25)              |
+| Timeouts/min | 1                  | 10                 | None is normal                                                   |
+| SAF          | 1                  | Oldest is over 1 h | One is worth a look; the limit of the alert (section 40)         |
+| Dead letters | none               | 1                  | A person has to act (section 36)                                 |
+| Issuer       | `unknown`          | `down`             | Unknown is not up                                                |
+
+- **Every screen** has a loading state, an empty state that says what is missing, and an error state with a button to try again. It works by
+  keyboard, with visible focus, table headers and labelled inputs. Width 768 to 1280 px and more. Times are UTC and say so.
+- **Amounts** are shown with the decimals of their currency from a short list; for a currency that is not in it, in minor units with a note.
+
+Libraries, each current in December 2026 and pinned by the lockfile. The whole set was resolved together by npm in T36:
+
+| Library                                        | Version                       | Why                                                                                                               |
+| ---------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| React, React DOM                               | 19.3.1                        | The point of the exercise                                                                                         |
+| TypeScript                                     | 5.9.3                         | Not 7.1: `openapi-typescript` 7 asks for 5, `typescript-eslint` 8 for less than 6.1                               |
+| Vite, `@vitejs/plugin-react`                   | 8.4.6, 6.4.0                  | Build and dev server                                                                                              |
+| React Router                                   | 8.5.5                         | One route for each screen, and the search in the URL                                                              |
+| TanStack Query                                 | 5.109.0                       | Cache, retry and loading states of the four `GET`s                                                                |
+| `openapi-typescript`, `openapi-fetch`          | 7.13.0, 0.17.0                | Types and calls from `admin/openapi.yaml`, so the two sides can't drift apart                                     |
+| uPlot                                          | 1.6.32                        | See below                                                                                                         |
+| Vitest, Testing Library, jsdom, MSW            | 5.1.2, 16.3.3, 31.3.0, 3.0.13 | A screen is tested without the backend                                                                            |
+| Playwright, `@axe-core/playwright`, `axe-core` | 1.66.1, 4.14.1, 4.x           | One run against the whole system; accessibility. `vitest-axe` is from 2022, so the tests call `axe-core` directly |
+| ESLint, `typescript-eslint`, hooks plugin      | 10.17.0, 8.79.0, 7.1.1        | `eslint-plugin-jsx-a11y` stops at ESLint 9, so axe and queries by role cover that                                 |
+| Prettier                                       | 3.10.3                        | Format                                                                                                            |
+
+- **uPlot for the charts.** It draws lines over time, which is all that is needed, and takes plain arrays, which fit a buffer of fixed
+  size. It adds 23 KB to the compressed page; Recharts 3.11.3 adds 124 KB (both measured with esbuild on top of React) and brings
+  10 dependencies, uPlot none. Its price: it draws on a canvas, so it needs a small wrapper, and a screen reader sees nothing. Each chart
+  therefore has a sentence with its present, lowest and highest value. Its last release is from March 2025; if it is ever left behind,
+  only the wrapper changes. Rejected too: our own SVG, as axes and time ticks are more work than they look.
+
+**Failure modes.**
+
+- **The browser's clock is wrong.** Ages are counted from the `at` of the answer and not from the browser's time.
+- **Two rows with the same time** are kept apart by the id in the cursor.
+- **A row changes while it is looked at.** The detail of a transaction that is not final is read again every 5 s.
+
+**Tests.** None yet. Each screen gets tests with MSW (T38 to T41); T42 takes an issuer down and sees it in the browser.
+
+**Open questions.** None.
+
+## 46. The console's API: `admin`
+
+**Decision.** `admin` is a Spring Boot program of its own. It answers five `GET`s, written down in `admin/openapi.yaml`, from the database
+and from Prometheus. It also serves the built console, so there is one address. Not built yet: T37b and T41.
+
+**Why.** The switch stays small (section 8), and a slow search can't hold up a payment's thread. Rejected:
+
+- The API inside the switch. Whoever reaches it could add load to the process that answers acquirers.
+- The browser asking Prometheus itself. It would need the query language in the page and a second address with no login.
+- An OpenAPI file made from the code. The console is built against the file before a line of `admin` is changed, and a file that follows
+  the code can't show that the code is wrong. The tests check each answer against it.
+- A web server such as nginx for the console's files. It would be one more container, and one more place that can hold back a stream.
+
+**Behaviour.**
+
+| Request                      | From                 | Returns                                                                    |
+| ---------------------------- | -------------------- | -------------------------------------------------------------------------- |
+| `GET /api/transactions`      | Database             | Up to 100 rows, 50 unless asked, newest first, and the cursor of the older |
+| `GET /api/transactions/{id}` | Database             | The row, its trail, its `0400`s and its advice                             |
+| `GET /api/saf`               | Database             | Advices that are `PENDING` or `DEAD_LETTER`, oldest first                  |
+| `GET /api/issuers`           | Prometheus, database | State, figures and the outages of 24 hours                                 |
+| `GET /api/stream`            | Prometheus           | Server-sent events: `history` once, then `snapshot` every 5 s              |
+
+- **Every 5 s and not every 2 s,** as first planned: Prometheus scrapes every 5 s, so more would repeat old figures as new ones.
+- **One reader for all streams.** One thread asks Prometheus and gives the same snapshot to each stream. It rests when there is none.
+- **Never a guess.** `NaN`, no series or no Prometheus gives null, and an issuer is then `UNKNOWN`. `up{job="switch"}` at 0 is a switch that
+  is `DOWN`, and its issuers are `UNKNOWN`: nobody knows.
+- **Card numbers.** Only `pan_masked` is read, and the database refuses the other card columns (section 47). `id` has at most 11 digits,
+  as in section 37. An error names the parameter and never its value, and the access log has no query string, as someone will paste a card
+  number into a field one day.
+- **No login,** so it listens on 127.0.0.1:8080 unless told otherwise. It answers only for the hosts `localhost` and `127.0.0.1`: otherwise
+  a page on the internet could point its own name at this address and read the journal. It sends no CORS headers.
+- **Versions.** Spring Boot 4.2.1, with Java 25. It brings JUnit 6, HikariCP 7.1.0 and the PostgreSQL driver 42.7.15. `admin` tests with JUnit 6,
+  as Spring's test support needs it; the other modules stay on 5 (section 6). `admin` depends on no module of ours, and none on it.
+
+Where the live figures come from. `NEW` marks what the switch does not have yet:
+
+| Figure                      | Expression, shortened                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------ |
+| TPS                         | `sum(rate(switch_authorizations_seconds_count[30s]))`                                            |
+| p50, p99                    | `histogram_quantile(0.99, sum by (le) (rate(switch_authorizations_seconds_bucket[1m])))`         |
+| In flight                   | `switch_in_flight`                                                                               |
+| Timeouts a minute           | `increase(switch_answer_timeouts_total{kind="authorization"}[1m])`                               |
+| Advices, dead letters, age  | `switch_reversal_advices`, `switch_reversal_advice_oldest_age_seconds`                           |
+| Issuer up or down, outages  | `switch_issuer_up` NEW; outages from `min_over_time(switch_issuer_up[15s])` over 24 h, step 15 s |
+| Since when                  | `switch_issuer_state_since_timestamp_seconds` NEW                                                |
+| Last heard                  | `switch_issuer_last_heard_timestamp_seconds` NEW                                                 |
+| p99 of an issuer            | `switch_issuer_answer_seconds_bucket` NEW                                                        |
+| Timeouts of an issuer, in % | Timeouts over timeouts and answers (`switch_issuer_answer_seconds_count`), 5 min                 |
+
+**The switch gains four metrics (T37a).** The plan was to leave the switch alone, but nothing outside it knows whether an issuer is up.
+Rejected ways to work it out from what exists:
+
+- From answers `91`. They have no issuer in the metrics, and an issuer nobody buys from gives none.
+- From the journal. An idle issuer writes no rows, and one that is up and refuses looks the same as one that is down.
+- From the log. There is no log store.
+- A connection of `admin` to the issuer. That shows that `admin` reaches it, and section 35 says that an open connection says little.
+- A table of outages that the switch writes. Section 35 decided against state in the database: it is wrong after a crash.
+
+| Metric                                                | Rule                                                                                                          |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `switch_issuer_up{issuer}`                            | 1 or 0, as `issuer_up` and `issuer_down` are logged. 0 from the start                                         |
+| `switch_issuer_state_since_timestamp_seconds{issuer}` | The time of that change. Both are read from one value that the link thread replaces, so they can't contradict |
+| `switch_issuer_last_heard_timestamp_seconds{issuer}`  | Of the last response that matched, also from an earlier connection. `NaN` before the first                    |
+| `switch_issuer_answer_seconds{issuer}` (histogram)    | From the send of a purchase to its matching answer, with the buckets of section 39. A timeout is not in it    |
+
+The first three are read when Prometheus asks. The last is one more record on the path of a message, beside the one of section 39: no
+lock and no database call.
+
+| Limit                                   | Value                  | When it is hit                            |
+| --------------------------------------- | ---------------------- | ----------------------------------------- |
+| Rows on a page                          | 100                    | `400`                                     |
+| Events of a trail; `0400`s              | 200; 20                | Cut, and the answer says so for the trail |
+| Streams                                 | 20                     | `503`                                     |
+| Connections to `admin`                  | 64                     | Wait in the system's queue                |
+| Database connections                    | 5, 2 s wait for one    | `503`                                     |
+| A statement                             | 5 s                    | `503`                                     |
+| A call to Prometheus                    | 1 s connect, 2 s whole | Null figures                              |
+| Outages of an issuer                    | 100 in 24 h            | The older ones left out, and it says so   |
+| Outages read again                      | Every 15 s at most     | The answer of the last read               |
+| A stream that doesn't take its snapshot | 5 s                    | Closed; the browser connects again        |
+
+**Failure modes.**
+
+- **Prometheus is down.** Searches work, live figures are dashes, issuers are `UNKNOWN`. The database down: the other way round, and
+  `/api/issuers` is a `503`, as the list of issuers comes from there.
+- **An outage shorter than a scrape** (5 s) is not in the list. `since` still changes. The log has it (section 35).
+- **The switch was down.** That time is a gap and not an outage of the issuer.
+- **p99 is an estimate** between two buckets: 18 ms means somewhere from 10 to 25.
+- **A card number in the wrong field.** Fields 37 and 42 are shown as sent, and section 20 names what can't be told apart there.
+- **Any program on this machine** can read the API. It holds masked numbers of test cards.
+
+**Tests.** `openapi.yaml` passes two validators, and the types made from it compile (T36). `admin` gets its tests in T37b and T41, the four
+metrics theirs in T37a.
+
+**Open questions.** None.
+
+## 47. What the console reads, its indexes and its database user
+
+**Decision.** Migration `V8` adds eight indexes for the console. `admin` logs in as `console_reader`, who can read the columns it needs and
+nothing else. Not built yet: T37a.
+
+**Why.** Without an index a search reads the whole journal, in the database that payments wait for. With a user of its own, a
+fault in `admin` can't change a row or read a card number. Rejected:
+
+- An index for the terminal ID. It would be written twice for each payment, for a search that the time range nearly does. The filter is
+  dropped.
+- Full indexes on the state and the response code. Nearly all rows are approved, and the newest approved ones are found without an index.
+  Partial ones leave them out, so an approved payment costs nothing there.
+- A copy of the database for reading. That is the answer at a much higher load, not here.
+- The user made by a migration. Users belong to the whole server and not to one database, a migration would need the right to make them, and
+  a password would have to get into it.
+
+**Behaviour.** Everything sorts by `(received_at, id)`, and the cursor is that pair. Tried in T36 on PostgreSQL 18.7 with 2 million rows in
+`journal`, 4 million in `journal_event`, 200,000 in `reversal` and 106,000 in `saf`, nearly 100,000 of them `PENDING`, as `console_reader`:
+
+| Search                      | Before `V8`                  | Index                                                                   | With it                         |
+| --------------------------- | ---------------------------- | ----------------------------------------------------------------------- | ------------------------------- |
+| Newest, and a time range    | Range: 1.3 million rows read | `journal_received (received_at, id)`                                    | Under 1 ms                      |
+| RRN                         | Whole table                  | `journal_rrn (rrn)`                                                     | Under 1 ms                      |
+| STAN                        | 0.4 ms                       | `journal_idempotency_key`, by a skip scan over the acquirers            | Under 1 ms                      |
+| Last 4 digits               | 480,000 rows read            | `journal_last4 (right(pan_masked, 4), received_at, id)`                 | 1 ms                            |
+| State                       | Rare ones: whole table       | `journal_state (state, received_at, id)`, not `APPROVED` or `FORWARDED` | Under 1 ms                      |
+| State `FORWARDED`           | Not tried                    | `journal_unfinished` (section 34)                                       | Under 1 ms                      |
+| State `APPROVED`, code `00` | Not tried                    | `journal_received`: the newest rows are nearly all approved             | Under 1 ms                      |
+| Response code               | Rare ones: whole table       | `journal_code (response_code, received_at, id)`, not `00`               | Under 1 ms                      |
+| State, last 4 and range     | Not tried                    | `journal_last4`; 41 rows read in vain                                   | 1.4 ms                          |
+| One transaction             | Under 1 ms                   | `journal_pkey`, `saf_journal_key`                                       | Under 1 ms                      |
+| Its trail                   | Whole table                  | `journal_event_journal (journal_id)`                                    | Under 1 ms                      |
+| Its `0400`s                 | Whole table                  | `reversal_journal (journal_id)`                                         | Under 1 ms                      |
+| Advices, 100,000 waiting    | Whole table, 39 ms           | `saf_waiting (state, created_at, id)`, not `DONE`                       | 5 ms                            |
+| Dead letters                | 1.5 ms, sorted               | The same                                                                | 42 ms, the first read from disk |
+
+- **The list of issuers** reads its table whole. It has at most 64 rows.
+- **How many advices wait** comes from the metrics and not from a query: with 100,000 of them a count reads them all.
+- **The statement repeats the condition of the partial index** where the planner can't see it: `state <> 'DONE'` beside `state = ?`.
+- **`plan_cache_mode = force_custom_plan`** for this user. A plan made once for any state can't use an index that leaves some states out.
+
+**What the indexes cost the switch.** Four of the eight are written for every payment: the trail's twice, the other three at the insert and again at the update,
+as no update of a journal row was "heap-only" before either. Two statements for each payment, 8 clients, 9 s each, in a container on the laptop:
+
+| Indexes            | Log records for a payment | Log bytes for a payment | Payments/s in the two runs |
+| ------------------ | ------------------------- | ----------------------- | -------------------------- |
+| As today           | 19.5 and 19.7             | 6,900 and 8,000         | 1,077 and 1,221            |
+| With the console's | 27.6 and 27.7             | 11,500 and 12,200       | 890 and 1,138              |
+
+The records are certain. The payments/s are not: the two runs of today's indexes are as far apart as the two rows. So T37a measures the
+whole switch before and after. The 2,000 requests/s of `BENCHMARKS.md` were measured without these indexes, and it says so from then on.
+`saf_waiting` was added after this measurement; it is written for an advice only.
+
+**The user** is made by one file, `admin/db/console-reader.sql`, run by `psql` as the owner of the tables, after `migrate`: by a service in
+Compose and by the tests. It can run again, which also sets a new password.
+
+```sql
+SELECT 'CREATE ROLE console_reader' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'console_reader') \gexec
+ALTER ROLE console_reader LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+  CONNECTION LIMIT 10 PASSWORD :'password';
+ALTER ROLE console_reader SET default_transaction_read_only = on;
+ALTER ROLE console_reader SET statement_timeout = '5s';
+ALTER ROLE console_reader SET lock_timeout = '2s';
+ALTER ROLE console_reader SET plan_cache_mode = 'force_custom_plan';
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM console_reader;
+GRANT SELECT (id) ON issuer TO console_reader;
+GRANT SELECT (id, acquirer_id, stan, transmitted_at, state, pan_masked, processing_code, amount, currency,
+  local_time, local_date, rrn, terminal_id, merchant_id, issuer_id, issuer_stan, issuer_transmitted_at,
+  response_code, auth_code, received_at, updated_at) ON journal TO console_reader;
+GRANT SELECT ON journal_event, saf, reversal TO console_reader;
+```
+
+Tried in T36, run twice: reading `pan_ciphertext`, `pan_hash` or `issuer.host` is refused, and so are `SELECT *` on `journal` and a change to `saf`, also
+after the session turned `default_transaction_read_only` off. The rights are what protects; that setting is only a second line.
+
+**Failure modes.**
+
+- **A new column** can't be read until it is granted. That is the safe side, and a test that reads every column of the API shows it.
+- **Two filters that are each common but rarely together** can read many rows before one fits. The 5 s end it with a `503` that asks for a
+  narrower search.
+- **`V8` on a large journal** holds up writes while it builds the indexes: a migration runs in a transaction, where `CONCURRENTLY` can't. On 2
+  million rows it is seconds, and the switch isn't running then, as it migrates before it opens its port (section 23).
+- **A search takes the disk from payments.** At most 5 at a time, 5 s each.
+
+**Tests.** By hand in T36, as above. T37a: the constraints of `V8` in `MigrationTest` style, each plan, the claim of section 31 still on `saf_due`,
+and the rights of the user.
+
+**Open questions.** What the indexes cost at 700 requests/s and above (T37a). Whether to measure on EC2 again: the user decides.

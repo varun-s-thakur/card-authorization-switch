@@ -31,10 +31,12 @@ final class IssuerLinks implements AutoCloseable {
       Clock clock,
       LongSupplier connectionIds,
       IssuerLink.SocketSetup setup,
-      DoubleSupplier random) {
+      DoubleSupplier random,
+      IssuerLink.AnswerTimes answerTimes) {
     this.watchdog = new WriteWatchdog(config.connectionLimits().writeTimeout());
     IssuerLink.Shared shared =
-        new IssuerLink.Shared(config, clock, connectionIds, setup, random, threads, watchdog);
+        new IssuerLink.Shared(
+            config, clock, connectionIds, setup, random, answerTimes, threads, watchdog);
     for (IssuerAddress issuer : issuers) {
       if (links.put(issuer.id(), new IssuerLink(issuer, shared)) != null) {
         throw new IllegalArgumentException("issuer " + issuer.id() + " is given twice");
@@ -47,8 +49,26 @@ final class IssuerLinks implements AutoCloseable {
    *
    * @param connectionIds gives each connection its number in the log. Share it with the acquirer
    *     port, so that a {@code conn} names one connection only
+   * @param answerTimes called by the thread of each purchase that got an answer
    * @throws IllegalArgumentException if two issuers have the same ID
    */
+  static IssuerLinks open(
+      List<IssuerAddress> issuers,
+      IssuerLinkConfig config,
+      Clock clock,
+      LongSupplier connectionIds,
+      IssuerLink.AnswerTimes answerTimes) {
+    return open(
+        issuers,
+        config,
+        clock,
+        connectionIds,
+        socket -> {},
+        () -> ThreadLocalRandom.current().nextDouble(),
+        answerTimes);
+  }
+
+  /** Without the times of the answers. */
   static IssuerLinks open(
       List<IssuerAddress> issuers,
       IssuerLinkConfig config,
@@ -82,7 +102,19 @@ final class IssuerLinks implements AutoCloseable {
       LongSupplier connectionIds,
       IssuerLink.SocketSetup setup,
       DoubleSupplier random) {
-    IssuerLinks opened = new IssuerLinks(issuers, config, clock, connectionIds, setup, random);
+    return open(issuers, config, clock, connectionIds, setup, random, (issuerId, nanos) -> {});
+  }
+
+  private static IssuerLinks open(
+      List<IssuerAddress> issuers,
+      IssuerLinkConfig config,
+      Clock clock,
+      LongSupplier connectionIds,
+      IssuerLink.SocketSetup setup,
+      DoubleSupplier random,
+      IssuerLink.AnswerTimes answerTimes) {
+    IssuerLinks opened =
+        new IssuerLinks(issuers, config, clock, connectionIds, setup, random, answerTimes);
     boolean started = false;
     try {
       opened.links.values().forEach(IssuerLink::start);

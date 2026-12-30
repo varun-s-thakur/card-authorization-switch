@@ -16,6 +16,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -37,6 +38,15 @@ final class IssuerLink implements AutoCloseable {
     void apply(Socket socket) throws IOException;
   }
 
+  /** Gets how long each purchase waited for its answer. Must not block. */
+  @FunctionalInterface
+  interface AnswerTimes {
+    void record(String issuerId, long nanos);
+  }
+
+  /** Whether the issuer is up, and since when: one value, so that the two belong together. */
+  record State(boolean up, Instant since) {}
+
   /** What the links of all issuers share. */
   record Shared(
       IssuerLinkConfig config,
@@ -44,6 +54,7 @@ final class IssuerLink implements AutoCloseable {
       LongSupplier connectionIds,
       SocketSetup socketSetup,
       DoubleSupplier random,
+      AnswerTimes answerTimes,
       ConnectionThreads threads,
       WriteWatchdog watchdog) {}
 
@@ -109,6 +120,8 @@ final class IssuerLink implements AutoCloseable {
   private volatile Optional<Socket> connecting = Optional.empty();
   // The latest connection. It stays here after its end, when it gives no more places.
   private volatile Optional<Session> session = Optional.empty();
+  // For the metrics. Replaced by the link thread only, where it logs issuer_up and issuer_down.
+  private volatile State state;
 
   // Touched by the link thread only.
   private final ReconnectPauses pauses;
@@ -119,7 +132,12 @@ final class IssuerLink implements AutoCloseable {
   IssuerLink(IssuerAddress issuer, Shared shared) {
     this.issuer = issuer;
     this.shared = shared;
-    this.inFlight = new InFlight(shared.config().maxInFlight());
+    this.inFlight =
+        new InFlight(
+            shared.config().maxInFlight(),
+            shared.clock(),
+            nanos -> shared.answerTimes().record(issuer.id(), nanos));
+    this.state = new State(false, shared.clock().instant());
     this.pauses =
         new ReconnectPauses(
             shared.config().reconnectPause(),
@@ -130,6 +148,19 @@ final class IssuerLink implements AutoCloseable {
 
   String issuerId() {
     return issuer.id();
+  }
+
+  /**
+   * As the log says it. The issuer gets purchases a moment before it is up here, because the reader
+   * thread makes it up. Down since the link was made until it is up for the first time.
+   */
+  State state() {
+    return state;
+  }
+
+  /** When the issuer last gave a response that matched; empty before the first. */
+  Optional<Instant> lastHeard() {
+    return inFlight.lastMatch();
   }
 
   /** Purchases that hold one of the issuer's places now. */
@@ -276,15 +307,22 @@ final class IssuerLink implements AutoCloseable {
   private void runWhileUp(Session open) throws InterruptedException {
     long upSince = System.nanoTime();
     failedConnects = 0;
-    LOG.log(INFO, "event=issuer_up issuer=" + issuer.id() + " conn=" + open.id);
-    keepAlive(open);
-    pauses.wasUpFor(Duration.ofNanos(System.nanoTime() - upSince));
-    if (!isStopping()) {
-      String reason = open.closedFor(CloseReason.SILENT) ? "silent" : "link_lost";
-      LOG.log(
-          WARNING,
-          "event=issuer_down issuer=" + issuer.id() + " conn=" + open.id + " reason=" + reason);
+    String reason = "bug";
+    try {
+      state = new State(true, shared.clock().instant());
+      LOG.log(INFO, "event=issuer_up issuer=" + issuer.id() + " conn=" + open.id);
+      keepAlive(open);
+      reason = open.closedFor(CloseReason.SILENT) ? "silent" : "link_lost";
+    } finally {
+      // Also after a fault, whose connection is about to be closed: the issuer must not stay up.
+      if (!isStopping()) {
+        state = new State(false, shared.clock().instant());
+        LOG.log(
+            WARNING,
+            "event=issuer_down issuer=" + issuer.id() + " conn=" + open.id + " reason=" + reason);
+      }
     }
+    pauses.wasUpFor(Duration.ofNanos(System.nanoTime() - upSince));
     // An orderly close can take some seconds more. The pause must not start before its end.
     open.awaitEnd();
   }

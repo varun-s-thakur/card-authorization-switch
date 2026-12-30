@@ -578,7 +578,7 @@ class SafWorkerTest {
     config = IssuerLinkConfig.builder().adviceIdlePause(LONG).build();
     long id = timedOut("BANK_A");
     long next = timedOut("BANK_A");
-    InFlight.Requests closing = TestLinks.proven(new InFlight(1).newConnection());
+    InFlight.Requests closing = TestLinks.proven(TestLinks.inFlight(1).newConnection());
     CountDownLatch askedAgain = new CountDownLatch(2);
     SafWorker worker =
         worker(

@@ -21,6 +21,7 @@ import java.net.SocketException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1143,6 +1144,198 @@ class IssuerLinkTest {
         links.close();
 
         assertThat(downLines(logs)).isEmpty();
+      }
+    }
+  }
+
+  // What the metrics say of the issuer. The clock stands still until the test moves it.
+
+  private static final Instant START = CLOCK.instant();
+
+  private TestClock openWithAClock(IssuerLinkConfig.Builder config) {
+    TestClock clock = new TestClock(START);
+    links =
+        IssuerLinks.open(
+            List.of(issuer.address("A")), config.build(), clock, connectionIds::incrementAndGet);
+    link = links.get("A").orElseThrow();
+    return clock;
+  }
+
+  private void awaitState(boolean up, Instant since) {
+    IssuerLink.State expected = new IssuerLink.State(up, since);
+    Await.until("the link to be " + expected, () -> link.state().equals(expected));
+  }
+
+  @Test
+  void state_followsTheIssuerThroughSilenceAndBack() throws Exception {
+    TestClock clock = openWithAClock(impatient());
+    try (Peer peer = issuer.accept()) {
+      IsoMessage echo = peer.receive().orElseThrow();
+      clock.advance(Duration.ofSeconds(1));
+      assertThat(link.state()).as("connected").isEqualTo(new IssuerLink.State(false, START));
+      assertThat(link.lastHeard()).as("connected, nothing heard").isEmpty();
+
+      peer.send(answerTo(echo));
+
+      awaitState(true, START.plusSeconds(1));
+      assertThat(link.lastHeard()).contains(START.plusSeconds(1));
+      clock.advance(Duration.ofSeconds(1));
+      untilTheEnd(peer);
+      awaitState(false, START.plusSeconds(2));
+    }
+
+    clock.advance(Duration.ofSeconds(1));
+    try (Peer peer = issuer.accept()) {
+      IsoMessage echo = peer.receive().orElseThrow();
+      assertThat(link.state()).as("connected again").isEqualTo(downSince(2));
+      assertThat(link.lastHeard()).as("on the first connection").contains(START.plusSeconds(1));
+
+      peer.send(answerTo(echo));
+
+      awaitState(true, START.plusSeconds(3));
+      assertThat(link.lastHeard()).contains(START.plusSeconds(3));
+    }
+  }
+
+  private static IssuerLink.State downSince(int seconds) {
+    return new IssuerLink.State(false, START.plusSeconds(seconds));
+  }
+
+  /** Neither the end of such a connection nor its silence is a new outage. */
+  @Test
+  void connectionsThatWereNeverUp_changeNeitherStateNorTime() throws Exception {
+    try (Logs logs = Logs.ofEveryLevel(IssuerLink.class)) {
+      TestClock clock = openWithAClock(quick().echoWait(Duration.ofMillis(50)));
+      clock.advance(Duration.ofSeconds(1));
+      issuer.accept().hangUp();
+      try (Peer silent = issuer.accept()) {
+        untilTheEnd(silent);
+      }
+      issuer.accept().close();
+      Await.until(
+          "three failed connections",
+          () -> logs.lines(Level.FINE, "event=link_pause issuer=A ").size() >= 3);
+
+      assertThat(link.state()).isEqualTo(new IssuerLink.State(false, START));
+      assertThat(link.lastHeard()).isEmpty();
+    }
+  }
+
+  @Test
+  void wrongAndLateAnswers_areNotHeard() throws Exception {
+    TestClock clock = openWithAClock(quick());
+    try (Logs answers = Logs.of(IssuerHandler.class);
+        Peer peer = issuer.acceptUp()) {
+      assertThat(result(exchange(request(1), Duration.ofMillis(1))))
+          .isEqualTo(new NoAnswer(Reason.TIMEOUT));
+      IsoMessage givenUp = peer.receive().orElseThrow();
+      clock.advance(Duration.ofSeconds(1));
+      Future<IssuerReply> waiting = exchange(request(2), LONG);
+      IsoMessage answer = answerTo(peer.receive().orElseThrow());
+
+      peer.send(answerTo(givenUp), with(answer, Field.AMOUNT, "000000099999"));
+
+      Await.until("both to be read", () -> answers.all().size() == 2);
+      assertThat(link.lastHeard()).as("the answer to the first echo").contains(START);
+
+      peer.send(answer);
+      assertThat(result(waiting)).isEqualTo(new Answered(answer));
+      Await.until(
+          "the right one to count", () -> link.lastHeard().equals(Optional.of(clock.instant())));
+    }
+  }
+
+  @Test
+  void close_leavesTheStateAsItWas() throws Exception {
+    TestClock clock = openWithAClock(quick());
+    try (Peer _ = issuer.acceptUp()) {
+      awaitState(true, START);
+      clock.advance(Duration.ofSeconds(1));
+
+      links.close();
+
+      assertThat(links.isTerminated()).as("the link thread has ended").isTrue();
+      assertThat(link.state()).isEqualTo(new IssuerLink.State(true, START));
+    }
+  }
+
+  /** The line comes after the change, so a fault there must take the change back. */
+  @Test
+  void faultWhileComingUp_leavesTheIssuerDown() throws Exception {
+    AtomicBoolean fails = new AtomicBoolean(true);
+    Handler faulty =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            if (record.getMessage().startsWith("event=issuer_up ")
+                && fails.compareAndSet(true, false)) {
+              throw new IllegalStateException("by the test");
+            }
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    Logger logger = Logger.getLogger(IssuerLink.class.getName());
+    logger.addHandler(faulty);
+    try {
+      open(quick());
+      try (Peer peer = issuer.acceptUp()) {
+        untilTheEnd(peer);
+      }
+      try (Peer _ = issuer.accept()) {
+        assertThat(fails).as("the fault happened").isFalse();
+        assertThat(link.state().up()).as("up while the next connection proves itself").isFalse();
+      }
+    } finally {
+      logger.removeHandler(faulty);
+    }
+  }
+
+  /** A fault of the link thread while the issuer is up closes the connection, so it is down. */
+  @Test
+  void faultWhileUp_isAnOutage() throws Exception {
+    AtomicBoolean fails = new AtomicBoolean();
+    // The link thread reads the time for the next echo.
+    Clock faulty =
+        new Clock() {
+          @Override
+          public Instant instant() {
+            if (fails.compareAndSet(true, false)) {
+              throw new IllegalStateException("by the test");
+            }
+            return START;
+          }
+
+          @Override
+          public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+          }
+
+          @Override
+          public Clock withZone(ZoneId zone) {
+            return this;
+          }
+        };
+    try (Logs logs = Logs.of(IssuerLink.class)) {
+      links =
+          IssuerLinks.open(
+              List.of(issuer.address("A")),
+              quick().echoAfter(Duration.ofMillis(300)).build(),
+              faulty,
+              connectionIds::incrementAndGet);
+      link = links.get("A").orElseThrow();
+      try (Peer peer = issuer.acceptUp()) {
+        awaitState(true, START);
+        fails.set(true);
+        assertThat(untilTheEnd(peer)).as("echoes after the fault").isEmpty();
+      }
+      try (Peer _ = issuer.accept()) {
+        assertThat(link.state().up()).as("up while the next connection proves itself").isFalse();
+        assertThat(downLines(logs)).containsExactly("event=issuer_down issuer=A conn=1 reason=bug");
       }
     }
   }

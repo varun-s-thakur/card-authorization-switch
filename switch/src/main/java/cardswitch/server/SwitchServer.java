@@ -103,8 +103,14 @@ final class SwitchServer implements AutoCloseable {
       RouteListener routes = RouteListener.open(database);
       started.push(routes::close);
       List<IssuerAddress> issuers = issuers(database);
+      List<String> issuerIds = issuers.stream().map(IssuerAddress::id).toList();
       IssuerLinks links =
-          IssuerLinks.open(issuers, linkConfig, clock, connectionIds::incrementAndGet);
+          IssuerLinks.open(
+              issuers,
+              linkConfig,
+              clock,
+              connectionIds::incrementAndGet,
+              metrics.answerTimes(issuerIds));
       started.push(links::close);
       Journal journal = new Journal(database, clock, linkConfig.answerTimeout());
       PanVault vault = new PanVault(keys);
@@ -115,7 +121,6 @@ final class SwitchServer implements AutoCloseable {
               clock,
               linkConfig.adviceLimits(),
               () -> ThreadLocalRandom.current().nextDouble());
-      List<String> issuerIds = issuers.stream().map(IssuerAddress::id).toList();
       List<SafWorker> workers = new ArrayList<>();
       for (String id : issuerIds) {
         IssuerLink link = links.get(id).orElseThrow();

@@ -78,6 +78,32 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # The user that the ops console reads the database with. Safe to run again.
+  console-user:
+    image: postgres:18.7-alpine3.24
+    environment:
+      PGHOST: postgres
+      PGDATABASE: cardswitch
+      PGCONNECT_TIMEOUT: "5"
+      PGOPTIONS: -c statement_timeout=10s -c lock_timeout=5s
+      PGUSER: ${DB_USER:?set DB_USER, or write .env with demo/make-env.sh}
+      PGPASSWORD: ${DB_PASSWORD:?set DB_PASSWORD, or write .env with demo/make-env.sh}
+      # Not ":?": Compose reads it even to start postgres alone. The file refuses an empty one.
+      CONSOLE_DB_PASSWORD: ${CONSOLE_DB_PASSWORD:-}
+    command:
+      [
+        "psql",
+        "--single-transaction",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-f",
+        "/db/console-reader.sql",
+      ]
+    volumes: ["./admin/db:/db:ro"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   issuer-a:
     <<: *issuer
     command: ["--bind", "0.0.0.0", "--port", "9001", "--bin", "99000101"]
@@ -111,6 +137,11 @@ services:
     depends_on:
       seed:
         condition: service_completed_successfully
+      # The switch does not need it and starts without it. But "up --wait" takes a container that has
+      # ended for a failure, unless another one waited for its end.
+      console-user:
+        condition: service_completed_successfully
+        required: false
       issuer-a:
         condition: service_healthy
       issuer-b:

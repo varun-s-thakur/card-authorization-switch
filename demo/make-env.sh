@@ -18,6 +18,7 @@ PAN_KEY_VERSION=1
 DB_URL=jdbc:postgresql://127.0.0.1:5433/cardswitch
 DB_USER=cardswitch
 DB_PASSWORD=$(password)
+CONSOLE_DB_PASSWORD=$(password)
 GRAFANA_ADMIN_PASSWORD=$(password)
 END
 echo "wrote $out"

@@ -12,8 +12,10 @@ import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,8 +25,8 @@ import java.util.function.ToLongFunction;
 
 /**
  * The metrics of the switch and their names (docs/design.md section 39). The parts count for
- * themselves, and this reads their counts when it is asked. The one thing it does on the path of a
- * message is to time an authorization.
+ * themselves, and this reads their counts when it is asked. The two things it does on the path of a
+ * message are to time an authorization and the issuer's part of it.
  *
  * <p>Every label has a small set of values that the switch or its operator fixed: response codes,
  * issuer IDs and a few words. Nothing that a peer sends becomes a label.
@@ -101,10 +103,40 @@ final class SwitchMetrics {
     };
   }
 
+  /** Times the answers of these issuers. An answer of another one would be a fault of ours. */
+  IssuerLink.AnswerTimes answerTimes(List<String> issuerIds) {
+    Map<String, Timer> timers = new HashMap<>();
+    for (String issuerId : issuerIds) {
+      timers.put(
+          issuerId,
+          Timer.builder("switch.issuer.answer")
+              .description("From the send of a purchase to the issuer until its answer")
+              .tag("issuer", issuerId)
+              .serviceLevelObjectives(BUCKETS)
+              .register(registry));
+    }
+    Map<String, Timer> fixed = Map.copyOf(timers);
+    return (issuerId, nanos) -> fixed.get(issuerId).record(nanos, NANOSECONDS);
+  }
+
   void issuer(IssuerLink link, SafWorker worker) {
     String issuerId = link.issuerId();
     held.add(link);
     held.add(worker);
+    Gauge.builder("switch.issuer.up", link, up -> up.state().up() ? 1 : 0)
+        .description("1 while the issuer answers echoes, 0 while it is down")
+        .tag("issuer", issuerId)
+        .register(registry);
+    timestamp(
+        link,
+        "switch.issuer.state.since.timestamp",
+        "When the issuer last went up or down; the start of the switch before that",
+        since -> epochSeconds(since.state().since()));
+    timestamp(
+        link,
+        "switch.issuer.last.heard.timestamp",
+        "When the issuer last gave a response that matched a request",
+        heard -> heard.lastHeard().map(SwitchMetrics::epochSeconds).orElse(Double.NaN));
     Gauge.builder("switch.in.flight", link, IssuerLink::requestsInFlight)
         .description("Authorizations that hold one of the issuer's places now")
         .tag("issuer", issuerId)
@@ -144,6 +176,19 @@ final class SwitchMetrics {
         .description("Connections on the acquirer port that were closed at once")
         .tag("reason", "cap")
         .register(registry);
+  }
+
+  private void timestamp(
+      IssuerLink link, String name, String description, ToDoubleFunction<IssuerLink> value) {
+    Gauge.builder(name, link, value)
+        .description(description)
+        .baseUnit("seconds")
+        .tag("issuer", link.issuerId())
+        .register(registry);
+  }
+
+  private static double epochSeconds(Instant at) {
+    return at.toEpochMilli() / 1000.0;
   }
 
   private Timer authorizations(String code) {

@@ -1006,6 +1006,7 @@ message, which no constraint can check.
 | `V5__acquirer_reversals.sql`        | `reversal` (section 32), the index of the sweep (section 34) | T15  |
 | `V6__dead_letters.sql`              | `DEAD_LETTER` and `refusals` in `saf` (section 36)           | T21  |
 | `V7__index_open_advices.sql`        | The index `saf_open`, for the metrics (section 39)           | T25  |
+| `V8__index_console_searches.sql`    | Eight indexes for the searches of the console (section 47)   | T37a |
 
 `issuer`: `id` (text key, 1 to 20 of `A-Z`, `0-9` and `_`), `host`, `port`.
 
@@ -2144,7 +2145,8 @@ get up to 256 purchases that all end in a `68` and an advice. One question and o
   minute, which would refuse good purchases that much longer to save a few connects.
 - **In memory only.** After a restart every issuer is down until its first echo is answered. The advices are in the database.
 - **Log.** `event=issuer_up` at `INFO`. `event=issuer_down` at `WARNING`, with `reason=silent` or `link_lost`, only if the issuer was
-  up, so an outage is one pair of lines. The link thread writes both, so they can't change places. A shutdown is no outage and writes
+  up, so an outage is one pair of lines. The link thread writes both, so they can't change places. A fault of that thread closes the
+  connection and is an outage too, with `reason=bug`. The metrics of section 46 change with these lines. A shutdown is no outage and writes
   no `issuer_down`. `link_up` is `DEBUG`, and so is `link_pause` with the length of each pause. A connection that ends before it was up
   counts as a failed connect, with the reason of its end as the `error`: a `WARNING` for the first, `DEBUG` for those that follow until
   the issuer is up.
@@ -2168,7 +2170,7 @@ stay within their limits and start again. `InFlightTest` (T20): the first answer
 issuer is down, no attempt counted, also over a restart, and nothing sent to an issuer that has answered no echo.
 
 **Open questions.** None. Milestone 5 measures whether 25 s is right under load. The console reads the state of
-each issuer and past outages from new metrics of the switch (section 46, T37a).
+each issuer and past outages from metrics of the switch (section 46).
 
 ## 36. Back-off, the retry cap and dead letters
 
@@ -2453,7 +2455,7 @@ arguments and exit codes. `LoadEndToEndTest`
 
 **Decision.** The switch counts with Micrometer and serves the result as Prometheus text on `GET /metrics`, on the JDK's HTTP server,
 on an address and port of its own (`--metrics-bind`, `--metrics-port`; loopback and 9464). The queue of reversal advices is counted
-from the database, by a thread of its own at intervals. Built in T25.
+from the database, by a thread of its own at intervals. Built in T25; the four of an issuer in T37a.
 
 **Why.** Milestone 5 measures the switch, and T26 puts alerts on it. Two states never end by themselves and show nowhere else: an
 advice that is never answered, or refused with a code the switch does not know, never becomes a dead letter (section 36). Rejected:
@@ -2469,17 +2471,21 @@ directly. With it come the Prometheus client, `micrometer-core` and three small 
 
 **Behaviour.**
 
-| Name (as scraped)                           | Labels            | What                                                                                                     |
-| ------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------- |
-| `switch_authorizations_seconds` (histogram) | `rc`              | Each `0100` that reached a handler, by the code of its answer, `none` without one. Its count is the rate |
-| `switch_in_flight`                          | `issuer`          | Places of the issuer taken by purchases now                                                              |
-| `switch_answer_timeouts_total`              | `issuer`, `kind`  | Sent, and no answer in time; `kind` is `authorization` or `reversal_advice`                              |
-| `switch_reversal_advices`                   | `issuer`, `state` | Rows of `saf`; `state` is `pending` or `dead_letter`                                                     |
-| `switch_reversal_advice_oldest_age_seconds` | `issuer`          | Now less the `created_at` of the oldest `PENDING` advice; 0 with none                                    |
-| `switch_advice_refusals_total`              | `issuer`          | Answers to an advice with a code other than `00` or `94`                                                 |
-| `switch_queue_read_failures_total`          |                   | Reads of the queue that gave nothing                                                                     |
-| `switch_connections_refused_total`          | `reason="cap"`    | Connections closed at once on the acquirer port                                                          |
-| `hikaricp_connections_*`                    | `pool="journal"`  | HikariCP's own: in use, idle, waited for, timed out waiting, and how long taking one and using it took   |
+| Name (as scraped)                             | Labels            | What                                                                                                     |
+| --------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------- |
+| `switch_authorizations_seconds` (histogram)   | `rc`              | Each `0100` that reached a handler, by the code of its answer, `none` without one. Its count is the rate |
+| `switch_in_flight`                            | `issuer`          | Places of the issuer taken by purchases now                                                              |
+| `switch_issuer_up`                            | `issuer`          | 1 or 0, as `issuer_up` and `issuer_down` are logged (T37a, rules in section 46)                          |
+| `switch_issuer_state_since_timestamp_seconds` | `issuer`          | When that last changed; the start of the switch before                                                   |
+| `switch_issuer_last_heard_timestamp_seconds`  | `issuer`          | When a response last matched; `NaN` before the first                                                     |
+| `switch_issuer_answer_seconds` (histogram)    | `issuer`          | From the send of a purchase to its answer                                                                |
+| `switch_answer_timeouts_total`                | `issuer`, `kind`  | Sent, and no answer in time; `kind` is `authorization` or `reversal_advice`                              |
+| `switch_reversal_advices`                     | `issuer`, `state` | Rows of `saf`; `state` is `pending` or `dead_letter`                                                     |
+| `switch_reversal_advice_oldest_age_seconds`   | `issuer`          | Now less the `created_at` of the oldest `PENDING` advice; 0 with none                                    |
+| `switch_advice_refusals_total`                | `issuer`          | Answers to an advice with a code other than `00` or `94`                                                 |
+| `switch_queue_read_failures_total`            |                   | Reads of the queue that gave nothing                                                                     |
+| `switch_connections_refused_total`            | `reason="cap"`    | Connections closed at once on the acquirer port                                                          |
+| `hikaricp_connections_*`                      | `pool="journal"`  | HikariCP's own: in use, idle, waited for, timed out waiting, and how long taking one and using it took   |
 
 - **The latency** starts when the handler has the message and ends when its answer is decided. It holds the database steps and the wait for
   the issuer, or for the first request if this is a copy. It does not hold the reader's checks, the wait for one of the 64 permits of a
@@ -2488,7 +2494,7 @@ directly. With it come the Prometheus client, `micrometer-core` and three small 
 - **Not counted as an authorization:** what the reader thread answers by itself, such as a `30` for a message that is not valid, and an `0400`.
 - **A label** is a response code, an issuer ID (the table allows `[A-Z0-9_]{1,20}`, at most 64 rows) or a fixed word. Nothing that a peer
   sends becomes a label, so no card number can, and the number of series is fixed at the start.
-- **The message path** gains one timer around the handler and nothing else: no database call and no lock of ours. The parts keep plain
+- **The message path** gains one timer around the handler, one around the wait for the issuer, and the time of each match: no database call and no lock of ours. The parts keep plain
   counters (`LongAdder`) and the registry reads them when it is scraped.
 - **The queue** is read by the thread `metrics-queue`: one statement, 10 s after the last one ended, with a connection of the pool and the
   limits of section 23. `V7__index_open_advices.sql` adds `saf_open` on `(issuer_id, state, created_at)` for the rows that are not `DONE`,
@@ -2561,7 +2567,7 @@ is sent anywhere: it shows at `127.0.0.1:9090/alerts` and on the dashboard. Buil
 - **Each alert names what to do** in its `description`.
 - **The dashboard** (`monitoring/grafana/dashboards/switch.json`) has the scrape, dead letters, the oldest advice, the firing alerts,
   authorizations by response code, latency (p50, p95, p99), purchases in flight, answer timeouts, the queue, its age, refusals and
-  failed reads, the database pool and refused connections. The four figures at the top are those of now, and one that can't be read shows `unknown`, not a number. It is changed in
+  failed reads, the database pool, refused connections, which issuers are up, and the answer time of each (p50, p99). The four figures at the top are those of now, and one that can't be read shows `unknown`, not a number. It is changed in
   the file: Grafana can't save over it.
 - **Versions.** Prometheus 3.13.7, the older line that still gets fixes, and Grafana 13.4.1, both pinned in `compose.yaml`.
 - **Addresses.** Both ports are on 127.0.0.1 only. `prometheus.yml` scrapes the service `switch:9464`. For a switch that runs on the
@@ -2620,11 +2626,16 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 
 - **Settings.** The first line writes `.env` with new random test keys and passwords. It refuses a file that exists, and
   git ignores it. The environment wins over the file. Without `DB_USER` and `DB_PASSWORD` Compose stops and names the
-  script; without the card keys the switch stops and names the variable; without `GRAFANA_ADMIN_PASSWORD` Grafana stops.
+  script; without the card keys the switch stops and names the variable; without `GRAFANA_ADMIN_PASSWORD` Grafana stops;
+  without `CONSOLE_DB_PASSWORD` `console-user` stops, and `up --wait` ends with an error, but the switch runs.
   Only the first two are required by the file itself, so that `docker compose up -d --wait postgres` needs no more.
 - **Order.** `postgres` healthy, then `migrate` makes the tables, then `seed` runs `demo/routes.sql` and
   `demo/compose-hosts.sql` in one transaction, which points the two issuers at their services, then the switch starts and reads them.
-  `migrate` and `seed` end with 0 and run again at each `up`, which changes nothing.
+  `console-user` runs `admin/db/console-reader.sql` beside `seed` (section 47).
+  These three end with 0 and run again at each `up`, which changes nothing.
+- **The switch waits for `console-user`, but as an optional dependency** (`required: false`), so it starts without it. The switch does not need
+  it. The wait is there because `up --wait` takes a container that has ended, also with 0, for a failure unless another service waits
+  for its end (tried in T37a). Once `admin` runs in Compose and depends on it (T42), the switch need not.
 - **Health.** The switch is healthy when it listens on 8583 and 9464, an issuer when it listens on its port. Neither
   check opens a connection. A purchase right after `up` can still get `91` for the moment until the first echo of an
   issuer is answered.
@@ -2649,6 +2660,8 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 
 - **A volume from another `.env`** keeps the old database password, so `migrate` can't log in. `docker compose down -v`
   removes the volume with every row.
+- **A `.env` from before T37a** has no `CONSOLE_DB_PASSWORD`, and the script does not change a file that exists. `up --wait` then ends with
+  `set CONSOLE_DB_PASSWORD` in the log of `console-user`. Add the line by hand.
 - **New card keys over an old volume** leave stored card numbers unreadable (section 22).
 - **A port that is taken,** such as by a switch on the host, stops `up` with Docker's message.
 - **The issuers forget** their balances and requests when their containers are made again.
@@ -2662,7 +2675,8 @@ and then `00` again. PostgreSQL was published on 5434 there, as 5433 was taken. 
 commands of `README.md` ran on a clone from GitHub, on 5433: about 40 s to the first approved purchase with the base images there, then
 `silent` at issuer B gave `68` and `91`, and after `up` the reversal was confirmed. `SwitchMainTest` and `SwitchProgramTest`
 cover `migrate`, `MonitoringTest` both Prometheus files, `DemoRoutesTest` (T35) that the two SQL files set the hosts and put them
-back. That `make-env.sh` refuses a file that exists was tried by hand in T35.
+back. That `make-env.sh` refuses a file that exists was tried by hand in T35. In T37a: `up --wait` from no
+volumes ended with 0, and with 1 and the message without `CONSOLE_DB_PASSWORD`, while the switch started; `postgres` alone still needs only two variables.
 
 **Open questions.** Whether CI should build the images. The first run on Linux was that of T32 (section 42).
 
@@ -3047,7 +3061,7 @@ and from Prometheus. It also serves the built console, so there is one address. 
 - **Versions.** Spring Boot 4.2.1, with Java 25. It brings JUnit 6, HikariCP 7.1.0 and the PostgreSQL driver 42.7.15. `admin` tests with JUnit 6,
   as Spring's test support needs it; the other modules stay on 5 (section 6). `admin` depends on no module of ours, and none on it.
 
-Where the live figures come from. `NEW` marks what the switch does not have yet:
+Where the live figures come from. `NEW` marks what the switch got for it in T37a:
 
 | Figure                      | Expression, shortened                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -3062,7 +3076,7 @@ Where the live figures come from. `NEW` marks what the switch does not have yet:
 | p99 of an issuer            | `switch_issuer_answer_seconds_bucket` NEW                                                        |
 | Timeouts of an issuer, in % | Timeouts over timeouts and answers (`switch_issuer_answer_seconds_count`), 5 min                 |
 
-**The switch gains four metrics (T37a).** The plan was to leave the switch alone, but nothing outside it knows whether an issuer is up.
+**The switch gained four metrics (T37a).** The plan was to leave the switch alone, but nothing outside it knows whether an issuer is up.
 Rejected ways to work it out from what exists:
 
 - From answers `91`. They have no issuer in the metrics, and an issuer nobody buys from gives none.
@@ -3071,15 +3085,16 @@ Rejected ways to work it out from what exists:
 - A connection of `admin` to the issuer. That shows that `admin` reaches it, and section 35 says that an open connection says little.
 - A table of outages that the switch writes. Section 35 decided against state in the database: it is wrong after a crash.
 
-| Metric                                                | Rule                                                                                                          |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `switch_issuer_up{issuer}`                            | 1 or 0, as `issuer_up` and `issuer_down` are logged. 0 from the start                                         |
-| `switch_issuer_state_since_timestamp_seconds{issuer}` | The time of that change. Both are read from one value that the link thread replaces, so they can't contradict |
-| `switch_issuer_last_heard_timestamp_seconds{issuer}`  | Of the last response that matched, also from an earlier connection. `NaN` before the first                    |
-| `switch_issuer_answer_seconds{issuer}` (histogram)    | From the send of a purchase to its matching answer, with the buckets of section 39. A timeout is not in it    |
+| Metric                                                | Rule                                                                                                       |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `switch_issuer_up{issuer}`                            | 1 or 0, as `issuer_up` and `issuer_down` are logged. 0 from the start                                      |
+| `switch_issuer_state_since_timestamp_seconds{issuer}` | The time of that change. The link thread replaces both as one value, but a scrape reads it once for each   |
+| `switch_issuer_last_heard_timestamp_seconds{issuer}`  | Of the last response that matched, also from an earlier connection. `NaN` before the first                 |
+| `switch_issuer_answer_seconds{issuer}` (histogram)    | From the send of a purchase to its matching answer, with the buckets of section 39. A timeout is not in it |
 
-The first three are read when Prometheus asks. The last is one more record on the path of a message, beside the one of section 39: no
-lock and no database call.
+The first three are read when Prometheus asks. On the path of a message are the last one, beside the timer of section 39, and the time of
+each match: no lock and no database call. A scrape that falls into a change can show the new time beside the old state, or the other way
+round, until the next one 5 s later. A fault of the link thread takes the issuer down too, as its connection closes.
 
 | Limit                                   | Value                  | When it is hit                            |
 | --------------------------------------- | ---------------------- | ----------------------------------------- |
@@ -3104,15 +3119,16 @@ lock and no database call.
 - **A card number in the wrong field.** Fields 37 and 42 are shown as sent, and section 20 names what can't be told apart there.
 - **Any program on this machine** can read the API. It holds masked numbers of test cards.
 
-**Tests.** `openapi.yaml` passes two validators, and the types made from it compile (T36). `admin` gets its tests in T37b and T41, the four
-metrics theirs in T37a.
+**Tests.** `openapi.yaml` passes two validators, and the types made from it compile (T36). `admin` gets its tests in T37b and T41. The four
+metrics (T37a): `IssuerLinkTest` through connect, silence, a new connection, a shutdown and faults of the link thread, with a clock that the test
+moves; `InFlightTest` for what is timed and what is heard; `MetricsTest` over HTTP; an outage by hand in Compose.
 
 **Open questions.** None.
 
 ## 47. What the console reads, its indexes and its database user
 
 **Decision.** Migration `V8` adds eight indexes for the console. `admin` logs in as `console_reader`, who can read the columns it needs and
-nothing else. Not built yet: T37a.
+no others, and change nothing. Built in T37a.
 
 **Why.** Without an index a search reads the whole journal, in the database that payments wait for. With a user of its own, a
 fault in `admin` can't change a row or read a card number. Rejected:
@@ -3158,12 +3174,15 @@ as no update of a journal row was "heap-only" before either. Two statements for 
 | As today           | 19.5 and 19.7             | 6,900 and 8,000         | 1,077 and 1,221            |
 | With the console's | 27.6 and 27.7             | 11,500 and 12,200       | 890 and 1,138              |
 
-The records are certain. The payments/s are not: the two runs of today's indexes are as far apart as the two rows. So T37a measures the
-whole switch before and after. The 2,000 requests/s of `BENCHMARKS.md` were measured without these indexes, and it says so from then on.
-`saf_waiting` was added after this measurement; it is written for an advice only.
+The records are certain. The payments/s are not: the two runs of today's indexes are as far apart as the two rows. So T37a measured the
+whole switch on the laptop, with and without `V8` (`BENCHMARKS.md`): 40% more records and about 35% more bytes in the log for a payment, 0.3 ms more at the
+median, and p99 from 40.8 to 42.5 ms at 600 requests/s and from 43.7 to 47.8 ms at 700. So the target of 50 ms holds, with less room at 700. The
+short stalls came with both builds. The 2,000 requests/s of EC2 were measured without these indexes, and it says so there.
+`saf_waiting` was added after the trial above; it is written for an advice only.
 
-**The user** is made by one file, `admin/db/console-reader.sql`, run by `psql` as the owner of the tables, after `migrate`: by a service in
-Compose and by the tests. It can run again, which also sets a new password.
+**The user** is made by one file, `admin/db/console-reader.sql`, run by `psql` as the owner of the tables, after `migrate`: by the service
+`console-user` in Compose and by the tests. It can run again, which also sets a new password. It reads the password from `CONSOLE_DB_PASSWORD`
+itself, so that it is on no command line, and stops with a message if that is empty. The rest of it:
 
 ```sql
 SELECT 'CREATE ROLE console_reader' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'console_reader') \gexec
@@ -3174,6 +3193,7 @@ ALTER ROLE console_reader SET statement_timeout = '5s';
 ALTER ROLE console_reader SET lock_timeout = '2s';
 ALTER ROLE console_reader SET plan_cache_mode = 'force_custom_plan';
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM console_reader;
+REVOKE TEMPORARY ON DATABASE :"DBNAME" FROM PUBLIC;
 GRANT SELECT (id) ON issuer TO console_reader;
 GRANT SELECT (id, acquirer_id, stan, transmitted_at, state, pan_masked, processing_code, amount, currency,
   local_time, local_date, rrn, terminal_id, merchant_id, issuer_id, issuer_stan, issuer_transmitted_at,
@@ -3182,10 +3202,14 @@ GRANT SELECT ON journal_event, saf, reversal TO console_reader;
 ```
 
 Tried in T36, run twice: reading `pan_ciphertext`, `pan_hash` or `issuer.host` is refused, and so are `SELECT *` on `journal` and a change to `saf`, also
-after the session turned `default_transaction_read_only` off. The rights are what protects; that setting is only a second line.
+after the session turned `default_transaction_read_only` off. The rights are what protects; the settings are only a second line,
+as a session can change them. Temporary tables were found in T37a: everyone may make them unless the right is taken away.
 
 **Failure modes.**
 
+- **It can still make large objects,** as every user of PostgreSQL can, once the session has turned its read-only setting off. They take disk
+  and touch no table. Named, not solved.
+- **A second run takes back rights to tables,** not a role or a right to something else that someone gave by hand.
 - **A new column** can't be read until it is granted. That is the safe side, and a test that reads every column of the API shows it.
 - **Two filters that are each common but rarely together** can read many rows before one fits. The 5 s end it with a `503` that asks for a
   narrower search.
@@ -3193,7 +3217,9 @@ after the session turned `default_transaction_read_only` off. The rights are wha
   million rows it is seconds, and the switch isn't running then, as it migrates before it opens its port (section 23).
 - **A search takes the disk from payments.** At most 5 at a time, 5 s each.
 
-**Tests.** By hand in T36, as above. T37a: the constraints of `V8` in `MigrationTest` style, each plan, the claim of section 31 still on `saf_due`,
-and the rights of the user.
+**Tests.** By hand in T36, as above. `ConsoleSearchTest` (T37a), as `console_reader` on 10,000 rows with a long queue: the plan of each search, with
+its index and no sequential scan; each refused read and write beside one that is allowed; the script twice and without a password.
+`SafStoreTest`: the claim of section 31 still on `saf_due` and the read of section 39 on `saf_open`, beside the new `saf_waiting`.
 
-**Open questions.** What the indexes cost at 700 requests/s and above (T37a). Whether to measure on EC2 again: the user decides.
+**Open questions.** What the indexes cost at 2,000 requests/s and with a journal that no longer fits in memory. Whether to measure on EC2 again:
+the user decides.

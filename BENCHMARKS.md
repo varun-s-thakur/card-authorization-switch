@@ -298,6 +298,9 @@ Scripts, reports and histograms are in `.claude/logs/bench/T30/` on the machine 
 blocks, 36.6 to 44.5 ms; all 720,000 requests approved). One AWS `c7a.2xlarge` ran everything: the load generator, the switch, the
 simulated issuer and PostgreSQL.
 
+**This is from before migration `V8`** (T37a), whose indexes for the ops console make each payment write more. The entry below measures that
+on the laptop; it was not measured here.
+
 | Item       | Value                                                                                                                                                                                                              |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Machine    | EC2 `c7a.2xlarge` in `us-east-1`: AMD EPYC 9R14, 8 vCPUs that are 8 cores, 16 GB RAM, no swap; Ubuntu 24.04.5, kernel 7.0.0-1021-aws; Docker 29.10.2, Compose 5.8.1                                                |
@@ -389,3 +392,57 @@ that started the run (not tracked). The instance ran for 80 minutes, about $0.56
 - A run is 60 s on a fresh database. What happens over hours, or with a large journal, was not measured.
 - The load generator, the issuer and the database share the machine with the switch.
 - The disk is a network volume with its provisioned defaults; another volume would give another figure.
+
+## 2026-12-30 - before and after the console's indexes (migration V8)
+
+**With `V8` a payment writes 40% more records to PostgreSQL's log. The median answer takes about 0.3 ms longer, and p99 rises by 2 to 4 ms at the
+median: 42.5 ms at 600 requests/s and 47.8 ms at 700, so both still hold the target.** Runs with a stall were more frequent with `V8` (4 of 12
+against 2 of 12), but they happen with both builds, and this is too few runs to say that the indexes make them more likely.
+
+| Item       | Value                                                                                                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Machine    | As the baseline                                                                                                                                                                                             |
+| Commit     | `d172c41` with the changes of T37a, not committed yet. "Before" is a copy of the same source without `V8__index_console_searches.sql`, so both have the new metrics                                         |
+| JVM        | As the baseline                                                                                                                                                                                             |
+| Database   | PostgreSQL 18.7 (`postgres:18.7-alpine3.24`), otherwise as the baseline; switch pool 30; a fresh volume for every block                                                                                     |
+| Load       | As the baseline: 8 connections, one 60 s warm-up run, three measured runs of 60 s, `0100` purchases of amount 1                                                                                             |
+| Blocks     | A block is one switch: fresh volume, warm-up, three runs 10 s apart. Order: before, after, after, before at 600 requests/s, then the same at 700                                                            |
+| Conditions | Power plan Balanced. VS Code, Chrome, Edge and two idle Gradle daemons open; 0.8 to 1.3 GB RAM free at the start of a block. Metrics endpoint read twice in a block, not in a run. No console was searching |
+| Target     | p99 under 50 ms, from the planned send time                                                                                                                                                                 |
+
+### Before and after
+
+Medians of six runs. `91` is the sum over the six; every request got an answer.
+
+| Requests/s | p50 ms, before / after | p99 ms, before / after | p99.9 ms, before / after | `91`, before / after | Log records for a payment | Log bytes for a payment |
+| ---------- | ---------------------- | ---------------------- | ------------------------ | -------------------- | ------------------------- | ----------------------- |
+| 600        | 28.9 / 29.2            | 40.8 / 42.5            | 71.9 / 73.3              | 7 / 0                | 20.6 / 28.9               | 1,920 / 2,620           |
+| 700        | 29.2 / 29.5            | 43.7 / 47.8            | 72.0 / 85.4              | 0 / 352              | 20.7 / 29.0               | 1,930 / 2,600           |
+
+### Every measured run
+
+p99 in ms, the two blocks of each build in the order they ran. All runs reached their rate and sent on time (send lag p99 at most 2.3 ms).
+
+| Requests/s | Before `V8`                                     | After `V8`                                         |
+| ---------- | ----------------------------------------------- | -------------------------------------------------- |
+| 600        | 40.4, 41.6, 343.4 (7 `91`) and 41.1, 39.3, 40.0 | 81.7, 42.4, 107.2 and 42.3, 41.1, 42.6             |
+| 700        | 185.6, 43.1, 43.8 and 42.9, 43.5, 46.7          | 41.5, 127.1, 41.3 and 48.1, 47.4, 476.8 (352 `91`) |
+
+### Reading
+
+- **The records are certain.** They are the same in both blocks of a build to within 0.2%, and agree with the trial of design section 47 (19.6 and 27.7).
+- **The median is small but steady:** the middle run of each of the four blocks with `V8` is 0.1 to 0.5 ms above those of the blocks without it at the same rate.
+- **p99 at the median is close to the noise.** The baseline and T30 differed by 7 ms with the same build in two sessions. At 700 the margin to the
+  target is now 2 ms.
+- **The stalls decide the tail, as before.** A run with one has a p99 of 82 to 477 ms, a run without one 39 to 48. The `91`s are the issuer's 256 places
+  running out for a moment: 7 within 0.04 s before `V8`, 352 over 3 s near the end of a run after it. Their cause is still not known.
+- **Warm-ups** refused 0, 101, 0, 0 requests at 600 and 0, 0, 31, 80 at 700, in the order of the blocks: with both builds.
+
+### Limits of this
+
+- Six runs for each cell, in one session. A difference in how often stalls happen would need many more.
+- The journal was empty at the start and had at most 170,000 rows at the end. With millions of rows the indexes no longer fit in memory, and that was not measured.
+- 700 requests/s is far below what the EC2 machine does. The cost at 2,000 is not known.
+- Laptop figures for before and after only.
+
+Scripts, reports and histograms are in `.claude/logs/bench/T37a/` on the machine that ran it (not tracked).

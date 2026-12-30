@@ -1670,7 +1670,7 @@ authorize ok: 1/1 answered, 1 approved
   `99000299` to `ISSUER_B` on port 9002, both on this machine. Running it again sets their hosts and ports back.
 - **The demo** with everything in containers is in section 41. With the switch on the host: it makes the tables when
   it starts, and reads the issuers only then. So: `docker compose up -d --wait postgres`,
-  start and stop the switch once, run `demo/routes.sql` (running it again changes nothing), start the two
+  start and stop the switch once, run `demo/routes.sql` (running it again sets the same rows), start the two
   simulators, start the switch, then `authorize` with `--bin 99000101` and with `--bin 99000201`.
 
 **Failure modes.** A request that is sent twice lowers the balance twice. That is wanted: `ChaosTest` finds double sends that way.
@@ -2379,7 +2379,8 @@ computed by hand.
 - **Latency** is the time of the answer minus the time the request was due. The timeout counts from the send, since it is about the
   switch, not about the plan.
 - **Numbers.** The retrieval reference is `n + 1`, as in `authorize`, so the issuer's random choices repeat. The trace numbers
-  start from the clock and are counted over all connections, so none repeats within a second.
+  start from the clock and are counted over all connections, so none repeats within a second. Above 1,000 requests/s they are used faster
+  than the milliseconds go by, so the next run can start among them. That does harm only if both runs send in the same second.
 - **Warm-up.** The requests due in the first `--warmup-s` seconds are sent like the others. Of them the report gives only how many
   were planned and answered. `unmatched` alone counts the whole run, since such a message belongs to no request.
 - **Cap.** At most 1,000 requests of a connection wait for an answer. At the cap the sender waits, and its requests go out late;
@@ -2442,7 +2443,8 @@ here would have to be chosen before the latencies are known. Rejected: Micromete
 
 **Tests.** `LoadClientTest` (T24), against a fake switch: a switch that takes a second over one request shows that second in the
 percentiles, with a time that the test moves; answers in another order, lost, unmatched; a connection that closes; the cap and the
-last send; a write that does not end; numbering and warm-up; the histogram file; arguments and exit codes. `LoadEndToEndTest`
+last send; a write that does not end; numbering and warm-up; the histogram file, also one that opens and then can't be written (T35);
+arguments and exit codes. `LoadEndToEndTest`
 (T24): the real switch answers every planned request and has its row.
 
 **Open questions.** None.
@@ -2526,7 +2528,8 @@ The JDK reads those properties once, when the first server of the process is mad
 
 **Tests.** `MetricsTest` (T25), over HTTP against the whole switch with a scripted issuer: each value changes when the thing happens; the
 age with a moved clock; dead letters after a restart; `NaN` when the table can't be read; the port taken; no card number in the text.
-`MetricsServerTest`: paths and methods, a request that does not end, a caller that does not read, the cap, the port taken.
+`MetricsServerTest`: paths and methods, a request that does not end, a caller that does not read, the cap, too many and too
+large headers (T35), the port taken.
 `AdviceQueueMonitorTest`, `SwitchMetricsTest`, `InFlightTest`; `SafStoreTest`: the statement, and that it uses `saf_open`.
 
 **Open questions.** None.
@@ -2638,8 +2641,8 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 - **Traffic.** `acquirer-sim` is a service in the profile `tools`, so `up` leaves it out.
 - **Outages.** `docker compose attach --sig-proxy=false issuer-b`, then type `refuse`, `hang-up`, `silent` or `up`
   (section 29). Ctrl+C then leaves the simulator running; without the option it would end it.
-- **Switch on the host.** After a full `up`, first `docker compose stop switch issuer-a issuer-b`, which hold its ports
-  and the issuers'. Start only `postgres` and, for monitoring, `grafana` with
+- **Switch on the host.** After a full `up`, first `docker compose stop switch issuer-a issuer-b`. The switch holds
+  ports 8583 and 9464; the issuers hold none, and are only not needed. Start only `postgres` and, for monitoring, `grafana` with
   `PROMETHEUS_CONFIG=prometheus.host.yml` (section 40). Run `demo/routes.sql` again, which puts the issuer hosts back.
 
 **Failure modes.**
@@ -2649,7 +2652,8 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 - **New card keys over an old volume** leave stored card numbers unreadable (section 22).
 - **A port that is taken,** such as by a switch on the host, stops `up` with Docker's message.
 - **The issuers forget** their balances and requests when their containers are made again.
-- **On Linux** the `.env` written by the script belongs to root.
+- **On Linux** the `.env` written by the script belongs to root, and every user of the machine can read it. It holds test keys only;
+  `sudo chown "$USER" .env && chmod 600 .env` keeps it to yourself. The EC2 instance does this (section 42).
 
 **Tests.** No automated test starts the stack. By hand in T31, from a copy of the files a clone gets and with no volumes:
 `up --wait` ended with every service healthy, a purchase at each issuer was approved, the journal held both, Grafana
@@ -2657,7 +2661,8 @@ showed them, `stop` ended the switch with exit code 143 in under 2 s, a second `
 and then `00` again. PostgreSQL was published on 5434 there, as 5433 was taken. In T34 the
 commands of `README.md` ran on a clone from GitHub, on 5433: about 40 s to the first approved purchase with the base images there, then
 `silent` at issuer B gave `68` and `91`, and after `up` the reversal was confirmed. `SwitchMainTest` and `SwitchProgramTest`
-cover `migrate`, `MonitoringTest` both Prometheus files.
+cover `migrate`, `MonitoringTest` both Prometheus files, `DemoRoutesTest` (T35) that the two SQL files set the hosts and put them
+back. That `make-env.sh` refuses a file that exists was tried by hand in T35.
 
 **Open questions.** Whether CI should build the images. The first run on Linux was that of T32 (section 42).
 
@@ -2760,7 +2765,8 @@ its histograms. A generator on the host would go through Docker's proxy for the 
   of gp3 at 3,000 IOPS and 125 MB/s.
 
 **Tests.** `infra/tests/plan.tftest.hcl` (`terraform -chdir=infra test`, AWS mocked, not run by CI): SSH from the one address,
-a range and `0.0.0.0/0` refused, a private key path refused, the instance ends on a shutdown, the deadline has `max_hours`.
+a range and `0.0.0.0/0` refused, a private key path refused, the instance ends on a shutdown, the deadline has `max_hours`; a lifetime,
+a URL and a ref that the start script could not take as they are refused (T35).
 
 **Open questions.** Whether CI should run `terraform validate` and these tests.
 

@@ -4,6 +4,7 @@ import cardswitch.iso.Pan;
 import cardswitch.iso.card.TestCards;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -189,7 +190,7 @@ public final class AcquirerSimMain {
         new LoadClient(plan, target, LoadClient.Limits.DEFAULT, clock, Ticker.SYSTEM, out).run();
   }
 
-  private static Optional<Path> histogramFile(String name) {
+  private static Optional<LoadClient.HistogramFile> histogramFile(String name) {
     if (name == null) {
       return Optional.empty();
     }
@@ -209,7 +210,7 @@ public final class AcquirerSimMain {
       throw new IllegalArgumentException(
           "the file name of --histogram-out must not hold 12 or more digits in a row");
     }
-    return Optional.of(path);
+    return Optional.of(() -> Files.newOutputStream(path));
   }
 
   /** The options after the command, each with its value. */

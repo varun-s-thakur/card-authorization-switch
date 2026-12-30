@@ -529,6 +529,49 @@ class LoadClientTest {
     assertThat(received).hasValue(0);
   }
 
+  /** As with a disk that fills up during the run: the answers are all there, the file is not. */
+  @Test
+  void aHistogramWriteThatFailsAfterTheFileOpened_failsTheRun() throws Exception {
+    AtomicInteger opened = new AtomicInteger();
+    LoadClient.HistogramFile full =
+        () -> {
+          opened.incrementAndGet();
+          return new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+              throw new IOException("no space left, by the test");
+            }
+          };
+        };
+    FakeSwitch.Behaviour approving =
+        (request, socket, writer) -> {
+          approve(request, writer);
+          return true;
+        };
+    int exitCode;
+    try (FakeSwitch server = new FakeSwitch(approving)) {
+      LoadClient.Target target =
+          new LoadClient.Target("127.0.0.1", server.port(), CARDS, AMOUNT, Optional.of(full));
+      exitCode =
+          new LoadClient(
+                  plan(20, 1, 1, TIMEOUT),
+                  target,
+                  LoadClient.Limits.DEFAULT,
+                  CLOCK,
+                  new FakeTicker(),
+                  out())
+              .run();
+    }
+
+    // Nothing else went wrong, so only the file can have failed the run.
+    assertThat(opened).hasValue(1);
+    assertThat(output()).contains("planned=20 sent=20 answered=20 ");
+    assertThat(exitCode).as(output()).isEqualTo(AcquirerSimMain.RUN_FAILED);
+    assertThat(output())
+        .contains("acquirer-sim: writing the histogram file failed\n", "load failed\n")
+        .doesNotContain("histogram written");
+  }
+
   /** A switch that is down must not cost the result of the run before. */
   @Test
   void noSwitchToConnectTo_leavesTheHistogramFileAsItWas(@TempDir Path folder) throws Exception {

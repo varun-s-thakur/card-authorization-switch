@@ -97,9 +97,12 @@ final class AuthorizationClient {
 
   /**
    * The first trace number of a run, from the milliseconds of its start. The switch takes two
-   * requests with one trace number in one second for copies, so runs must not all start at 1. A
-   * request takes longer than a millisecond, so a run that starts after another has ended also
-   * starts above the numbers that one used.
+   * requests with one trace number in one second for copies, so runs must not all start at 1.
+   *
+   * <p>{@code authorize} takes longer than a millisecond for each request, so a run that starts
+   * after another has ended also starts above the numbers that one used. {@code load} above 1,000
+   * requests/s uses numbers faster than the milliseconds go by, so the next run can start among
+   * them. That does harm only if both runs send in the same second.
    */
   static int firstStan(Instant start) {
     return (int) (start.toEpochMilli() % StanCounter.LAST) + 1;

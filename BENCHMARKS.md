@@ -342,8 +342,8 @@ from 600 to 2,500 requests/s, 43 ms at 3,000, 51 ms at 3,500, 576 ms at 4,000, 7
 
 - **The median does not move.** It is 24.1 to 24.4 ms from 1,000 to 3,000 requests/s, 20 ms of it the simulated issuer. On the laptop
   it was 29 ms.
-- **The limit is short stalls, not a lack of processor or connections.** At 2,000 requests/s the machine was about 30% busy and a step
-  waited 0.1 ms on average for a connection. Above that rate the issuer's 256 places (design 25) run out in bursts and the switch
+- **The limit is short stalls, not a lack of processor or connections.** At 2,000 requests/s the machine was about 30% busy, and a step
+  held a connection for 1.4 ms on average and waited 0.1 ms for it. Above that rate the issuer's 256 places (design 25) run out in bursts and the switch
   answers `91`. A run without a burst has p99 under 50 ms at every rate up to 3,000; a run with one can have 269 ms. The median of
   3,000 is under the target, but with 2,741 refusals in two blocks it is not called steady.
 - **The cause of the stalls was not found.** The two bursts looked at, in one block at 2,500, fell in seconds where the disk wrote

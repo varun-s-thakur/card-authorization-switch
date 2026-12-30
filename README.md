@@ -51,7 +51,7 @@ The rules behind it:
 - **`91` or `68`.** `91` means the request never left the switch, so there is nothing to undo. `68` means it may have reached the issuer,
   so a reversal is queued in the same commit.
 - **Never twice.** A copy of a request gets the answer of the first and is not forwarded. A unique index in the database makes sure.
-- **An issuer is up only while it answers.** One that goes silent is down after 25 s. Its purchases then get `91` at once, and its
+- **An issuer is up only while it answers.** One that goes silent is down 25 s after its last message. Its purchases then get `91` at once, and its
   reversals wait until it is back. The other issuer is not affected.
 - **A reversal is repeated until it is confirmed.** If the issuer refuses it ten times, it is set aside for a person to look at, with an alert.
 - **Everything has a limit:** every queue, wait and database call. One exception is on purpose: no reversal is ever turned away.
@@ -96,8 +96,8 @@ answers nothing:
 docker compose attach --sig-proxy=false issuer-b
 ```
 
-1. **Within 25 s,** send a purchase with `--bin 99000201`. After 10 s it gets `68`, and the switch has a reversal to send.
-2. **After that,** the same command gets `91` at once. `--bin 99000101` still gets `00`.
+1. **Within 15 s,** send a purchase with `--bin 99000201`. After 10 s it gets `68`, and the switch has a reversal to send.
+2. **Half a minute after `silent`,** the same command gets `91` at once. `--bin 99000101` still gets `00`.
 3. **Type `up`** in the second terminal and wait about a minute. Purchases get `00` again, and the reversal has gone out. Ctrl+C leaves the
    terminal, and the issuer goes on.
 

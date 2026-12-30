@@ -13,10 +13,10 @@ dependencies {
     "integrationTestImplementation"(testFixtures(project(":switch")))
 }
 
-// The end-to-end test sets up the database with the script of the demo.
+// The end-to-end tests set up the database with the scripts of the demo.
 tasks.named<Test>("integrationTest") {
     inputs
-        .file(rootProject.file("demo/routes.sql"))
+        .dir(rootProject.file("demo"))
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 

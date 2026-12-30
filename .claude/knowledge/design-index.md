@@ -48,10 +48,10 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 35  | When an issuer is up or down         | 2091-2171 | T20, T22; proving echo, 25 s of silence, `91`, what SAF does meanwhile, pauses between connects            |
 | 36  | Back-off and dead letters            | 2173-2298 | T21, T22, T25; pauses of an advice, what counts as a refusal, `DEAD_LETTER`, a database that is down       |
 | 37  | `requeue`                            | 2300-2357 | T21; the command, its statement, exit codes                                                                |
-| 38  | Load mode of the acquirer simulator  | 2359-2448 | T24, T27, T33; `acquirer-sim load`: schedule, coordinated omission, caps, report, histogram                |
-| 39  | Metrics                              | 2450-2532 | T25 to T28; `/metrics`, names and labels, the endpoint's limits, the read of the advice queue              |
-| 40  | Prometheus, dashboard, alerts        | 2534-2591 | T26, T31, T33; `monitoring/`, both Prometheus files, each alert and its threshold                          |
-| 41  | One `docker compose up`              | 2593-2662 | T31, T32, T34; `Dockerfile`, `compose.yaml`, start order, settings and keys, `switch migrate`              |
-| 42  | One EC2 instance for the benchmark   | 2664-2765 | T32, T33, T34; `infra/`, instance type, first start, cost, destroy, what stays behind                      |
-| 43  | Scaling to 10 times the load         | 2767-2839 | T34, T35; what breaks first above 2,000 requests/s, a second switch, splitting or partitioning the journal |
-| 44  | What went wrong                      | 2841-2904 | T34, T35; writing public text about mistakes, what is still not understood                                 |
+| 38  | Load mode of the acquirer simulator  | 2359-2450 | T24, T27, T33; `acquirer-sim load`: schedule, coordinated omission, caps, report, histogram                |
+| 39  | Metrics                              | 2452-2535 | T25 to T28; `/metrics`, names and labels, the endpoint's limits, the read of the advice queue              |
+| 40  | Prometheus, dashboard, alerts        | 2537-2594 | T26, T31, T33; `monitoring/`, both Prometheus files, each alert and its threshold                          |
+| 41  | One `docker compose up`              | 2596-2667 | T31, T32, T34; `Dockerfile`, `compose.yaml`, start order, settings and keys, `switch migrate`              |
+| 42  | One EC2 instance for the benchmark   | 2669-2771 | T32, T33, T34; `infra/`, instance type, first start, cost, destroy, what stays behind                      |
+| 43  | Scaling to 10 times the load         | 2773-2845 | T34, T35; what breaks first above 2,000 requests/s, a second switch, splitting or partitioning the journal |
+| 44  | What went wrong                      | 2847-2910 | T34, T35; writing public text about mistakes, what is still not understood                                 |

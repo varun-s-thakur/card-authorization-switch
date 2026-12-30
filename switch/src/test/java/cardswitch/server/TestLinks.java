@@ -4,6 +4,7 @@ import static cardswitch.server.Authorizations.answerTo;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import cardswitch.iso.IsoMessage;
+import java.time.Clock;
 import java.time.Duration;
 
 /** Settings of issuer links for tests that drive the issuer by hand. */
@@ -32,6 +33,11 @@ final class TestLinks {
   /** The limits of a connection to an issuer, with an idle limit above all the waits for echoes. */
   static ConnectionLimits.Builder connectionLimits() {
     return IssuerLinkConfig.connectionDefaults().idleTimeout(Duration.ofHours(1));
+  }
+
+  /** The places of an issuer, for tests that ask for no times. */
+  static InFlight inFlight(int places) {
+    return new InFlight(places, Clock.systemUTC(), _ -> {});
   }
 
   /** A connection gives places only after an answered echo. */

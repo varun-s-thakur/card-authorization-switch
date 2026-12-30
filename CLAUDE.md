@@ -21,8 +21,9 @@ requests/s is much shorter, and p99 under 50 ms now holds at 700, only just. Mil
 done and reviewed (T35): `docker compose up` runs the whole system in containers (T31, design 41). `infra/` makes one EC2 instance that runs it, and destroys
 it; the stack ran there unchanged (T32, design 42). On that instance, a `c7a.2xlarge`, the rate with p99 under 50 ms
 and no refusals is 2,000 requests/s (T33, `BENCHMARKS.md`); it was destroyed afterwards. `README.md` is written for strangers; design 43 says what 10 times the load
-would need and 44 what went wrong (T34). Milestone 7, the ops console, is designed and not built (T36): screens and libraries in design 45, the API in
-46 and `admin/openapi.yaml`, its indexes and database user in 47. Current task:
+would need and 44 what went wrong (T34). Milestone 7, the ops console, is designed (T36): screens and libraries in design 45, the API in
+46 and `admin/openapi.yaml`. The switch does its part of it (T37a): it says for each issuer whether it is up, since when and how fast it answers, `V8` holds
+the indexes of the searches, and `admin/db/console-reader.sql` makes the read-only user (design 46, 47). `admin` and `console/` are not built yet. Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -127,7 +128,7 @@ not what you want.
 | `node --test .claude/hooks/test/`                                                                                              | Hook tests (about 10 s)                                                                       |
 | `node .claude/hooks/finish-gate.mjs --check <id>`                                                                              | Check a task's gate file by hand                                                              |
 
-Compose takes `DB_USER` and `DB_PASSWORD` from the environment, and for monitoring `GRAFANA_ADMIN_PASSWORD`. The switch needs those two and `DB_URL`,
+Compose takes `DB_USER` and `DB_PASSWORD` from the environment, for monitoring `GRAFANA_ADMIN_PASSWORD`, and for the console's database user `CONSOLE_DB_PASSWORD`. The switch needs those two and `DB_URL`,
 `PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`; in containers `demo/make-env.sh` writes them), and rows in the tables `issuer`
 (read at the start) and `route` (a change counts at once). It takes `--bind`, `--port`, `--metrics-bind` and `--metrics-port` (`GET /metrics`, design 39); `echo` takes `--host`, `--port`, `--count` and `--timeout-ms`
 (design sections 15 and 16); `issuer-sim` also takes settings for cards, declines, delays and lost answers

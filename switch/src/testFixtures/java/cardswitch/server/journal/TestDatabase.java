@@ -1,5 +1,7 @@
 package cardswitch.server.journal;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -7,12 +9,16 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.testcontainers.containers.Container.ExecResult;
+import org.testcontainers.containers.ExecConfig;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.MountableFile;
 
 /**
  * A new, empty database for one test class. All of them are in one PostgreSQL 18 container, which
@@ -62,9 +68,14 @@ public final class TestDatabase {
 
   /** A connection of the test's own, outside the pool and without its limits. */
   public Connection connect() throws SQLException {
+    return connect(server.getUsername(), server.getPassword());
+  }
+
+  /** The same as another user of the server. */
+  public Connection connect(String user, String password) throws SQLException {
     Properties properties = new Properties();
-    properties.setProperty("user", server.getUsername());
-    properties.setProperty("password", server.getPassword());
+    properties.setProperty("user", user);
+    properties.setProperty("password", password);
     // In seconds. Longer than any test waits on purpose, so that only a hang reaches them.
     properties.setProperty("connectTimeout", "10");
     properties.setProperty("socketTimeout", "60");
@@ -75,6 +86,38 @@ public final class TestDatabase {
     try (Connection connection = connect()) {
       run(connection, sql);
     }
+  }
+
+  /**
+   * Runs a file with the container's own psql as the owner of the tables, the way compose.yaml
+   * does. Blocks until psql ends.
+   *
+   * @param environment what the file reads with {@code \getenv}
+   */
+  public ExecResult psql(Path file, Map<String, String> environment)
+      throws IOException, InterruptedException {
+    String inside = "/tmp/" + file.getFileName();
+    server.copyFileToContainer(MountableFile.forHostPath(file), inside);
+    Map<String, String> limited = new HashMap<>(environment);
+    limited.put("PGCONNECT_TIMEOUT", "5");
+    limited.put("PGOPTIONS", "-c statement_timeout=10s -c lock_timeout=5s");
+    String[] command = {
+      "psql",
+      "--single-transaction",
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-U",
+      server.getUsername(),
+      "-d",
+      name(),
+      "-f",
+      inside
+    };
+    return server.execInContainer(ExecConfig.builder().envVars(limited).command(command).build());
+  }
+
+  private String name() {
+    return url.substring(url.lastIndexOf('/') + 1);
   }
 
   public static void run(Connection connection, String sql) throws SQLException {
@@ -107,9 +150,8 @@ public final class TestDatabase {
 
   /** Whether new sessions can be opened. Those that are open go on. */
   public void allowConnections(boolean allowed) throws SQLException {
-    String name = url.substring(url.lastIndexOf('/') + 1);
     // A session can't lock out the database it is in.
-    of(server).run("ALTER DATABASE " + name + " ALLOW_CONNECTIONS " + allowed);
+    of(server).run("ALTER DATABASE " + name() + " ALLOW_CONNECTIONS " + allowed);
   }
 
   /** How many sessions of this database wait for a lock. */

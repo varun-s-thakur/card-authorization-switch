@@ -153,6 +153,8 @@ What the figure does not say:
 
 - **The minute of warm-up is not in it.** A cold switch at 2,000 requests/s refused 465 and 602 purchases in that minute.
 - **Above 2,000 there are short stalls** in which purchases are refused. Their cause has not been found.
+- **It was measured before migration `V8`,** which adds the indexes of the ops console. A payment writes about 40% more records to the
+  database's log since then. A laptop run before and after is in [BENCHMARKS.md](BENCHMARKS.md); the AWS run was not repeated.
 - It is one session on one machine, with runs of a minute. Hours, or a large journal, were not measured.
 
 [BENCHMARKS.md](BENCHMARKS.md) has every run, the commands to repeat them, and how the first bottleneck was found: a pool of 10 database connections. Terraform for

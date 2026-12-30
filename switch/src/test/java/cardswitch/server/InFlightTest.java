@@ -23,11 +23,13 @@ import cardswitch.server.IssuerReply.NotSent;
 import cardswitch.server.IssuerReply.Reason;
 import cardswitch.server.IssuerReply.StanInUse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -55,7 +57,11 @@ class InFlightTest {
 
   private static final Duration SHORT = Duration.ofMillis(1);
 
-  private final InFlight inFlight = new InFlight(PLACES);
+  private static final Instant NOW = Instant.parse("2026-12-24T09:38:17Z");
+
+  private final TestClock clock = new TestClock(NOW);
+  private final List<Long> answerTimes = new CopyOnWriteArrayList<>();
+  private final InFlight inFlight = new InFlight(PLACES, clock, answerTimes::add);
   private final InFlight.Requests requests = proven(inFlight.newConnection());
   private final ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -114,6 +120,85 @@ class InFlightTest {
     result(lost);
 
     assertThat(inFlight.timeouts()).isZero();
+  }
+
+  @Test
+  void theAnswerToAPurchase_isTimedFromItsSend() throws Exception {
+    // Not 0, and not from some other start: the send takes this long before the answer comes.
+    long sending = 5_000_000;
+    long before = System.nanoTime();
+    try (Place place =
+        requests
+            .tryAcquire(request -> {
+              long start = System.nanoTime();
+              while (System.nanoTime() - start < sending) {
+                Thread.onSpinWait();
+              }
+              requests.match(answerTo(request));
+              return SendResult.MAYBE_SENT;
+            })
+            .orElseThrow()) {
+      assertThat(place.exchange(request(1), LONG)).isInstanceOf(Answered.class);
+    }
+    long after = System.nanoTime();
+
+    assertThat(answerTimes).hasSize(1);
+    assertThat(answerTimes.getFirst())
+        .as("it holds the send, and nothing from outside the exchange")
+        .isBetween(sending, after - before);
+  }
+
+  @Test
+  void aTimeoutALostLinkAndARefusedSend_areNotTimed() throws Exception {
+    try (Place place = requests.tryAcquire(_ -> SendResult.MAYBE_SENT).orElseThrow()) {
+      assertThat(place.exchange(request(1), SHORT)).isEqualTo(new NoAnswer(Reason.TIMEOUT));
+    }
+    try (Place place = requests.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow()) {
+      assertThat(place.exchange(request(2), SHORT)).isEqualTo(new NotSent());
+    }
+    Future<IssuerReply> lost = exchange(request(3));
+    requests.linkLost();
+    assertThat(result(lost)).isEqualTo(new NoAnswer(Reason.LINK_LOST));
+
+    assertThat(answerTimes).isEmpty();
+  }
+
+  @Test
+  void theAnswerToAnAdvice_isNotTimed() throws Exception {
+    InFlight.Sender answersAtOnce =
+        request -> {
+          requests.match(answerTo(request));
+          return SendResult.MAYBE_SENT;
+        };
+    try (Place advice = requests.tryAcquireAdvice(answersAtOnce).orElseThrow();
+        Place purchase = requests.tryAcquire(answersAtOnce).orElseThrow()) {
+      assertThat(advice.exchange(request(1), LONG)).isInstanceOf(Answered.class);
+      assertThat(answerTimes).as("after the advice").isEmpty();
+
+      assertThat(purchase.exchange(request(2), LONG)).isInstanceOf(Answered.class);
+      assertThat(answerTimes).as("after the purchase").hasSize(1);
+    }
+  }
+
+  /** The time of an earlier connection stays: a new one has heard nothing yet. */
+  @Test
+  void onlyAMatch_isHeard_andTheTimeOutlivesItsConnection() {
+    InFlight fresh = new InFlight(1, clock, answerTimes::add);
+    InFlight.Requests first = fresh.newConnection();
+    IsoMessage echo = TestMessages.request(1);
+    first.expectAnswerTo(echo);
+    assertThat(fresh.lastMatch()).as("of a new connection").isEmpty();
+    first.match(with(answerTo(echo), Field.TRANSMISSION_DATE_TIME, "1223093818"));
+    assertThat(fresh.lastMatch()).as("after a wrong answer").isEmpty();
+
+    first.match(answerTo(echo));
+    assertThat(fresh.lastMatch()).contains(NOW);
+
+    clock.advance(Duration.ofSeconds(5));
+    first.match(answerTo(echo));
+    first.linkLost();
+    fresh.newConnection();
+    assertThat(fresh.lastMatch()).as("after a late answer and a new connection").contains(NOW);
   }
 
   // The table of docs/design.md section 25.
@@ -350,7 +435,7 @@ class InFlightTest {
 
   @Test
   void whenEveryPlaceIsTaken_thereIsNone() {
-    InFlight two = new InFlight(2);
+    InFlight two = TestLinks.inFlight(2);
     InFlight.Requests connection = proven(two.newConnection());
     Place first = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
     Place second = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
@@ -369,7 +454,7 @@ class InFlightTest {
   /** The other way round too: an advice takes nothing from the purchases. */
   @Test
   void placeForAnAdvice_isApartFromTheOthers() {
-    InFlight two = new InFlight(2);
+    InFlight two = TestLinks.inFlight(2);
     InFlight.Requests connection = proven(two.newConnection());
     Place first = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();
     Place second = connection.tryAcquire(_ -> SendResult.NOT_SENT).orElseThrow();

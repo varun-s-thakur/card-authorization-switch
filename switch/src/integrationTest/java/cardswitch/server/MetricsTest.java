@@ -163,7 +163,36 @@ class MetricsTest {
     assertThat(value("switch_in_flight", A)).isZero();
     assertThat(authorizations("00")).isEqualTo(1);
     assertThat(value("switch_authorizations_seconds_sum", "rc=\"00\"")).isPositive();
+    assertThat(value("switch_issuer_answer_seconds_count", A)).isEqualTo(1);
+    assertThat(value("switch_issuer_answer_seconds_sum", A)).isPositive();
+    assertThat(value("switch_issuer_answer_seconds_bucket", A, "le=\"25.0\"")).isEqualTo(1);
     assertThat(timeouts("authorization")).isZero();
+  }
+
+  @Test
+  void anOutage_showsInWhetherTheIssuerIsUp_sinceWhen_andLastHeard() throws Exception {
+    server = start(config().build());
+    assertThat(value("switch_issuer_up", A)).as("before the first echo").isZero();
+    assertThat(value("switch_issuer_state_since_timestamp_seconds", A)).isEqualTo(seconds(0));
+    assertThat(value("switch_issuer_last_heard_timestamp_seconds", A)).isNaN();
+
+    clock.advance(Duration.ofSeconds(10));
+    atIssuer = issuer.acceptUp();
+
+    awaitValue(1, "switch_issuer_up", A);
+    assertThat(value("switch_issuer_state_since_timestamp_seconds", A)).isEqualTo(seconds(10));
+    assertThat(value("switch_issuer_last_heard_timestamp_seconds", A)).isEqualTo(seconds(10));
+
+    clock.advance(Duration.ofSeconds(10));
+    atIssuer.hangUp();
+
+    awaitValue(0, "switch_issuer_up", A);
+    assertThat(value("switch_issuer_state_since_timestamp_seconds", A)).isEqualTo(seconds(20));
+    assertThat(value("switch_issuer_last_heard_timestamp_seconds", A)).isEqualTo(seconds(10));
+  }
+
+  private static double seconds(int afterTheStart) {
+    return NOW.plusSeconds(afterTheStart).getEpochSecond();
   }
 
   /** One advice from the timeout to a dead letter, with everything that is counted on the way. */
@@ -180,6 +209,7 @@ class MetricsTest {
     assertThat(authorizations("68")).isEqualTo(1);
     assertThat(timeouts("authorization")).isEqualTo(1);
     assertThat(timeouts("reversal_advice")).isZero();
+    assertThat(value("switch_issuer_answer_seconds_count", A)).as("a timeout is not in").isZero();
     awaitValue(1, "switch_reversal_advices", A, "state=\"pending\"");
 
     // The clock of the switch alone says how old it is.

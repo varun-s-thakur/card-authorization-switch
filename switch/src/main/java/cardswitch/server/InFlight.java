@@ -8,7 +8,9 @@ import cardswitch.iso.Mti;
 import cardswitch.server.Connection.SendResult;
 import cardswitch.server.IssuerReply.NoAnswer;
 import cardswitch.server.IssuerReply.Reason;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -23,6 +25,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.LongConsumer;
 
 /**
  * The requests that wait for one issuer (docs/design.md section 25). The places belong to the
@@ -69,13 +72,26 @@ final class InFlight {
   private final Semaphore advicePlaces = new Semaphore(ADVICE_PLACES);
 
   private final int maxPlaces;
+  private final Clock clock;
+  private final LongConsumer answerTimes;
+
+  // Set by the reader threads, for the metrics only: the link counts its misses with the time of
+  // each connection. A reader that was held up for longer than a reconnect takes could put back an
+  // older time, until the next answer. That is accepted.
+  private volatile Optional<Instant> lastMatch = Optional.empty();
 
   // Since the start, over all connections of the issuer. For the metrics.
   private final LongAdder timeouts = new LongAdder();
   private final LongAdder adviceTimeouts = new LongAdder();
 
-  InFlight(int maxPlaces) {
+  /**
+   * @param answerTimes gets the nanoseconds from the send of each purchase to its answer, on the
+   *     thread that waited. It must not block
+   */
+  InFlight(int maxPlaces, Clock clock, LongConsumer answerTimes) {
     this.maxPlaces = maxPlaces;
+    this.clock = clock;
+    this.answerTimes = answerTimes;
     this.places = new Semaphore(maxPlaces);
   }
 
@@ -92,6 +108,11 @@ final class InFlight {
   /** The same for reversal advices. */
   long adviceTimeouts() {
     return adviceTimeouts.sum();
+  }
+
+  /** When a response last matched, over all connections; empty before the first. */
+  Optional<Instant> lastMatch() {
+    return lastMatch;
   }
 
   Requests newConnection() {
@@ -257,6 +278,7 @@ final class InFlight {
       Match match = toAnEcho ? matchEcho(response) : matchRequest(response);
       if (match instanceof Match.Matched) {
         lastHeard = System.nanoTime();
+        lastMatch = Optional.of(clock.instant());
         if (toAnEcho && !proven) {
           proven = true;
           provenOrLost.countDown();
@@ -303,6 +325,13 @@ final class InFlight {
 
     private void countTimeout(Semaphore takenFrom) {
       (takenFrom.equals(places) ? timeouts : adviceTimeouts).increment();
+    }
+
+    /** Purchases only. An advice has no one waiting for it. */
+    private void timeAnswer(Semaphore takenFrom, long nanos) {
+      if (takenFrom.equals(places)) {
+        answerTimes.accept(nanos);
+      }
     }
 
     private Match matchEcho(IsoMessage response) {
@@ -364,6 +393,7 @@ final class InFlight {
         return new IssuerReply.StanInUse();
       }
       try {
+        long start = System.nanoTime();
         // Read after the entry is in the map: see the field.
         if (requests.linkLost || sender.send(request) == SendResult.NOT_SENT) {
           return new IssuerReply.NotSent();
@@ -371,6 +401,8 @@ final class InFlight {
         IssuerReply reply = await(entry.reply, timeout);
         if (reply instanceof NoAnswer(Reason reason) && reason == Reason.TIMEOUT) {
           requests.countTimeout(takenFrom);
+        } else if (reply instanceof IssuerReply.Answered) {
+          requests.timeAnswer(takenFrom, System.nanoTime() - start);
         }
         return reply;
       } finally {

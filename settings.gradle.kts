@@ -7,4 +7,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "card-authorization-switch"
 
-include("iso", "switch", "issuer-sim", "acquirer-sim")
+include("iso", "switch", "issuer-sim", "acquirer-sim", "admin")

@@ -23,7 +23,8 @@ it; the stack ran there unchanged (T32, design 42). On that instance, a `c7a.2xl
 and no refusals is 2,000 requests/s (T33, `BENCHMARKS.md`); it was destroyed afterwards. `README.md` is written for strangers; design 43 says what 10 times the load
 would need and 44 what went wrong (T34). Milestone 7, the ops console, is designed (T36): screens and libraries in design 45, the API in
 46 and `admin/openapi.yaml`. The switch does its part of it (T37a): it says for each issuer whether it is up, since when and how fast it answers, `V8` holds
-the indexes of the searches, and `admin/db/console-reader.sql` makes the read-only user (design 46, 47). `admin` and `console/` are not built yet. Current task:
+the indexes of the searches, and `admin/db/console-reader.sql` makes the read-only user (design 46, 47). `admin` answers the four
+`GET`s that are not the stream (T37b); `console/` is not built yet. Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -36,7 +37,7 @@ the indexes of the searches, and `admin/db/console-reader.sql` makes the read-on
 | Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA)                                                     |
 | Tests    | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service              |
 | Build    | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim` |
-| Later    | `admin` (Spring Boot, read-only API) and `console/` (React + TypeScript) in milestone 7                  |
+| Console  | `admin` (module, Spring Boot, read-only API); `console/` (React + TypeScript) later in milestone 7       |
 
 ## Rules
 
@@ -106,27 +107,28 @@ section in the same change.
 Windows. Use PowerShell, or Claude's Bash tool (Git Bash). `bash` inside PowerShell starts WSL, which is
 not what you want.
 
-| Command                                                                                                                        | Does                                                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `.\gradlew.bat build`                                                                                                          | Compile, format check, all tests                                                              |
-| `.\gradlew.bat test`                                                                                                           | Tests that need no Docker                                                                     |
-| `.\gradlew.bat integrationTest`                                                                                                | Tests against PostgreSQL 18; needs Docker                                                     |
-| `docker compose up -d --wait`                                                                                                  | Everything in containers: switch, two issuers, database, monitoring; `.env` first (design 41) |
-| `docker compose up -d --wait postgres`                                                                                         | Only PostgreSQL 18 on 127.0.0.1:5433, for a switch on the host                                |
-| `$env:PROMETHEUS_CONFIG='prometheus.host.yml'; docker compose up -d --wait postgres grafana`                                   | Monitoring of a switch on the host (design 40)                                                |
-| `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                                                |
-| `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                                                   |
-| `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C                               |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                                          | Send an echo to the running switch                                                            |
-| `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                                                    | Put a dead letter back; `<id>` as in `event=dead_letter`                                      |
-| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                                          | One simulated issuer until Ctrl+C; type an outage (below)                                     |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                                      | Send a purchase for a test card (design 29)                                                   |
-| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat load --bin 99000101 --connections 8 --tps 100 --duration-s 60` | Purchases at a fixed rate, latency from the planned time (design 38)                          |
-| `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch`                       | Demo issuers and routes, after the switch has started once                                    |
-| `docker compose run --rm acquirer-sim authorize --host switch --bin 99000101`                                                  | A purchase at the switch in its container                                                     |
-| `terraform -chdir=infra test`                                                                                                  | Check the Terraform, AWS mocked; `plan`, `apply`, `destroy` of the EC2 box (design 42)        |
-| `node --test .claude/hooks/test/`                                                                                              | Hook tests (about 10 s)                                                                       |
-| `node .claude/hooks/finish-gate.mjs --check <id>`                                                                              | Check a task's gate file by hand                                                              |
+| Command                                                                                                                        | Does                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `.\gradlew.bat build`                                                                                                          | Compile, format check, all tests                                                                                 |
+| `.\gradlew.bat test`                                                                                                           | Tests that need no Docker                                                                                        |
+| `.\gradlew.bat integrationTest`                                                                                                | Tests against PostgreSQL 18; needs Docker                                                                        |
+| `docker compose up -d --wait`                                                                                                  | Everything in containers: switch, two issuers, database, monitoring; `.env` first (design 41)                    |
+| `docker compose up -d --wait postgres`                                                                                         | Only PostgreSQL 18 on 127.0.0.1:5433, for a switch on the host                                                   |
+| `$env:PROMETHEUS_CONFIG='prometheus.host.yml'; docker compose up -d --wait postgres grafana`                                   | Monitoring of a switch on the host (design 40)                                                                   |
+| `.\admin\build\install\admin\bin\admin.bat`                                                                                    | The console's API on 127.0.0.1:8080; needs `CONSOLE_DB_URL`, `CONSOLE_DB_PASSWORD`, `PROMETHEUS_URL` (design 46) |
+| `.\gradlew.bat spotlessApply`                                                                                                  | Fix formatting                                                                                                   |
+| `.\gradlew.bat installDist`                                                                                                    | Build the runnable programs                                                                                      |
+| `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C                                                  |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                                          | Send an echo to the running switch                                                                               |
+| `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                                                    | Put a dead letter back; `<id>` as in `event=dead_letter`                                                         |
+| `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                                          | One simulated issuer until Ctrl+C; type an outage (below)                                                        |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                                      | Send a purchase for a test card (design 29)                                                                      |
+| `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat load --bin 99000101 --connections 8 --tps 100 --duration-s 60` | Purchases at a fixed rate, latency from the planned time (design 38)                                             |
+| `Get-Content demo/routes.sql -Raw \| docker compose exec -T postgres psql -U $env:DB_USER -d cardswitch`                       | Demo issuers and routes, after the switch has started once                                                       |
+| `docker compose run --rm acquirer-sim authorize --host switch --bin 99000101`                                                  | A purchase at the switch in its container                                                                        |
+| `terraform -chdir=infra test`                                                                                                  | Check the Terraform, AWS mocked; `plan`, `apply`, `destroy` of the EC2 box (design 42)                           |
+| `node --test .claude/hooks/test/`                                                                                              | Hook tests (about 10 s)                                                                                          |
+| `node .claude/hooks/finish-gate.mjs --check <id>`                                                                              | Check a task's gate file by hand                                                                                 |
 
 Compose takes `DB_USER` and `DB_PASSWORD` from the environment, for monitoring `GRAFANA_ADMIN_PASSWORD`, and for the console's database user `CONSOLE_DB_PASSWORD`. The switch needs those two and `DB_URL`,
 `PAN_ENCRYPTION_KEY`, `PAN_HMAC_KEY` and `PAN_KEY_VERSION` there (see `.env.example`; in containers `demo/make-env.sh` writes them), and rows in the tables `issuer`

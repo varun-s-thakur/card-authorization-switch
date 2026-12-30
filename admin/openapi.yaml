@@ -493,8 +493,8 @@ components:
               maxItems: 61
               items: { $ref: "#/components/schemas/Point" }
             outages:
-              description: Last 24 hours, newest first
-              type: array
+              description: Last 24 hours, newest first. Null if they can't be read, which is not the same as none
+              type: [array, "null"]
               maxItems: 100
               items: { $ref: "#/components/schemas/Outage" }
             outagesCut:

@@ -16,14 +16,27 @@ java { toolchain { languageVersion = JavaLanguageVersion.of(25) } }
 
 dependencies {
     errorprone(lib("errorprone-core"))
-    testImplementation(platform(lib("junit-bom")))
+    // admin takes JUnit 6 from the Spring Boot platform, which Spring's test support needs
+    // (docs/design.md section 46). Every other module stays on 5 (section 6).
+    if (project.name != "admin") {
+        testImplementation(platform(lib("junit-bom")))
+    }
     testImplementation(lib("junit-jupiter"))
     testImplementation(lib("assertj-core"))
     testRuntimeOnly(lib("junit-platform-launcher"))
 }
 
+// The TCP modules get one more test: nothing of Spring or of a web server on their class path.
+if (project.name != "admin") {
+    sourceSets.test { java.srcDir(rootProject.file("gradle/no-spring-test")) }
+}
+
 spotless {
-    java { googleJavaFormat(libs.findVersion("google-java-format").orElseThrow().requiredVersion) }
+    java {
+        // Spotless takes only files of its own project, not the shared test above.
+        target("src/**/*.java")
+        googleJavaFormat(libs.findVersion("google-java-format").orElseThrow().requiredVersion)
+    }
 }
 
 tasks.withType<JavaCompile>().configureEach {

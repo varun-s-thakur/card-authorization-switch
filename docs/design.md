@@ -141,10 +141,10 @@ the write blocks.
 **Open questions.** JUnit 6 is available. The project stays on the newest 5.x for now; moving is a version
 change in the catalog, and the user decides.
 
-## 7. Build: Gradle with four modules
+## 7. Build: Gradle with five modules
 
 **Decision.** The Gradle wrapper (9.x), Kotlin DSL and a version catalog. Modules: `iso`, `switch`,
-`issuer-sim`, `acquirer-sim`. Shared build settings live in two convention plugins in `build-logic`: one for every
+`issuer-sim`, `acquirer-sim` and, from T37b, `admin`. Shared build settings live in two convention plugins in `build-logic`: one for every
 module, one for the modules whose tests need Docker.
 
 **Why.** The three programs share message code but run as separate processes, as they would in real life.
@@ -156,7 +156,8 @@ reach into simulator code.
 - Toolchain Java 25, `options.release = 25`, `-Xlint:all -Werror`.
 - Versions live only in `gradle/libs.versions.toml`.
 - The wrapper carries the distribution's SHA-256.
-- `iso`, `switch`, `issuer-sim` and `acquirer-sim` have no Spring or web dependency.
+- `iso`, `switch`, `issuer-sim` and `acquirer-sim` have no Spring or web dependency. `admin` takes the Spring Boot platform and with it
+  JUnit 6; the others stay on 5.
 - Build-time tools, both added in T02:
   - **Spotless** (plugin 8.12.0) with google-java-format 2.0.0, default style. One format, nothing to
     configure. `build` fails on a badly formatted Java file or an unused import, which `javac` does not warn
@@ -182,7 +183,8 @@ the reason written here, instead of lowering the JDK.
 ## 8. Spring Boot only in `admin`
 
 **Decision.** Spring Boot appears only in the `admin` module (milestone 7), a separate process with a
-read-only API.
+read-only API. `NoSpringTest` in every other module fails if Spring or a web server is on its class path (T37b). The build compiles it from
+`gradle/no-spring-test` into each.
 
 **Why.** The message path stays small, starts fast and is easy to profile. Rejected: Spring in the switch,
 which would add a container, proxies and its own thread pools to a program that has one job.
@@ -192,7 +194,7 @@ the objects.
 
 **Failure modes.** A dependency added to `iso` spreads to every module, so `iso` has none beyond the JDK.
 
-**Tests.** None in milestone 1.
+**Tests.** `NoSpringTest` (T37b), tried with Spring planted in `iso`.
 
 **Open questions.** None. What `admin` does is in section 46.
 
@@ -3029,7 +3031,8 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 ## 46. The console's API: `admin`
 
 **Decision.** `admin` is a Spring Boot program of its own. It answers five `GET`s, written down in `admin/openapi.yaml`, from the database
-and from Prometheus. It also serves the built console, so there is one address. Not built yet: T37b and T41.
+and from Prometheus. It also serves the built console, so there is one address. The four that are not the stream were built in T37b; the
+stream is T41 and the console's files T42.
 
 **Why.** The switch stays small (section 8), and a slow search can't hold up a payment's thread. Rejected:
 
@@ -3058,6 +3061,20 @@ and from Prometheus. It also serves the built console, so there is one address. 
   number into a field one day.
 - **No login,** so it listens on 127.0.0.1:8080 unless told otherwise. It answers only for the hosts `localhost` and `127.0.0.1`: otherwise
   a page on the internet could point its own name at this address and read the journal. It sends no CORS headers.
+- **Settings.** `CONSOLE_DB_URL`, `CONSOLE_DB_PASSWORD` and `PROMETHEUS_URL` from the environment, `--bind` and `--port` on the command line.
+  The user is always `console_reader`. No variable of Spring's, such as `SERVER_ADDRESS`, changes these. It starts without the database, never
+  migrates and never gets a card key.
+- **Errors.** A wrong, unknown or repeated parameter is a `400`; an unknown one is not named, as its name is as much what was sent as a value
+  is. A query the server can't read is a `400`, or a filter would be dropped and everything shown. `405` for any method but `GET`, `404` for
+  another path. The problem has no `instance`, which would repeat the path.
+- **Log.** One line for each request: `event=request method=GET path=/api/transactions/{id} status=200 ms=3`, with the path as declared and
+  never as sent. An exception is logged by its class and SQL state, never its message. Spring's logger for unknown paths is off and Tomcat's
+  log at `warn`: both repeat what was sent.
+- **Without the metrics** the history of an issuer is empty and its outages are null. So are the outages if only the query of the 24 hours
+  fails: an empty list would say that there was none. One request reads them at a time, and a failure is kept for the 15 s too, so that a
+  slow Prometheus is not asked by every caller.
+- **Always JSON,** whatever the caller says it accepts. There is no error page of Boot's. Spring's web logging stays at `info` whatever the
+  environment asks: at debug it writes each path and query as sent.
 - **Versions.** Spring Boot 4.2.1, with Java 25. It brings JUnit 6, HikariCP 7.1.0 and the PostgreSQL driver 42.7.15. `admin` tests with JUnit 6,
   as Spring's test support needs it; the other modules stay on 5 (section 6). `admin` depends on no module of ours, and none on it.
 
@@ -3119,7 +3136,12 @@ round, until the next one 5 s later. A fault of the link thread takes the issuer
 - **A card number in the wrong field.** Fields 37 and 42 are shown as sent, and section 20 names what can't be told apart there.
 - **Any program on this machine** can read the API. It holds masked numbers of test cards.
 
-**Tests.** `openapi.yaml` passes two validators, and the types made from it compile (T36). `admin` gets its tests in T37b and T41. The four
+**Tests.** `openapi.yaml` passes two validators, and the types made from it compile (T36). `admin` (T37b): `AdminApiTest` against PostgreSQL
+with the migrations of `switch` and the user of `console-reader.sql`, `IssuersTest` against a scripted Prometheus, `RequestTest` for the
+cursor and settings, `LiveAdminTest` by hand against a running `admin` (`ADMIN_LIVE_URL`). Each answer is checked against the file by
+`networknt/json-schema-validator`, which reads the JSON Schema 2020-12 of OpenAPI 3.1 and runs on the Jackson 3 that Boot 4 brings. The
+tests close every object, as the file alone would let a leaked column pass. Rejected: `swagger-request-validator` 3.0.0, now only a new name
+for `openapi-request-validator`, which brings Jackson 2, a parser of its own and a cache for what one schema check does. The four
 metrics (T37a): `IssuerLinkTest` through connect, silence, a new connection, a shutdown and faults of the link thread, with a clock that the test
 moves; `InFlightTest` for what is timed and what is heard; `MetricsTest` over HTTP; an outage by hand in Compose.
 

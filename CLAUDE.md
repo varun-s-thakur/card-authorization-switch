@@ -21,7 +21,8 @@ requests/s is much shorter, and p99 under 50 ms now holds at 700, only just. Mil
 done and reviewed (T35): `docker compose up` runs the whole system in containers (T31, design 41). `infra/` makes one EC2 instance that runs it, and destroys
 it; the stack ran there unchanged (T32, design 42). On that instance, a `c7a.2xlarge`, the rate with p99 under 50 ms
 and no refusals is 2,000 requests/s (T33, `BENCHMARKS.md`); it was destroyed afterwards. `README.md` is written for strangers; design 43 says what 10 times the load
-would need and 44 what went wrong (T34). Current task:
+would need and 44 what went wrong (T34). Milestone 7, the ops console, is designed and not built (T36): screens and libraries in design 45, the API in
+46 and `admin/openapi.yaml`, its indexes and database user in 47. Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules

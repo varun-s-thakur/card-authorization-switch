@@ -1,0 +1,98 @@
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
+}
+
+.tile {
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+  padding: var(--space-2) var(--space-3);
+}
+
+.tile dt {
+  color: var(--colour-muted);
+}
+
+.tile dd {
+  margin: 0;
+}
+
+.value {
+  font-size: var(--font-size-title);
+  font-weight: var(--weight-strong);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+@media (min-width: 64rem) {
+  .tiles {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .body {
+    grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr);
+  }
+}
+
+.body h2 {
+  font-size: var(--font-size);
+  margin: 0 0 var(--space-2);
+}
+
+/* The column may shrink below the canvas in it, which then hears of it and is drawn narrower. */
+.charts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--space-4);
+}
+
+.issuers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.issuers li {
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+  padding: 0 var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.issuers h3 {
+  font-size: var(--font-size);
+  margin: var(--space-2) 0 0;
+}
+
+.issuers p {
+  margin: var(--space-1) 0 var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.banner {
+  border: 1px solid var(--colour-border);
+  border-radius: var(--radius);
+  background: var(--colour-surface);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.banner p {
+  margin: var(--space-1) 0;
+}
+
+/* Old figures are grey all over, and a sentence above them says from when they are. */
+.old {
+  filter: grayscale(1);
+}
+
+.old .value {
+  color: var(--colour-muted);
+}

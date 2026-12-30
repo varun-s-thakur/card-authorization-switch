@@ -448,7 +448,16 @@ components:
 
     IssuerNow:
       type: object
-      required: [id, status, since, p99Ms, pendingAdvices]
+      required:
+        [
+          id,
+          status,
+          since,
+          p99Ms,
+          inFlight,
+          pendingAdvices,
+          oldestPendingSeconds,
+        ]
       properties:
         id: { $ref: "#/components/schemas/IssuerId" }
         status: { $ref: "#/components/schemas/IssuerStatus" }
@@ -459,7 +468,14 @@ components:
         p99Ms:
           description: Of the issuer's answers to purchases, last minute. Estimated from buckets
           type: [number, "null"]
+        inFlight:
+          description: Purchases waiting for this issuer's answer
+          type: [integer, "null"]
+          format: int32
         pendingAdvices: { type: [integer, "null"], format: int64 }
+        oldestPendingSeconds:
+          description: Age of the oldest pending advice
+          type: [number, "null"]
 
     Issuer:
       allOf:
@@ -467,10 +483,8 @@ components:
         - type: object
           required:
             - lastHeardAt
-            - inFlight
             - timeoutPercent
             - deadLetters
-            - oldestPendingSeconds
             - p99History
             - outages
             - outagesCut
@@ -479,14 +493,12 @@ components:
               description: The last answer of any kind, an echo included
               type: [string, "null"]
               format: date-time
-            inFlight: { type: [integer, "null"], format: int32 }
             timeoutPercent:
               description: Purchases without an answer in time, of all sent and answered or timed out, last 5 minutes. Null if there were none
               type: [number, "null"]
               minimum: 0
               maximum: 100
             deadLetters: { type: [integer, "null"], format: int64 }
-            oldestPendingSeconds: { type: [number, "null"] }
             p99History:
               description: Last 15 minutes, one point every 15 s
               type: array

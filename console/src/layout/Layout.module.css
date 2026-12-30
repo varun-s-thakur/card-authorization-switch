@@ -43,8 +43,13 @@
   text-decoration: underline;
 }
 
-.clock {
+.now {
+  display: flex;
+  gap: var(--space-4);
   margin-left: auto;
+}
+
+.clock {
   font-variant-numeric: tabular-nums;
 }
 

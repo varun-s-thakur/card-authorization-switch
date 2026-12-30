@@ -1,5 +1,6 @@
 import { useRef } from "react";
-import { NavLink, Outlet } from "react-router";
+import { NavLink, Outlet, useMatch } from "react-router";
+import { LiveBadge } from "../live/LiveBadge";
 import styles from "./Layout.module.css";
 import { UtcClock } from "./UtcClock";
 
@@ -12,6 +13,8 @@ const SCREENS = [
 
 export function Layout() {
   const content = useRef<HTMLElement>(null);
+  // Only the Overview shows live figures, so only there is the stream open.
+  const overview = useMatch("/");
   return (
     <>
       {/* Focus is moved by hand, so that the address keeps the search and gets no "#content". */}
@@ -38,7 +41,10 @@ export function Layout() {
             ))}
           </ul>
         </nav>
-        <UtcClock />
+        <div className={styles.now}>
+          {overview !== null && <LiveBadge />}
+          <UtcClock />
+        </div>
       </header>
       <main className={styles.content} id="content" ref={content} tabIndex={-1}>
         <Outlet />

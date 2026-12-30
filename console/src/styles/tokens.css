@@ -9,6 +9,9 @@
   --colour-warn: #854f00;
   --colour-bad: #b3261e;
   --colour-border: #c9ced6;
+  /* The lines of a chart: told apart by people who see colour differently (validated in T41). */
+  --colour-series-1: #257de0;
+  --colour-series-2: #e8661a;
 
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -36,5 +39,7 @@
     --colour-warn: #f0b452;
     --colour-bad: #ff8a80;
     --colour-border: #3c434c;
+    --colour-series-1: #338ced;
+    --colour-series-2: #e76624;
   }
 }

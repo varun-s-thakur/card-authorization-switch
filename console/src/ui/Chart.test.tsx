@@ -10,10 +10,25 @@ const point = (second: number, value: number | null): Schemas["Point"] => ({
   value,
 });
 
+const format = (value: number) => `${value} ms`;
+
 const chart = (points: Schemas["Point"][]) => (
   <StrictMode>
-    <Chart title="p99, last 15 minutes" points={points} format={(value) => `${value} ms`} height={48} />
+    <Chart title="p99, last 15 minutes" lines={[{ name: "p99", points }]} format={format} height={48} />
   </StrictMode>
+);
+
+const two = (p99: Schemas["Point"][], p50: Schemas["Point"][]) => (
+  <Chart
+    title="Time"
+    lines={[
+      { name: "p99", points: p99 },
+      { name: "p50", points: p50, second: true },
+    ]}
+    format={format}
+    height={160}
+    axes
+  />
 );
 
 const living = () => FakePlot.made.filter((plot) => !plot.destroyed);
@@ -80,6 +95,33 @@ describe("the chart", () => {
     screen.getByText("14:00:15 UTC: –");
     pointAt(null);
     expect(screen.queryByText(/14:00:/)).toBeNull();
+  });
+
+  it("draws two lines over one list of times, the second one dashed", () => {
+    render(two([point(0, 20), point(5, 30)], [point(5, 9)]));
+
+    expect(theOne().data).toEqual([
+      [1798639200, 1798639205],
+      [20, 30],
+      [null, 9],
+    ]);
+    expect(theOne().options.series.map((series) => series.dash)).toEqual([undefined, undefined, [6, 4]]);
+    expect(theOne().options.axes.map((axis) => axis.show)).toEqual([true, true]);
+    // Both are named beside their lines, and each has its sentence.
+    screen.getByText("p99", { selector: "li" });
+    screen.getByText("p50", { selector: "li" });
+    screen.getByText("Time, p99: now 30 ms, lowest 20 ms, highest 30 ms.");
+    screen.getByText("Time, p50: now 9 ms, lowest 9 ms, highest 9 ms.");
+    act(() => theOne().options.hooks.setCursor[0]?.({ cursor: { idx: 0 } }));
+    screen.getByText("14:00:00 UTC: p99 20 ms, p50 –");
+  });
+
+  it("writes the time below a chart in UTC", () => {
+    render(two([point(0, 20)], [point(0, 9)]));
+
+    const times = theOne().options.axes[0]?.values?.(null, [1798639200, 1798639500]);
+
+    expect(times).toEqual(["14:00", "14:05"]);
   });
 
   it.each([

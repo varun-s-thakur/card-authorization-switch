@@ -1,6 +1,7 @@
 package cardswitch.admin;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.Map;
 
 /**
@@ -8,8 +9,22 @@ import java.util.Map;
  * rest.
  *
  * @param dbUrl a JDBC URL; the user is always {@code console_reader}
+ * @param streamInterval between two snapshots; only a test sets another
  */
-record AdminConfig(String bind, int port, String dbUrl, String dbPassword, URI prometheus) {
+record AdminConfig(
+    String bind,
+    int port,
+    String dbUrl,
+    String dbPassword,
+    URI prometheus,
+    Duration streamInterval) {
+
+  /** Prometheus scrapes every 5 s, so more would repeat old figures as new ones. */
+  private static final Duration STREAM_INTERVAL = Duration.ofSeconds(5);
+
+  AdminConfig(String bind, int port, String dbUrl, String dbPassword, URI prometheus) {
+    this(bind, port, dbUrl, dbPassword, prometheus, STREAM_INTERVAL);
+  }
 
   private static final String DEFAULT_BIND = "127.0.0.1";
   private static final int DEFAULT_PORT = 8080;

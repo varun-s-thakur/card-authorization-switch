@@ -21,6 +21,6 @@ output "wait_for_setup" {
 }
 
 output "tunnel" {
-  description = "Grafana on http://127.0.0.1:3000 and Prometheus on http://127.0.0.1:9090 while it runs."
-  value       = "${local.ssh} -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090"
+  description = "The console on http://127.0.0.1:8080, Grafana on 3000 and Prometheus on 9090 while it runs."
+  value       = "${local.ssh} -N -L 8080:127.0.0.1:8080 -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090"
 }

@@ -16,19 +16,31 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerMapping;
 
 /**
- * Refuses a request for another host than this machine, and writes one line for each request.
+ * Refuses a request for another host than this machine and every {@code HEAD}, sets the headers
+ * that every answer has, and writes one line for each request.
  *
  * <p>There is no login. Without the check of the host a page on the internet could point a name of
  * its own at this address and read the journal through a browser here.
  *
  * <p>The line names the path as it is declared, such as {@code /api/transactions/{id}}, and never
  * what was sent: someone will paste a card number into a field one day.
+ *
+ * <p>Spring would send a {@code HEAD} to the method of the {@code GET}, and the server drops the
+ * body of its answer: on the stream no write would ever reach the caller or fail.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class RequestGuard extends OncePerRequestFilter {
 
   private static final System.Logger LOG = System.getLogger(RequestGuard.class.getName());
+
+  /**
+   * The console loads scripts, styles and data from its own address only; the one image that is not
+   * from there is the empty icon of {@code index.html}. No other page may frame it.
+   */
+  private static final String CONTENT_POLICY =
+      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;"
+          + " connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
   private static final Pattern HOST = Pattern.compile("(localhost|127\\.0\\.0\\.1)(:[0-9]{1,5})?");
 
@@ -40,18 +52,18 @@ class RequestGuard extends OncePerRequestFilter {
     try {
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Content-Security-Policy", CONTENT_POLICY);
       String host = request.getHeader("Host");
       if (host == null || !HOST.matcher(host).matches()) {
-        response.setStatus(400);
-        response.setContentType(Problem.MEDIA_TYPE);
-        response
-            .getWriter()
-            .write(
-                Problem.of(400, "Bad Request", "The Host header must name localhost or 127.0.0.1.")
-                    .json());
-        return;
+        refuse(
+            response,
+            Problem.of(400, "Bad Request", "The Host header must name localhost or 127.0.0.1."));
+      } else if (request.getMethod().equals("HEAD")) {
+        response.setHeader("Allow", "GET");
+        refuse(response, Problem.of(405, "Method Not Allowed", "This API only reads."));
+      } else {
+        chain.doFilter(request, response);
       }
-      chain.doFilter(request, response);
     } finally {
       LOG.log(
           INFO,
@@ -64,6 +76,12 @@ class RequestGuard extends OncePerRequestFilter {
               + " ms="
               + NANOSECONDS.toMillis(System.nanoTime() - start));
     }
+  }
+
+  private static void refuse(HttpServletResponse response, Problem problem) throws IOException {
+    response.setStatus(problem.status());
+    response.setContentType(Problem.MEDIA_TYPE);
+    response.getWriter().write(problem.json());
   }
 
   private static String pattern(HttpServletRequest request) {

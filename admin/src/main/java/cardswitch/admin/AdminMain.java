@@ -12,9 +12,9 @@ import org.springframework.core.Ordered;
 import org.springframework.core.env.MapPropertySource;
 
 /**
- * Starts the API of the ops console: {@code admin [--bind address] [--port number]}. Its limits are
- * those of docs/design.md section 46. It reads the database as {@code console_reader} and never
- * migrates it.
+ * Starts the API of the ops console: {@code admin [--bind address] [--port number] [--console
+ * folder]}. With the folder of the built console it serves that too. Its limits are those of
+ * docs/design.md section 46. It reads the database as {@code console_reader} and never migrates it.
  */
 public final class AdminMain {
 

@@ -6,6 +6,8 @@ export default defineConfig({
   // The API is the program `admin` (docs/design.md section 46); in production it also serves these files.
   server: { port: 5173, strictPort: true, proxy: { "/api": "http://127.0.0.1:8080" } },
   test: {
+    // Not e2e/: those are Playwright's, against the running system.
+    include: ["src/**/*.test.{ts,tsx}"],
     environment: "jsdom",
     environmentOptions: { jsdom: { url: "http://localhost/" } },
     setupFiles: ["src/test/setup.ts"],

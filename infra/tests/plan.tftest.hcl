@@ -120,3 +120,28 @@ run "refuses_a_ref_that_looks_like_an_option" {
 
   expect_failures = [var.repo_ref]
 }
+
+# The console, Grafana and Prometheus have no login of their own that would hold on the internet, so
+# they stay on the instance's loopback address and are reached through SSH.
+run "the_console_through_the_tunnel" {
+  # The mocked provider makes the address up; nothing is created anywhere.
+  command = apply
+
+  assert {
+    condition     = strcontains(output.tunnel, " -L 8080:127.0.0.1:8080 ")
+    error_message = "The tunnel must forward the console."
+  }
+}
+
+run "no_other_way_in" {
+  command = plan
+
+  # A plan can't list the rules of a group, so the files are read: one ingress rule, the one for SSH.
+  assert {
+    condition = length(regexall(
+      "(?m)^(resource \"aws_(vpc_security_group_ingress_rule|security_group_rule)\"|\\s*ingress\\s*[{=])",
+      join("\n", [for name in fileset(".", "*.tf") : file(name)]),
+    )) == 1 && aws_vpc_security_group_ingress_rule.ssh.from_port == 22
+    error_message = "There must be one way in only."
+  }
+}

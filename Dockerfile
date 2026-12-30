@@ -1,5 +1,13 @@
-# The images of the three programs, built from the source, so that Docker is all a clone needs
+# The images of the four programs, built from the source, so that Docker is all a clone needs
 # (docs/design.md section 41). compose.yaml picks one with `target`. No tests run here: CI runs them.
+FROM node:26.15.1-alpine3.24 AS console
+WORKDIR /src/console
+# The packages first, so that a change of the code alone does not fetch them again.
+COPY console/package.json console/package-lock.json console/.npmrc ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY console ./
+RUN npm run build
+
 FROM eclipse-temurin:25.0.5.1_2-jdk-alpine-3.24 AS build
 WORKDIR /src
 # .dockerignore lets in the sources of the build and nothing else.
@@ -23,3 +31,9 @@ ENTRYPOINT ["/opt/issuer-sim/bin/issuer-sim"]
 FROM runtime AS acquirer-sim
 COPY --from=build /src/acquirer-sim/build/install/acquirer-sim /opt/acquirer-sim
 ENTRYPOINT ["/opt/acquirer-sim/bin/acquirer-sim"]
+
+# The console's API, which serves the console too.
+FROM runtime AS admin
+COPY --from=build /src/admin/build/install/admin /opt/admin
+COPY --from=console /src/console/dist /opt/console
+ENTRYPOINT ["/opt/admin/bin/admin", "--console", "/opt/console"]

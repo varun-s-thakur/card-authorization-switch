@@ -61,3 +61,40 @@ jobs:
       - run: npm run format:check
       - run: npm test
       - run: npm run build
+
+  # The console against the whole system in containers (docs/design.md section 45): the images built
+  # from the source, an outage of an issuer in a real browser, axe on each screen.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - name: New test keys and passwords
+        run: sh demo/make-env.sh .env
+      # acquirer-sim too, which the test sends its purchases with.
+      - name: Build the images
+        run: docker compose --profile tools build --quiet
+      - run: docker compose up -d --wait --wait-timeout 300
+      - run: npm ci
+        working-directory: console
+      - run: npx playwright install --with-deps chromium
+        working-directory: console
+      - run: npm run e2e
+        working-directory: console
+      - name: Logs of the containers
+        if: failure()
+        run: docker compose logs --no-color --tail 500
+      - name: Keep the trace of the browser
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-trace
+          path: console/test-results/
+          retention-days: 7

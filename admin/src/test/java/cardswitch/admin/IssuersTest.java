@@ -135,6 +135,16 @@ class IssuersTest {
     assertThat(bankA().status()).isEqualTo(IssuerStatus.UNKNOWN);
   }
 
+  /** The day can be read, but holds nothing of this issuer. The other one was up all day. */
+  @Test
+  void theOutagesOfAnIssuerWithoutASample_areNull() {
+    issuers = new Issuers(() -> List.of("BANK_A", "BANK_B"), prometheus, clock);
+    server.over(OUTAGES, (start, end) -> result(range("BANK_B", upAllDay())));
+
+    assertThat(bankA().outages()).isNull();
+    assertThat(issuers.read().items().getLast().outages()).isEmpty();
+  }
+
   /** Nobody knows, even though Prometheus still holds the last values. */
   @Test
   void whileTheSwitchDoesNotAnswer_everyIssuerIsUnknown() {

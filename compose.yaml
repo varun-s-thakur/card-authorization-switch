@@ -185,6 +185,7 @@ services:
       PROMETHEUS_URL: http://prometheus:9090
     # There is no login, so this machine only.
     ports: ["127.0.0.1:8080:8080"]
+    restart: on-failure:5
     depends_on:
       console-user:
         condition: service_completed_successfully

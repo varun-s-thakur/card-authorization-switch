@@ -39,6 +39,7 @@ final class Streams implements SmartLifecycle {
   private final Supplier<byte[]> snapshots;
   private final Supplier<byte[]> histories;
   private final Duration interval;
+  private final Duration silence;
 
   private final ReentrantLock lock = new ReentrantLock();
   // For the reader and the streams alike: every change wakes all, and there are 21 at most.
@@ -61,9 +62,18 @@ final class Streams implements SmartLifecycle {
    * @param histories the same for the first event of a stream
    */
   Streams(Supplier<byte[]> snapshots, Supplier<byte[]> histories, Duration interval) {
+    this(snapshots, histories, interval, SILENCE);
+  }
+
+  /**
+   * @param silence how long a stream waits for an event before it ends
+   */
+  Streams(
+      Supplier<byte[]> snapshots, Supplier<byte[]> histories, Duration interval, Duration silence) {
     this.snapshots = snapshots;
     this.histories = histories;
     this.interval = interval;
+    this.silence = silence;
   }
 
   /** One server-sent event. {@code json} must be one line, which a JSON mapper gives. */
@@ -82,10 +92,12 @@ final class Streams implements SmartLifecycle {
       if (stopped || open == MOST) {
         return Optional.empty();
       }
+      // Made before it is counted: nobody would give the place back if this ran out of memory.
+      Optional<Feed> place = Optional.of(new Feed());
       open++;
       waiting++;
       changed.signalAll();
-      return Optional.of(new Feed());
+      return place;
     } finally {
       lock.unlock();
     }
@@ -117,7 +129,7 @@ final class Streams implements SmartLifecycle {
     byte[] next() {
       lock.lock();
       try {
-        long left = SILENCE.toNanos();
+        long left = silence.toNanos();
         while (!stopped && !closed) {
           if (!started && history != null && latest != null) {
             started = true;
@@ -227,13 +239,20 @@ final class Streams implements SmartLifecycle {
     }
   }
 
-  /** Null if the source threw: the reader must go on. */
+  /**
+   * Null if the source threw: the reader must go on. After any Error too: nobody starts this thread
+   * again, and the streams would stay silent while the port still answers.
+   */
   private static byte[] guarded(Supplier<byte[]> source) {
     try {
       return source.get();
-    } catch (RuntimeException e) {
-      // The class only, as everywhere.
-      LOG.log(ERROR, "event=bug error=" + e.getClass().getName());
+    } catch (RuntimeException | Error e) {
+      try {
+        // The class only, as everywhere.
+        LOG.log(ERROR, "event=bug error=" + e.getClass().getName());
+      } catch (RuntimeException | Error ignored) {
+        // Out of memory, the line can fail as the read did. The reader matters more.
+      }
       return null;
     }
   }

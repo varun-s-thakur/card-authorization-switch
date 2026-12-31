@@ -51,10 +51,10 @@ After any edit to `docs/design.md`, correct the line ranges here. To list the se
 | 38  | Load mode of the acquirer simulator  | 2363-2454 | T24, T27, T33; `acquirer-sim load`: schedule, coordinated omission, caps, report, histogram                |
 | 39  | Metrics                              | 2456-2543 | T25 to T28; `/metrics`, names and labels, the endpoint's limits, the read of the advice queue              |
 | 40  | Prometheus, dashboard, alerts        | 2545-2602 | T26, T31, T33; `monitoring/`, both Prometheus files, each alert and its threshold                          |
-| 41  | One `docker compose up`              | 2604-2692 | T31, T32, T34; `Dockerfile`, `compose.yaml`, start order, settings and keys, `switch migrate`              |
-| 42  | One EC2 instance for the benchmark   | 2694-2798 | T32, T33, T34; `infra/`, instance type, first start, cost, destroy, what stays behind                      |
-| 43  | Scaling to 10 times the load         | 2800-2872 | T34, T35; what breaks first above 2,000 requests/s, a second switch, splitting or partitioning the journal |
-| 44  | What went wrong                      | 2874-2937 | T34, T35; writing public text about mistakes, what is still not understood                                 |
-| 45  | The ops console: screens             | 2939-3086 | T38 to T42; screens, limits for amber and red, libraries and versions, why uPlot                           |
-| 46  | The console's API: `admin`           | 3088-3253 | T37a, T37b, T41; endpoints, Prometheus expressions, the four new metrics of the switch, limits             |
-| 47  | What the console reads               | 3255-3352 | T37a, T37b; `V8` and its cost, each search with its index, the user `console_reader`                       |
+| 41  | One `docker compose up`              | 2604-2694 | T31, T32, T34; `Dockerfile`, `compose.yaml`, start order, settings and keys, `switch migrate`              |
+| 42  | One EC2 instance for the benchmark   | 2696-2800 | T32, T33, T34; `infra/`, instance type, first start, cost, destroy, what stays behind                      |
+| 43  | Scaling to 10 times the load         | 2802-2874 | T34, T35; what breaks first above 2,000 requests/s, a second switch, splitting or partitioning the journal |
+| 44  | What went wrong                      | 2876-2942 | T34, T35; writing public text about mistakes, what is still not understood                                 |
+| 45  | The ops console: screens             | 2944-3094 | T38 to T42; screens, limits for amber and red, libraries and versions, why uPlot                           |
+| 46  | The console's API: `admin`           | 3096-3266 | T37a, T37b, T41; endpoints, Prometheus expressions, the four new metrics of the switch, limits             |
+| 47  | What the console reads               | 3268-3366 | T37a, T37b; `V8` and its cost, each search with its index, the user `console_reader`                       |

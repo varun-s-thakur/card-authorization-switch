@@ -276,7 +276,10 @@ export interface components {
             deadLetters: number | null;
             /** @description Last 15 minutes, one point every 15 s */
             p99History: components["schemas"]["Point"][];
-            /** @description Last 24 hours, newest first. Null if they can't be read, which is not the same as none */
+            /**
+             * @description Last 24 hours, newest first. Null if they can't be read or the metrics hold nothing of this issuer, which is
+             *     not the same as none
+             */
             outages: components["schemas"]["Outage"][] | null;
             /** @description True if there were more than the 100 shown */
             outagesCut: boolean;

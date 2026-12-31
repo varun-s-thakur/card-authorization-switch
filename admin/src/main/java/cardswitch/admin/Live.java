@@ -90,10 +90,10 @@ final class Live {
         single(prometheus.await(tps), 1),
         single(prometheus.await(p50), 1000),
         single(prometheus.await(p99), 1000),
-        figures.inFlight().total(),
+        figures.inFlight().total(issuers),
         single(prometheus.await(timeouts), 1),
-        figures.pending().total(),
-        IssuerValues.of(prometheus.await(dead)).total(),
+        figures.pending().total(issuers),
+        IssuerValues.of(prometheus.await(dead)).total(issuers),
         of(issuers, figures));
   }
 
@@ -159,8 +159,10 @@ final class Live {
   /** One read at a time. One that takes too long goes on, and a later snapshot gets its answer. */
   private List<String> issuerIds() {
     if (reading == null) {
-      reading = new FutureTask<>(ids::get);
-      Thread.ofVirtual().name("stream-issuers").start(reading);
+      FutureTask<List<String>> next = new FutureTask<>(ids::get);
+      Thread.ofVirtual().name("stream-issuers").start(next);
+      // Only once it runs: one whose thread did not start would be waited for for ever.
+      reading = next;
     }
     try {
       known = reading.get(IDS_WAIT.toMillis(), MILLISECONDS);

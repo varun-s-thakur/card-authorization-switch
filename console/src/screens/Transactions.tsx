@@ -5,7 +5,8 @@ import { check, draftOf, searchOf, type Draft, type Query } from "../transaction
 import { SearchForm } from "../transactions/SearchForm";
 import styles from "../transactions/Transactions.module.css";
 import { DataTable, type Column } from "../ui/DataTable";
-import { Empty, ErrorState, Loading } from "../ui/States";
+import { ReadError } from "../ui/ReadError";
+import { Empty, Loading } from "../ui/States";
 import { transactionStatus } from "../ui/status";
 import { StatusBadge } from "../ui/StatusBadge";
 import { Amount, Unknown, UtcTime } from "../ui/Values";
@@ -80,22 +81,21 @@ function Older({ query, applied, valid }: { query: Query; applied: Draft; valid:
 }
 
 function Results({ query, from }: { query: Query; from: string }) {
-  const { data, error, refetch } = useTransactions(query, true);
-
-  if (error !== null) {
-    return <ErrorState error={error} onRetry={() => void refetch()} />;
-  }
-  if (data === undefined) {
-    return <Loading what="transactions" />;
-  }
-  if (data.items.length === 0) {
-    return (
-      <Empty title="No transactions found">
-        <p>Nothing matches this search.</p>
-      </Empty>
-    );
-  }
-  return <DataTable caption="Transactions, newest first" columns={columns(from)} rows={data.items} rowKey={id} />;
+  const { data, error, dataUpdatedAt, refetch } = useTransactions(query, true);
+  return (
+    <>
+      <ReadError error={error} readAt={data === undefined ? 0 : dataUpdatedAt} onRetry={() => void refetch()} />
+      {data === undefined && error === null && <Loading what="transactions" />}
+      {data !== undefined &&
+        (data.items.length === 0 ? (
+          <Empty title="No transactions found">
+            <p>Nothing matches this search.</p>
+          </Empty>
+        ) : (
+          <DataTable caption="Transactions, newest first" columns={columns(from)} rows={data.items} rowKey={id} />
+        ))}
+    </>
+  );
 }
 
 const id = (row: Schemas["Transaction"]) => row.id;

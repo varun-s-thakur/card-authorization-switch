@@ -134,6 +134,20 @@ class LiveTest {
     assertThat(snapshot.issuers()).extracting(IssuerNow::status).containsOnly(IssuerStatus.UNKNOWN);
   }
 
+  /** An issuer added to the database is new to the switch until its next start. */
+  @Test
+  void aTotal_isNull_whileAnIssuerHasNoSeries() {
+    server.now("switch_in_flight", result(series("BANK_A", "4")));
+    server.now(PENDING, result(series("BANK_A", "4")));
+    server.now(DEAD, result(series("BANK_A", "0"), series("BANK_B", "0")));
+
+    Snapshot snapshot = snapshot();
+
+    assertThat(snapshot.inFlight()).isNull();
+    assertThat(snapshot.pendingAdvices()).isNull();
+    assertThat(snapshot.deadLetters()).isZero();
+  }
+
   /** Prometheus could still work out a rate of the samples of before: it is not asked for one. */
   @Test
   void aSwitchThatDoesNotAnswer_isDown_andNothingElseIsAsked() {

@@ -13,9 +13,14 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /** The reader and the places, with sources that count. */
 @Timeout(30)
@@ -243,8 +248,55 @@ class StreamsTest {
     }
   }
 
+  static List<Throwable> faults() {
+    return List.of(new IllegalStateException("a bug"), new OutOfMemoryError("only in this test"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("faults")
+  void aReadThatThrows_doesNotEndTheReader(Throwable fault) {
+    AtomicInteger calls = new AtomicInteger();
+    streams =
+        new Streams(
+            () -> {
+              if (calls.incrementAndGet() == 1) {
+                if (fault instanceof Error error) {
+                  throw error;
+                }
+                throw (RuntimeException) fault;
+              }
+              return "s;".getBytes(UTF_8);
+            },
+            () -> "h;".getBytes(UTF_8),
+            SOON);
+    streams.start();
+
+    try (Streams.Feed feed = streams.open().orElseThrow()) {
+      assertThat(next(feed)).isEqualTo("h;s;");
+    }
+  }
+
+  /** Out of memory, the log line can fail right after the read did. */
   @Test
-  void aReadThatThrows_doesNotEndTheReader() {
+  void aLogLineThatThrows_doesNotEndTheReader() {
+    AtomicInteger lines = new AtomicInteger();
+    // Without Spring the log lines come here.
+    Logger log = Logger.getLogger(Streams.class.getName());
+    Handler broken =
+        new Handler() {
+          @Override
+          public void publish(LogRecord line) {
+            lines.incrementAndGet();
+            throw new OutOfMemoryError("only in this test");
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    log.addHandler(broken);
     AtomicInteger calls = new AtomicInteger();
     streams =
         new Streams(
@@ -260,6 +312,27 @@ class StreamsTest {
 
     try (Streams.Feed feed = streams.open().orElseThrow()) {
       assertThat(next(feed)).isEqualTo("h;s;");
+      assertThat(lines).hasValue(1);
+    } finally {
+      log.removeHandler(broken);
+    }
+  }
+
+  /** Its caller connects again then. Without the limit it would wait for ever. */
+  @Test
+  void aStreamThatHearsNothing_ends() {
+    streams =
+        new Streams(
+            () -> {
+              throw new IllegalStateException("a bug");
+            },
+            () -> "h;".getBytes(UTF_8),
+            SOON,
+            Duration.ofMillis(100));
+    streams.start();
+
+    try (Streams.Feed feed = streams.open().orElseThrow()) {
+      assertThat(next(feed)).isNull();
     }
   }
 

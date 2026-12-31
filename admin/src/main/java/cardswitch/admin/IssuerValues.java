@@ -40,8 +40,15 @@ record IssuerValues(Map<String, Double> byIssuer) {
     return value == null ? null : Instant.ofEpochMilli(Math.round(value * 1000));
   }
 
-  /** Of all issuers. Null if there is none, or if one is not known: a part is not the whole. */
-  Long total() {
+  /**
+   * Of all issuers. Null if there is none, or if one is not known: a part is not the whole.
+   *
+   * @param issuers those there are; the switch may not have a value for each yet
+   */
+  Long total(List<String> issuers) {
+    if (!byIssuer.keySet().containsAll(issuers)) {
+      return null;
+    }
     double sum = 0;
     for (double value : byIssuer.values()) {
       sum += value;

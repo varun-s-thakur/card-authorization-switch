@@ -13,7 +13,7 @@ const LONGEST_PAUSE_MS = 60_000;
 const STEP_MS = 5_000;
 
 export type LiveState = {
-  /** The connection failed and is being opened again. */
+  /** The connection failed or says nothing, and is being opened again. */
   lost: boolean;
   /** The last one that came, however old: see `stale`. */
   snapshot: Schemas["Snapshot"] | null;
@@ -83,7 +83,12 @@ function connect() {
 
 function listen() {
   window.clearTimeout(silence);
-  silence = window.setTimeout(connect, STALE_AFTER_MS);
+  silence = window.setTimeout(() => {
+    connect();
+    // Said, not only done: before the first snapshot nothing else would tell that there are no figures. Last, since a
+    // listener may end the subscription, and a stream opened after that would stay.
+    set({ lost: true });
+  }, STALE_AFTER_MS);
 }
 
 function received(snapshot: Schemas["Snapshot"]) {

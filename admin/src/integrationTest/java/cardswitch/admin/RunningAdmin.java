@@ -2,6 +2,7 @@ package cardswitch.admin;
 
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
+import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.Socket;
@@ -12,6 +13,8 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.file.Path;
 import java.time.Duration;
+import org.apache.coyote.AbstractProtocol;
+import org.springframework.boot.tomcat.TomcatWebServer;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 
@@ -52,6 +55,23 @@ final class RunningAdmin implements AutoCloseable {
 
   Streams streams() {
     return context.getBean(Streams.class);
+  }
+
+  HikariDataSource dataSource() {
+    return context.getBean(HikariDataSource.class);
+  }
+
+  InetAddress listensOn() {
+    return protocol().getAddress();
+  }
+
+  int mostConnections() {
+    return protocol().getMaxConnections();
+  }
+
+  private AbstractProtocol<?> protocol() {
+    var server = (TomcatWebServer) ((WebServerApplicationContext) context).getWebServer();
+    return (AbstractProtocol<?>) server.getTomcat().getConnector().getProtocolHandler();
   }
 
   int port() {

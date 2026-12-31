@@ -36,4 +36,7 @@ ENTRYPOINT ["/opt/acquirer-sim/bin/acquirer-sim"]
 FROM runtime AS admin
 COPY --from=build /src/admin/build/install/admin /opt/admin
 COPY --from=console /src/console/dist /opt/console
+# A heap of its own size, as the JVM would take a quarter of the machine. Out of memory it ends, and
+# Compose starts it again (section 41).
+ENV JAVA_OPTS="-Xmx256m -XX:+ExitOnOutOfMemoryError"
 ENTRYPOINT ["/opt/admin/bin/admin", "--console", "/opt/console"]

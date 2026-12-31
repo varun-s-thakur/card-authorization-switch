@@ -9,12 +9,14 @@ import ch.qos.logback.core.read.ListAppender;
 import java.net.URLEncoder;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -469,6 +471,9 @@ class AdminApiTest {
   void onlyGetIsAnswered_andNothingElseIsThere() throws Exception {
     assertThat(admin.send("POST", "/api/transactions").statusCode()).isEqualTo(405);
     assertThat(admin.send("DELETE", "/api/saf?state=PENDING").statusCode()).isEqualTo(405);
+    HttpResponse<String> options = admin.send("OPTIONS", "/api/transactions");
+    assertThat(options.statusCode()).isEqualTo(405);
+    assertThat(options.headers().firstValue("Allow")).contains("GET");
     HttpResponse<String> nothing = admin.get("/api/nothing");
     assertThat(nothing.statusCode()).isEqualTo(404);
     assertThat(nothing.headers().firstValue("Content-Type").orElseThrow())
@@ -623,12 +628,75 @@ class AdminApiTest {
   }
 
   @Test
+  void itStartsWithoutTheDatabase_andAnswersOnceThatIsThere() throws Exception {
+    AdminDatabase away = AdminDatabase.create();
+    away.allowConnections(false);
+    try (RunningAdmin other = RunningAdmin.start(away, prometheus.address())) {
+      assertThat(other.get("/api/transactions").statusCode()).isEqualTo(503);
+
+      away.allowConnections(true);
+
+      long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+      while (other.get("/api/transactions").statusCode() != 200 && System.nanoTime() < deadline) {
+        Thread.sleep(200);
+      }
+      assertThat(other.get("/api/transactions").statusCode()).isEqualTo(200);
+    } finally {
+      captureTheLog();
+    }
+  }
+
+  /** Nobody waits longer than 2 s for one that is free. */
+  @Test
+  void whenAllFiveConnectionsAreTaken_itIs503() throws Exception {
+    List<Connection> taken = new ArrayList<>();
+    try (RunningAdmin other = RunningAdmin.start(database, prometheus.address())) {
+      try {
+        for (int i = 0; i < 5; i++) {
+          taken.add(other.dataSource().getConnection());
+        }
+        assertThat(other.get("/api/transactions").statusCode()).isEqualTo(503);
+      } finally {
+        for (Connection connection : taken) {
+          connection.close();
+        }
+      }
+      assertThat(other.get("/api/transactions").statusCode()).isEqualTo(200);
+    } finally {
+      captureTheLog();
+    }
+  }
+
+  /** Spring takes a variable such as {@code SERVER_ADDRESS} and a property like these alike. */
+  @Test
+  void whatSpringIsTold_changesNoLimit() throws Exception {
+    Map<String, String> told =
+        Map.of(
+            "server.address", "0.0.0.0",
+            "server.tomcat.max-connections", "7",
+            "spring.datasource.hikari.maximum-pool-size", "9",
+            "spring.datasource.hikari.connection-timeout", "60000");
+    told.forEach(System::setProperty);
+    try (RunningAdmin other = RunningAdmin.start(database, prometheus.address())) {
+      assertThat(other.listensOn().isLoopbackAddress()).isTrue();
+      assertThat(other.mostConnections()).isEqualTo(64);
+      assertThat(other.dataSource().getMaximumPoolSize()).isEqualTo(5);
+      assertThat(other.dataSource().getConnectionTimeout()).isEqualTo(2000);
+    } finally {
+      told.keySet().forEach(System::clearProperty);
+      captureTheLog();
+    }
+  }
+
+  @Test
   void aStatementOver5Seconds_is503() throws Exception {
     AdminDatabase slow = AdminDatabase.create();
     slow.run("ALTER TABLE journal RENAME TO journal_rows");
     slow.run(
         "CREATE VIEW journal AS SELECT * FROM journal_rows WHERE (SELECT true FROM pg_sleep(8))");
     slow.run("GRANT SELECT ON journal TO console_reader");
+    // The user's own limit is off here, so only the one that admin sets can stop the statement.
+    slow.run("ALTER ROLE console_reader IN DATABASE " + slow.name() + " SET statement_timeout = 0");
     try (RunningAdmin other = RunningAdmin.start(slow, prometheus.address())) {
       // Without the limit the view would answer after 8 s, with a 200.
       HttpResponse<String> response = other.get("/api/transactions");

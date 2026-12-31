@@ -56,10 +56,7 @@ final class Issuers {
         new Now(IssuerFigures.NONE, IssuerValues.NONE, IssuerValues.NONE, IssuerValues.NONE);
   }
 
-  private record Outages(List<Outage> newestFirst, boolean cut) {
-
-    static final Outages NONE = new Outages(List.of(), false);
-  }
+  private record Outages(List<Outage> newestFirst, boolean cut) {}
 
   /** One read of the day; empty if it failed. */
   private record Read(Instant at, Optional<Map<String, Outages>> byIssuer) {}
@@ -107,7 +104,8 @@ final class Issuers {
               id,
               now,
               history.getOrDefault(id, List.of()),
-              outages.map(day -> day.getOrDefault(id, Outages.NONE))));
+              // Without a sample nobody knows: "no outage" would be a guess.
+              outages.map(day -> day.get(id))));
     }
     return new IssuerList(at, items);
   }

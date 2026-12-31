@@ -129,7 +129,7 @@ describe("the transactions screen", () => {
 
     await user.type(field("RRN"), "123{Enter}");
 
-    screen.getByText(/An RRN has 12 characters/);
+    expect(screen.getByRole("alert").textContent).toContain("An RRN has 12 characters");
     expect(field("RRN").getAttribute("aria-invalid")).toBe("true");
     expect(router.state.location.search).toBe("");
     expect(asked).toHaveLength(1);
@@ -267,6 +267,32 @@ describe("the transactions screen", () => {
     await user.click(screen.getByRole("button", { name: "Try again" }));
 
     await table();
+  });
+
+  it("keeps the rows when reading them again fails, and says when they are from", async () => {
+    let up = true;
+    server.use(
+      http.get("*/api/transactions", () =>
+        up
+          ? HttpResponse.json({ items: [transactions.APPROVED], next: null })
+          : HttpResponse.json({ type: "about:blank", title: "Service Unavailable", status: 503 }, { status: 503 }),
+      ),
+    );
+    const user = userEvent.setup();
+    open("/transactions");
+    await table();
+
+    up = false;
+    await user.click(screen.getByRole("button", { name: "Search" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Service Unavailable (503)");
+    screen.getByText(/Shown as it was read at \d\d:\d\d:\d\d UTC/);
+    await table();
+    await expectNoAxeViolations();
+
+    up = true;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await expect.poll(() => screen.queryByRole("alert")).toBeNull();
   });
 
   it("passes axe with rows", async () => {

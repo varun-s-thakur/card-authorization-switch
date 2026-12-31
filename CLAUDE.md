@@ -28,20 +28,20 @@ the indexes of the searches, and `admin/db/console-reader.sql` makes the read-on
 (T38), the transactions screen with the trail of a payment (T39), the screens Store-and-forward and Issuers (T40) and the
 live Overview (T41).
 `docker compose up` now starts the console too, on 127.0.0.1:8080, where `admin` serves its files; a Playwright run takes an issuer down
-and sees it there, also in CI (job `e2e`, T42, design 45 and 46). Current task:
+and sees it there, also in CI (job `e2e`, T42, design 45 and 46). Milestone 7 is done and reviewed (T43), and with it the plan. Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
 
-| Decision | Choice                                                                                                                     |
-| -------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Language | Java 25 (LTS), no preview features. Virtual threads; each connection's writer is a platform thread                         |
-| TCP      | Plain blocking sockets. Netty only if milestone 5 profiling shows a need                                                   |
-| ISO 8583 | Own parser for a 16-field subset. Framing: 2-byte unsigned big-endian length prefix                                        |
-| Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA)                                                                       |
-| Tests    | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service                                |
-| Build    | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim`                   |
-| Console  | `admin` (module, Spring Boot, read-only API); `console/` (React + TypeScript, npm, Vite); its screens later in milestone 7 |
+| Decision | Choice                                                                                                   |
+| -------- | -------------------------------------------------------------------------------------------------------- |
+| Language | Java 25 (LTS), no preview features. Virtual threads; each connection's writer is a platform thread       |
+| TCP      | Plain blocking sockets. Netty only if milestone 5 profiling shows a need                                 |
+| ISO 8583 | Own parser for a 16-field subset. Framing: 2-byte unsigned big-endian length prefix                      |
+| Database | PostgreSQL 18, Flyway, HikariCP, plain JDBC (no JPA)                                                     |
+| Tests    | JUnit 5, AssertJ, Testcontainers (`postgres:18-alpine`). Never the local PostgreSQL service              |
+| Build    | Gradle wrapper (9.x), Kotlin DSL, version catalog. Modules `iso`, `switch`, `issuer-sim`, `acquirer-sim` |
+| Console  | `admin` (module, Spring Boot, read-only API); `console/` (React + TypeScript, npm, Vite)                 |
 
 ## Rules
 

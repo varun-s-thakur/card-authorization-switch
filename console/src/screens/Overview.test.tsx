@@ -152,15 +152,33 @@ describe("the Overview", () => {
 
     expect(screen.getByRole("alert").textContent).toContain("Not live");
     expect(screen.getByRole("alert").textContent).toContain("The last are from 14:02:31 UTC.");
-    expect(badge()).toContain("no data");
+    expect(badge()).toContain("reconnecting");
     // A stream that says nothing is not waited for.
     expect(first.readyState).toBe(FakeEventSource.CLOSED);
     expect(stream()).not.toBe(first);
     // It stays grey, however often it connects.
     after(60_000);
-    expect(badge()).toContain("no data");
+    expect(screen.getByRole("alert").textContent).toContain("Not live");
+    expect(badge()).toContain("reconnecting");
     vi.useRealTimers();
     await expectNoAxeViolations();
+  });
+
+  it("says that there are no figures when the first stream sends nothing for 12 s, and goes on when one does", async () => {
+    open("/");
+
+    after(11_999);
+    screen.getByText("Loading the live figures…");
+    after(1);
+
+    expect(screen.getByRole("alert").textContent).toContain("can’t be read");
+    expect(screen.queryByText("Loading the live figures…")).toBeNull();
+    expect(badge()).toContain("reconnecting");
+    vi.useRealTimers();
+    await expectNoAxeViolations();
+    connect();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(badge()).toContain("live");
   });
 
   it("says that it reconnects when the connection is lost, and is live again with a new history", async () => {
@@ -298,6 +316,6 @@ describe("the Overview", () => {
 
     expect(tile("TPS")).toBe("412");
     after(12_000);
-    expect(badge()).toContain("no data");
+    expect(badge()).toContain("reconnecting");
   });
 });

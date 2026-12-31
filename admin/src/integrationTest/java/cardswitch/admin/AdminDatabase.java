@@ -48,6 +48,10 @@ final class AdminDatabase {
     return database;
   }
 
+  String name() {
+    return name;
+  }
+
   String url() {
     return "jdbc:postgresql://"
         + Server.CONTAINER.getHost()

@@ -77,7 +77,7 @@ function Since({ issuer }: { issuer: Schemas["Issuer"] }) {
 
 function Outages({ issuer, at }: { issuer: Schemas["Issuer"]; at: string }) {
   if (issuer.outages === null) {
-    return <p>The outages can’t be read now.</p>;
+    return <p>The outages are not known.</p>;
   }
   if (issuer.outages.length === 0) {
     return <p>No outage.</p>;

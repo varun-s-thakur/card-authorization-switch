@@ -117,7 +117,7 @@ describe("the issuers screen", () => {
     for (const name of ["Last heard", "In flight", "p99", "Timeouts, 5 min", "Advices waiting", "Dead letters"]) {
       expect(figure(b, name)).toBe("–not known");
     }
-    b.getByText("The outages can’t be read now.");
+    b.getByText("The outages are not known.");
     b.getByText("p99 of ISSUER_B, last 15 minutes: not known.");
     expect(b.queryByText("No outage.")).toBeNull();
     await expectNoAxeViolations();

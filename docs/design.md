@@ -2657,6 +2657,8 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
 - **Out of memory.** The switch's image sets `-XX:+ExitOnOutOfMemoryError`, and Compose starts a failed switch again,
   5 times at most. A switch whose accept loop has died would look alive and take no one. Exiting loses nothing, as
   every state is committed before it is sent (section 21). On the host nothing changes, where a person sees the line.
+  `admin` does the same (T43), with a heap of 256 MB: the JVM would take a quarter of the machine, and a console must not take the
+  memory of the switch beside it. In use it was at about 160 MB for the whole process.
 - **Traffic.** `acquirer-sim` is a service in the profile `tools`, so `up` leaves it out.
 - **Outages.** `docker compose attach --sig-proxy=false issuer-b`, then type `refuse`, `hang-up`, `silent` or `up`
   (section 29). Ctrl+C then leaves the simulator running; without the option it would end it.
@@ -2678,7 +2680,7 @@ docker compose run --rm acquirer-sim authorize --host switch --bin 99000201
   `sudo chown "$USER" .env && chmod 600 .env` keeps it to yourself. The EC2 instance does this (section 42).
 
 **Tests.** The CI job `e2e` (T42) builds every image from the source, starts the stack with new keys and runs the browser
-test of section 45. `ComposeTest` in `admin` checks what Compose hands the console. By hand in T31, from a copy of the files a clone gets and with no volumes:
+test of section 45. `ComposeTest` in `admin` checks what Compose hands the console and that it is started again. By hand in T31, from a copy of the files a clone gets and with no volumes:
 `up --wait` ended with every service healthy, a purchase at each issuer was approved, the journal held both, Grafana
 showed them, `stop` ended the switch with exit code 143 in under 2 s, a second `up` worked, and a typed outage gave `91`
 and then `00` again. PostgreSQL was published on 5434 there, as 5433 was taken. In T34 the
@@ -2910,7 +2912,10 @@ In the tests, which were green for the wrong reason:
 - **Two checks hid each other.** With either one removed, the test of both still passed. Each now has a case that only it can stop.
 - **A counter that could not see its fault.** The issuer's count of requests seen twice goes by the switch's own trace number, and a request
   forwarded twice would get a new one. The test now looks for a retrieval reference number that was decided twice.
-- **A build that ran nothing.** Gradle took the test results from its cache. For the record of a task the tests now run with `--rerun`.
+- **A build that ran nothing.** Gradle took the test results from its cache. For the record of a task the tests now run after a `clean` and
+  without the build cache.
+- **A test of a copy.** Each search of the console had a test that its plan uses an index, but the test had the SQL written out again. A
+  change of the real statement would have passed. It now takes the statements on their way to the database (found by the last review).
 
 What helped against these was to put the fault in on purpose and see the test fail. Races that showed only on Linux with two
 processors, or only in CI, were the other half.
@@ -2986,13 +2991,14 @@ Outages, last 24 h:  14:01:12 → now (3m 20s)   09:10:02 → 09:11:40 (1m 38s)
 - **Store-and-forward** takes the totals from `/api/issuers` and the rows from `/api/saf`, so for some seconds they can differ: the
   switch counts its queue for the metrics apart from the table. One issuer with a figure that is null makes its total a dash. The list is
   oldest first, so its pages are **Oldest** and **Newer**. The tab and the cursor are in the address.
-- **Store-and-forward and Issuers are read again every 10 s,** not while the tab is hidden. A failed read keeps what was read, with the
-  error and its time.
+- **Store-and-forward and Issuers are read again every 10 s,** not while the tab is hidden.
+- **A failed read keeps what was read** on every screen, with the error and the time of the last read above it.
 - **The address holds the search.** Filters, tab and cursor are in the URL, so a search can be reloaded and shared. A card number can't get
   there: the field takes 4 digits.
 - **Newest and Older, no page numbers.** At 2,000 rows a second page 2 is another page a moment later, and a total needs a count of every row.
 - **The search is checked before it is sent** (`console/src/transactions/search.ts`), against the same limits as `openapi.yaml`. A wrong
-  value is not put into the address; one that came with the address is shown at its field, and nothing is searched. A `panLast4` of more
+  value is not put into the address; one that came with the address is shown at its field, and nothing is searched. What is wrong is an
+  `alert`, so that a screen reader says it. A `panLast4` of more
   than 4 characters is taken out of the address at once, without a new history entry. Times are typed as text, `YYYY-MM-DD HH:MM`, and
   read as UTC. Rejected: the browser's date field, which shows the format of its locale, names no zone and empties a value it can't read.
   Searching again, or Newest, reads the rows again, as new ones arrive all the time.
@@ -3004,15 +3010,17 @@ Outages, last 24 h:  14:01:12 → now (3m 20s)   09:10:02 → 09:11:40 (1m 38s)
   words say "decided". An acquirer's `0400`s come from their own list and stand before the first event that is not older than
   them. After a `requeue` the number of attempts is one less than the column says, as section 37 starts it at 1.
 - **Live figures** come from the stream of section 46, through one store (`console/src/live/`). The badge is in the header of the
-  Overview: `live`, `reconnecting` while a lost or refused connection is opened again, else `no data`. If no snapshot came for 12 s,
-  the figures turn grey with the time of the last one. A figure that is null is a dash, never a 0. A switch that is `DOWN` or
+  Overview: `live`, `reconnecting` while a lost, refused or silent connection is opened again, else `no data`. If no snapshot came
+  for 12 s, the figures turn grey with the time of the last one. If there was none yet, the screen says so in place of "Loading". A figure that is null is a dash, never a 0. A switch that is `DOWN` or
   `UNKNOWN` is said in a sentence.
 - **Only the Overview opens the stream,** and leaving it closes the stream and drops what was read, so no screen shows old figures as
   new. A hidden tab closes its stream too and opens it again when shown. That also keeps tabs from using up the browser's 6
   connections.
 - **Connecting again.** The browser does it after a lost connection, but not after a refusal such as a `503`: then the store does,
   after 5 s, doubled up to 60 s. It also opens a stream anew that sent nothing for 12 s, as a proxy can keep one open after its
-  server has gone. Each new stream starts with a `history`, which takes the place of the points in the browser.
+  server has gone. Each new stream starts with a `history`, which takes the place of the points in the browser. Known and left so
+  (T43): a stream that opens while Prometheus can't be read gets an empty `history`. The charts then start empty and grow with each
+  snapshot, and the 15 minutes come back only with the next connection.
 - **At most 181 points** in each line. A snapshot within half a step of the newest point takes its place, and one from before it is
   left out, so no moment is there twice.
 - **The stream's JSON is checked** in one place (`live/parse.ts`); what has not the shape of the API is ignored. A field that is
@@ -3072,7 +3080,7 @@ Libraries, each current in December 2026 and pinned by the lockfile. The whole s
 that is not UTC, each shared part, `axe-core` and the keyboard on the layout, and the contrast of the colour tokens. CI also fails if the
 committed types differ from what `openapi.yaml` gives. Each screen gets its own tests with MSW (T39 to T41); T39 has the trail for each way a
 payment can go and the two screens in each state; T40 has screens 3 and 4 in each state and the chart wrapper; T41 has the Overview
-with a fake `EventSource` and a clock that the test moves (live, lost, refused, hidden, grey), the limits just below and at each, and
+with a fake `EventSource` and a clock that the test moves (live, lost, refused, silent, hidden, grey), the limits just below and at each, and
 the check of the stream's JSON.
 
 `console/e2e/` (T42) is the one test with nothing faked: Playwright drives a browser against the stack of section 41, which
@@ -3121,7 +3129,8 @@ stream in T41, the console's files in T42.
   figures.
 - **The issuers of a snapshot** are those of the database, as in `/api/issuers`, so that each is named also while nothing is known
   of it. The reader waits 1 s at most for them and keeps the names of the last read: the switch reads them once, at its start.
-- **The totals of a snapshot** are the sums of the issuers' values. One that is not known makes the sum null. Each issuer has
+- **The totals of a snapshot** are the sums of the issuers' values. One that is not known makes the sum null, also of an
+  issuer that is in the database and new to the switch, which reads them at its start (T43). Each issuer has
   `inFlight` and `oldestPendingSeconds` too (T41): the limits of section 45 are for one issuer and for the oldest advice, which the
   first contract of T36 gave the stream no way to know.
 - **History is 181 points,** 5 s apart, to the last full 5 s. A list whose query failed is empty.
@@ -3147,13 +3156,13 @@ stream in T41, the console's files in T42.
   migrates and never gets a card key.
 - **Errors.** A wrong, unknown or repeated parameter is a `400`; an unknown one is not named, as its name is as much what was sent as a value
   is. A query the server can't read is a `400`, or a filter would be dropped and everything shown. Under `/api/`, `405` for any method but
-  `GET` and `404` for another path. Outside it, a `GET` is answered by the console's files, and another method gets a `404`. A `HEAD` is a
-  `405` at every address. The problem has no `instance`, which would repeat the path.
+  `GET` and `404` for another path. Outside it, a `GET` is answered by the console's files, and another method gets a `404`. A `HEAD` or an
+  `OPTIONS` is a `405` at every address. The problem has no `instance`, which would repeat the path.
 - **Log.** One line for each request: `event=request method=GET path=/api/transactions/{id} status=200 ms=3`, with the path as declared and
   never as sent; for one of the console's files it is `path=console`. An exception is logged by its class and SQL state, never its message. Spring's logger for unknown paths is off and Tomcat's
   log at `warn`: both repeat what was sent.
 - **Without the metrics** the history of an issuer is empty and its outages are null. So are the outages if only the query of the 24 hours
-  fails: an empty list would say that there was none. One request reads them at a time, and a failure is kept for the 15 s too, so that a
+  fails, and those of an issuer without one sample in them: an empty list would say that there was none. One request reads them at a time, and a failure is kept for the 15 s too, so that a
   slow Prometheus is not asked by every caller.
 - **Always JSON,** whatever the caller says it accepts. There is no error page of Boot's. Spring's web logging stays at `info` whatever the
   environment asks: at debug it writes each path and query as sent.
@@ -3221,7 +3230,10 @@ round, until the next one 5 s later. A fault of the link thread takes the issuer
 - **p99 is an estimate** between two buckets: 18 ms means somewhere from 10 to 25.
 - **A `HEAD`** is refused before Spring sees it. Spring sends it to the `GET`, and the server drops the body of its answer: on
   the stream no write would reach the caller or fail, so each one would take a place for good (found by the reviews of T41).
-  The other four answered it until T42.
+  The other four answered it until T42. An `OPTIONS` Spring answers itself, with a `200`; it is refused in the same place (T43).
+- **A read that ends with an `Error`** is logged like any other fault, and the one reader goes on. In Compose a lack of memory ends the
+  process before that, and it starts again (section 41).
+- **On EC2 the console was not tried.** The tunnel of section 42 forwards its port, and `terraform test` checks that line only.
 - **A caller that left is noticed at a write,** and the first write after it leaves still succeeds. So its place is free at the second
   snapshot, up to 10 s later. 30 visits of the Overview in 2 s took all 20 places (measured in T41): the next ones got `503`, and the
   console had its stream again after its pause.
@@ -3240,9 +3252,10 @@ with the migrations of `switch` and the user of `console-reader.sql`, `IssuersTe
 cursor and settings, `LiveAdminTest` by hand against a running `admin` (`ADMIN_LIVE_URL`). Each answer is checked against the file by
 `networknt/json-schema-validator`, which reads the JSON Schema 2020-12 of OpenAPI 3.1 and runs on the Jackson 3 that Boot 4 brings. The
 tests close every object, as the file alone would let a leaked column pass. Rejected: `swagger-request-validator` 3.0.0, now only a new name
-for `openapi-request-validator`, which brings Jackson 2, a parser of its own and a cache for what one schema check does. The four
-The stream (T41): `LiveTest` for each figure against a scripted Prometheus, `StreamsTest` for the places, the one read for all and
-the rest without a stream, and `StreamApiTest` over HTTP with the real program: the order of the events, each line against the file,
+for `openapi-request-validator`, which brings Jackson 2, a parser of its own and a cache for what one schema check does.
+The limits (T43): the pool of 5 and its 2 s, a start without the database, the 5 s of a statement with the user's own limit off, and that no
+setting of Spring's changes them. The stream (T41): `LiveTest` for each figure against a scripted Prometheus, `StreamsTest` for the places, the one read for all,
+the rest without a stream, a read that ends with an `Error` and a stream that hears nothing, and `StreamApiTest` over HTTP with the real program: the order of the events, each line against the file,
 the 21st stream, a caller that does not read while another goes on, Prometheus gone and back, and the shutdown. The four
 metrics (T37a): `IssuerLinkTest` through connect, silence, a new connection, a shutdown and faults of the link thread, with a clock that the test
 moves; `InFlightTest` for what is timed and what is heard; `MetricsTest` over HTTP; an outage by hand in Compose. The console's files
@@ -3344,8 +3357,9 @@ as a session can change them. Temporary tables were found in T37a: everyone may 
   million rows it is seconds, and the switch isn't running then, as it migrates before it opens its port (section 23).
 - **A search takes the disk from payments.** At most 5 at a time, 5 s each.
 
-**Tests.** By hand in T36, as above. `ConsoleSearchTest` (T37a), as `console_reader` on 10,000 rows with a long queue: the plan of each search, with
-its index and no sequential scan; each refused read and write beside one that is allowed; the script twice and without a password.
+**Tests.** By hand in T36, as above. `JournalPlanTest` in `admin`, as `console_reader` on 10,000 rows with a long queue: the plan of each search,
+detail and list of advices that `Journal` sends, with its index and no sequential scan; only the short list of issuers is read whole. Until T43 it was a test of `switch` with the statements written out again, which would have
+missed a change of the real ones. `ConsoleReaderTest` in `switch` (T37a): each refused read and write beside one that is allowed; the script twice and without a password.
 `SafStoreTest`: the claim of section 31 still on `saf_due` and the read of section 39 on `saf_open`, beside the new `saf_waiting`.
 
 **Open questions.** What the indexes cost at 2,000 requests/s and with a journal that no longer fits in memory. Whether to measure on EC2 again:

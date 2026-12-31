@@ -22,7 +22,7 @@ dependencies {
 
 application { mainClass = "cardswitch.server.SwitchMain" }
 
-// MonitoringTest and ConsoleSearchTest read these. Without this Gradle would not run it again after a change to them.
+// MonitoringTest and ConsoleReaderTest read these. Without this Gradle would not run it again after a change to them.
 tasks.integrationTest {
     inputs.dir(rootProject.file("monitoring"))
         .withPathSensitivity(PathSensitivity.RELATIVE)

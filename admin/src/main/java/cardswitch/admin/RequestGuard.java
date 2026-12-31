@@ -8,6 +8,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -16,8 +17,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerMapping;
 
 /**
- * Refuses a request for another host than this machine and every {@code HEAD}, sets the headers
- * that every answer has, and writes one line for each request.
+ * Refuses a request for another host than this machine and every {@code HEAD} and {@code OPTIONS},
+ * sets the headers that every answer has, and writes one line for each request.
  *
  * <p>There is no login. Without the check of the host a page on the internet could point a name of
  * its own at this address and read the journal through a browser here.
@@ -26,7 +27,8 @@ import org.springframework.web.servlet.HandlerMapping;
  * what was sent: someone will paste a card number into a field one day.
  *
  * <p>Spring would send a {@code HEAD} to the method of the {@code GET}, and the server drops the
- * body of its answer: on the stream no write would ever reach the caller or fail.
+ * body of its answer: on the stream no write would ever reach the caller or fail. An {@code
+ * OPTIONS} it would answer itself, with a 200.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -41,6 +43,9 @@ class RequestGuard extends OncePerRequestFilter {
   private static final String CONTENT_POLICY =
       "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;"
           + " connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+  /** Any other method finds no handler and is refused there. */
+  private static final Set<String> ANSWERED_BY_SPRING = Set.of("HEAD", "OPTIONS");
 
   private static final Pattern HOST = Pattern.compile("(localhost|127\\.0\\.0\\.1)(:[0-9]{1,5})?");
 
@@ -58,7 +63,7 @@ class RequestGuard extends OncePerRequestFilter {
         refuse(
             response,
             Problem.of(400, "Bad Request", "The Host header must name localhost or 127.0.0.1."));
-      } else if (request.getMethod().equals("HEAD")) {
+      } else if (ANSWERED_BY_SPRING.contains(request.getMethod())) {
         response.setHeader("Allow", "GET");
         refuse(response, Problem.of(405, "Method Not Allowed", "This API only reads."));
       } else {

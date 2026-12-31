@@ -27,6 +27,7 @@ tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("admin/openapi.yaml"))
         .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.file("compose.yaml")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.file("Dockerfile")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir(rootProject.file("admin/db"))
         .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.dir(rootProject.file("switch/src/main/resources/db/migration"))

@@ -136,8 +136,9 @@ function SelectField({ filter, label, value, errors, onChange, options }: FieldP
 }
 
 function Message({ id, text }: { id: string; text: string | undefined }) {
+  // An alert, so that a screen reader says it when Search is pressed: the focus is elsewhere then.
   return text === undefined ? null : (
-    <span id={id} className={styles.problem}>
+    <span id={id} className={styles.problem} role="alert">
       <span aria-hidden="true">▲ </span>
       {text}
     </span>

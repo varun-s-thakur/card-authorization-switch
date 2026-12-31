@@ -86,7 +86,8 @@ public final class AdminMain {
     settings.put("spring.datasource.hikari.maximum-pool-size", 5);
     settings.put("spring.datasource.hikari.connection-timeout", 2000);
     settings.put("spring.datasource.hikari.validation-timeout", 1000);
-    // It starts without the database and answers 503 until that is there.
+    // The pool opens at the first query. If the database is away then, the pool is made all the
+    // same, and the query ends like any later one, with a 503.
     settings.put("spring.datasource.hikari.initialization-fail-timeout", -1);
     settings.put("spring.datasource.hikari.data-source-properties.connectTimeout", 2);
     // Longer than a statement may run, so that only a dead connection reaches it.
@@ -97,8 +98,8 @@ public final class AdminMain {
         "SET statement_timeout = '5s'; SET lock_timeout = '2s'");
 
     // The server's own messages about a request it can't read repeat what was sent.
-    // At debug Spring logs each path and query as sent. DEBUG=true in the environment asks for
-    // that.
+    // At debug Spring logs each path and query as sent, and DEBUG=true in the environment asks for
+    // debug.
     settings.put("debug", false);
     settings.put("trace", false);
     settings.put("logging.level.org.springframework.web", "info");

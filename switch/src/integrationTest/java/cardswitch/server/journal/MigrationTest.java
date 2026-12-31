@@ -41,12 +41,14 @@ class MigrationTest {
             "journal",
             "journal_event",
             "saf",
-            "reversal");
+            "reversal",
+            "settlement",
+            "settlement_item");
     List<Map<String, String>> history =
         database.rows("SELECT * FROM flyway_schema_history ORDER BY installed_rank");
     assertThat(history)
         .extracting(row -> row.get("version"))
-        .containsExactly("1", "2", "3", "4", "5", "6", "7", "8");
+        .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9");
 
     Database.open(database.config().build()).close();
 
@@ -72,6 +74,10 @@ class MigrationTest {
   /** Good rows, as SQL expressions. The parents exist: issuer BANK_A, journal 1000 and 1001. */
   private static final Map<String, Map<String, String>> GOOD =
       Map.of(
+          "settlement",
+          Map.of("business_date", "'2026-12-24'", "created_at", "now()"),
+          "settlement_item",
+          Map.of("business_date", "'2026-12-23'", "journal_id", "1000", "kind", "'SALE'"),
           "issuer",
           Map.of("id", "'BANK_B'", "host", "'127.0.0.1'", "port", "9001"),
           "route",
@@ -212,6 +218,19 @@ class MigrationTest {
             bad("journal_event_name_format", "journal_event", "event", "'Two words'"),
             bad("journal_event_detail_length", "journal_event", "detail", "repeat('x', 201)"),
             // Another authorization, so that only the id is the same.
+            new Case("settlement_pkey", "settlement", Map.of(), Map.of()),
+            new Case(
+                "settlement_item_pkey",
+                "settlement_item",
+                Map.of("id", "5", "journal_id", "1001"),
+                Map.of("id", "5")),
+            new Case("settlement_item_movement_key", "settlement_item", Map.of(), Map.of()),
+            bad(
+                "settlement_item_settlement_fkey",
+                "settlement_item",
+                "business_date",
+                "'2000-01-01'"),
+            bad("settlement_item_kind_known", "settlement_item", "kind", "'REFUND'"),
             new Case("saf_pkey", "saf", Map.of("id", "5", "journal_id", "1001"), Map.of("id", "5")),
             new Case("saf_journal_key", "saf", Map.of(), Map.of("stan", "'000004'")),
             bad("saf_journal_fkey", "saf", "journal_id", "999"),
@@ -252,8 +271,10 @@ class MigrationTest {
     return GOOD.entrySet().stream()
         .flatMap(table ->
             table.getValue().keySet().stream()
-                // An id is never null because it is the primary key.
+                // An id is never null because it is the primary key, like the day of a settlement.
                 .filter(column -> !column.equals("id"))
+                .filter(column ->
+                    !table.getKey().equals("settlement") || !column.equals("business_date"))
                 .filter(column -> !table.getKey().equals("journal") || !mayBeNull.contains(column))
                 .map(column ->
                     bad(
@@ -315,6 +336,7 @@ class MigrationTest {
           connection,
           "journal",
           Map.of("id", "1001", "stan", "'000009'", "issuer_stan", "'000009'"));
+      insert(connection, "settlement", Map.of("business_date", "'2026-12-23'"));
       if (test.existing() != null) {
         insert(connection, test.table(), test.existing());
       }
@@ -378,8 +400,10 @@ class MigrationTest {
                 SELECT conname FROM pg_constraint
                 WHERE conrelid IN
                     ('issuer'::regclass, 'route'::regclass, 'journal'::regclass,
-                     'journal_event'::regclass, 'saf'::regclass, 'reversal'::regclass)
+                     'journal_event'::regclass, 'saf'::regclass, 'reversal'::regclass,
+                     'settlement'::regclass, 'settlement_item'::regclass)
                   AND conname <> conrelid::regclass || '_id_not_null'
+                  AND conname <> 'settlement_business_date_not_null'
                 """)
             .stream()
             .map(row -> row.get("conname"))

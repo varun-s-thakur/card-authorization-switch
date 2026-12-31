@@ -53,3 +53,5 @@ crash.log
 .DS_Store
 Thumbs.db
 desktop.ini
+# Files of `switch settle`, as the README makes them
+settlements/

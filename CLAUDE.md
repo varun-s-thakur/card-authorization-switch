@@ -28,7 +28,8 @@ the indexes of the searches, and `admin/db/console-reader.sql` makes the read-on
 (T38), the transactions screen with the trail of a payment (T39), the screens Store-and-forward and Issuers (T40) and the
 live Overview (T41).
 `docker compose up` now starts the console too, on 127.0.0.1:8080, where `admin` serves its files; a Playwright run takes an issuer down
-and sees it there, also in CI (job `e2e`, T42, design 45 and 46). Milestone 7 is done and reviewed (T43), and with it the plan. Current task:
+and sees it there, also in CI (job `e2e`, T42, design 45 and 46). Milestone 7 is done and reviewed (T43), and with it the plan. Of the optional work after it, `switch settle` writes the settlement
+file of a day (T44, design 48). Current task:
 `.claude/plans/current-task.json`.
 
 ## Stack and modules
@@ -128,6 +129,7 @@ not what you want.
 | `.\switch\build\install\switch\bin\switch.bat`                                                                                 | Run the switch on 127.0.0.1:8583, metrics on 9464, until Ctrl+C                                                  |
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat echo`                                                          | Send an echo to the running switch                                                                               |
 | `.\switch\build\install\switch\bin\switch.bat requeue <id>`                                                                    | Put a dead letter back; `<id>` as in `event=dead_letter`                                                         |
+| `.\switch\build\install\switch\bin\switch.bat settle --date <yyyy-mm-dd> --out <dir>`                                          | The settlement file of a UTC day that has ended (design 48)                                                      |
 | `.\issuer-sim\build\install\issuer-sim\bin\issuer-sim.bat --port 9001 --bin 99000101`                                          | One simulated issuer until Ctrl+C; type an outage (below)                                                        |
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat authorize --bin 99000101`                                      | Send a purchase for a test card (design 29)                                                                      |
 | `.\acquirer-sim\build\install\acquirer-sim\bin\acquirer-sim.bat load --bin 99000101 --connections 8 --tps 100 --duration-s 60` | Purchases at a fixed rate, latency from the planned time (design 38)                                             |

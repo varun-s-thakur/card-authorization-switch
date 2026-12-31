@@ -5,8 +5,10 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import cardswitch.server.card.PanKeys;
 import cardswitch.server.journal.DatabaseConfig;
 import java.io.PrintStream;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.logging.Handler;
@@ -155,6 +157,24 @@ public final class SwitchUnderTest implements AutoCloseable {
             "DB_USER", database.user(),
             "DB_PASSWORD", database.password());
     return SwitchMain.run(new String[] {"requeue", id}, environment, output, output);
+  }
+
+  /**
+   * Runs {@code switch settle} as if it were {@code clock}'s time, which needs no switch and no
+   * card keys.
+   *
+   * @param output gets all that it prints
+   * @return its exit code
+   */
+  public static int settle(
+      DatabaseConfig database, LocalDate date, Path directory, Clock clock, PrintStream output) {
+    Map<String, String> environment =
+        Map.of(
+            "DB_URL", database.url(),
+            "DB_USER", database.user(),
+            "DB_PASSWORD", database.password());
+    String[] arguments = {"settle", "--date", date.toString(), "--out", directory.toString()};
+    return SettleCommand.run(arguments, environment, clock, output, output);
   }
 
   public int port() {

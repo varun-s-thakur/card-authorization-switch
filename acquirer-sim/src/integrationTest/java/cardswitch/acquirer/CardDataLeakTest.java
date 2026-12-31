@@ -21,12 +21,17 @@ import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -43,6 +48,7 @@ import java.util.concurrent.locks.LockSupport;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * No full card number in any log line of the three programs or in any column of any table, also
@@ -61,7 +67,7 @@ class CardDataLeakTest {
   private record Found(List<String> values, List<String> columns) {}
 
   @Test
-  void noFullCardNumber_isInAnyLogLineOrColumn() throws Exception {
+  void noFullCardNumber_isInAnyLogLineOrColumn(@TempDir Path settlements) throws Exception {
     System.out.println("shuffle seed " + SHUFFLE_SEED);
     List<List<Purchase>> mix = Purchase.mix();
     Set<Pan> journaled = new LinkedHashSet<>();
@@ -87,6 +93,7 @@ class CardDataLeakTest {
     List<String> lines;
     List<String> fine;
     Found database;
+    String settlement;
     ByteArrayOutputStream sent = new ByteArrayOutputStream();
     PrintStream out = new PrintStream(sent, true, UTF_8);
     try (LogCapture log = LogCapture.start()) {
@@ -182,6 +189,19 @@ class CardDataLeakTest {
             .isEqualTo(2);
         assertThat(command.toString(UTF_8)).as("premise").contains("switch requeue <id>");
 
+        // The settlement file of today, as if it were tomorrow. Before the columns are read, so
+        // that its tables are searched too.
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        Clock tomorrow = Clock.offset(Clock.systemUTC(), Duration.ofDays(1));
+        assertThat(
+                SwitchUnderTest.settle(
+                    network.database.config().build(),
+                    today,
+                    settlements,
+                    tomorrow,
+                    new PrintStream(command, true, UTF_8)))
+            .isZero();
+        settlement = Files.readString(settlements.resolve("settlement-" + today + ".csv"));
         database = everyColumn(network);
       }
       // After the close, so that what the programs log while they stop is searched too.
@@ -216,6 +236,8 @@ class CardDataLeakTest {
     List<String> texts = new ArrayList<>(lines);
     texts.addAll(command.toString(UTF_8).lines().toList());
     texts.addAll(sent.toString(UTF_8).lines().toList());
+    assertThat(settlement).as("premise").contains("\nSALE,");
+    texts.addAll(settlement.lines().toList());
     // Soft, so that a failure names the logs and the columns, not only the first of them.
     SoftAssertions.assertSoftly(softly -> {
       for (Pan card : all) {

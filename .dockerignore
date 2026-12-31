@@ -29,3 +29,5 @@ console/test-results
 **/*.pfx
 **/*.jks
 **/*.log
+# Files of `switch settle`, as the README makes them
+settlements/

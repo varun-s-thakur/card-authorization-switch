@@ -126,6 +126,15 @@ class SwitchMainTest {
   }
 
   @Test
+  void settleWithoutItsOptions_exitsWith2AndShowsWhatItNeeds() {
+    String[] arguments = {"settle"};
+
+    assertThat(SwitchMain.run(arguments, environment(), stream(), stream())).isEqualTo(2);
+
+    assertThat(errors.toString(UTF_8)).startsWith("switch: settle needs --date");
+  }
+
+  @Test
   void migrateWithAnArgument_exitsWith2AndShowsTheUsage_withoutRepeatingIt() {
     String[] arguments = {"migrate", "x7"};
 

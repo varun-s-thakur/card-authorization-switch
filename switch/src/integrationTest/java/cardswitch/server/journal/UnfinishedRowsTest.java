@@ -47,7 +47,7 @@ class UnfinishedRowsTest {
 
   @BeforeEach
   void startWithoutRows() throws Exception {
-    server.run("TRUNCATE journal, journal_event, saf, reversal");
+    server.run("TRUNCATE journal, journal_event, saf, reversal, settlement, settlement_item");
   }
 
   private long forwarded() {

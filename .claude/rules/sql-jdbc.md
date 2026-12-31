@@ -23,6 +23,8 @@ Model to use: Sonnet 5.5 | Effort to use: medium | Mode: AUTO
   deliberately inconsistent view; that is fine for a queue, wrong for anything that must see every row.
 - Every polling query has an index that serves its `WHERE` and `ORDER BY`. Check with `EXPLAIN`.
 - Select the columns you need; no `SELECT *` in application code.
+- **A statement that fills the table it looks in** uses `EXCEPT` or `INTERSECT`, not `NOT EXISTS`: planned for an empty
+  table, it can reread the growing table for every row (L75). Time it from the empty state.
 
 ## Transactions and connections
 

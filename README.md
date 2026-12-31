@@ -152,6 +152,20 @@ docker compose run --rm acquirer-sim load --host switch --bin 99000101 --connect
 - **Prometheus:** <http://127.0.0.1:9090/alerts> has the four alerts.
 - **Raw metrics:** <http://127.0.0.1:9464/metrics>
 
+### Settle a day
+
+At the end of a day, the switch writes what has to be paid: the purchases approved up to midnight UTC that were in no file yet, and
+the reversals of purchases that an earlier file held. Only a day that has ended can be settled. Yesterday, in PowerShell:
+
+```
+$day = (Get-Date).ToUniversalTime().AddDays(-1).ToString("yyyy-MM-dd")
+docker compose run --rm -v "${PWD}/settlements:/out" switch settle --date $day --out /out
+```
+
+In a shell on Linux it is `day=$(date -u -d yesterday +%F)`, and `run` needs `--user "$(id -u)"` and a `settlements` folder that you
+made, so that the container may write there. The file is `settlements/settlement-<day>.csv`. Run it again and it is the same file.
+[Section 48](docs/design.md#48-the-settlement-file) has the format.
+
 ### Stop it
 
 `docker compose down` stops everything and keeps the data. `docker compose down -v` also deletes the data. Do that before you make a new
@@ -241,7 +255,8 @@ npm run e2e
 
 - One switch for each database. Two are not supported yet ([section 43](docs/design.md#43-scaling-to-10-times-the-load) says why).
 - No TLS and no authentication, also not on the console, so Compose opens its ports on this machine only.
-- Purchases and full reversals only: no PIN, no chip data, no partial reversals, no clearing or settlement.
+- Purchases and full reversals only: no PIN, no chip data, no partial reversals, no clearing. The settlement file is written, not sent
+  anywhere.
 
 ## Licence
 

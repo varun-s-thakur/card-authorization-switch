@@ -958,6 +958,15 @@ read of 5 s counts and not the 2 s of a statement. A handler can then take about
 after the client has gone. That is still below the 30 s after which a connection without a free permit closes. All acquirer connections together have at most 64 × 64 messages in
 hand, because a connection keeps its place until its work has ended.
 
+`switch settle` (section 48) works on the whole journal, so it has limits of its own:
+
+| Limit                                  | Value         | When it is hit                   | Section |
+| -------------------------------------- | ------------- | -------------------------------- | ------- |
+| `settle`: statement                    | 5 min         | Nothing is settled, exit code 2  | 48      |
+| `settle`: lock, socket                 | 5 min; 310 s  | Exit code 2                      | 48      |
+| `settle`: idle while the file is written | 60 s        | The server ends the session, exit code 2 | 48 |
+| `settle`: rows the driver holds        | 1,000         | It asks for the next             | 48      |
+
 The metrics endpoint, added in milestone 5, has its own limits in section 39.
 
 The values are fields of `FrameLimits`, `ConnectionLimits`, `SwitchConfig`, `IssuerLinkConfig`,
@@ -989,7 +998,7 @@ this case is still open.
 
 ## 20. Journal schema
 
-**Decision.** Four tables, and two more since milestone 3. `issuer` and `route` say where a card goes. `journal` has one row per `0100`, with
+**Decision.** Four tables, two more since milestone 3 and two for the settlement file (section 48). `issuer` and `route` say where a card goes. `journal` has one row per `0100`, with
 its present state. `journal_event` has one row per change and is only ever added to.
 
 **Why.** The present state must be one row, because a compare-and-set needs one row to compare. The history
@@ -1009,6 +1018,7 @@ message, which no constraint can check.
 | `V6__dead_letters.sql`              | `DEAD_LETTER` and `refusals` in `saf` (section 36)           | T21  |
 | `V7__index_open_advices.sql`        | The index `saf_open`, for the metrics (section 39)           | T25  |
 | `V8__index_console_searches.sql`    | Eight indexes for the searches of the console (section 47)   | T37a |
+| `V9__settlement.sql`                | `settlement`, `settlement_item` (section 48)                 | T44  |
 
 `issuer`: `id` (text key, 1 to 20 of `A-Z`, `0-9` and `_`), `host`, `port`.
 
@@ -3364,3 +3374,69 @@ missed a change of the real ones. `ConsoleReaderTest` in `switch` (T37a): each r
 
 **Open questions.** What the indexes cost at 2,000 requests/s and with a journal that no longer fits in memory. Whether to measure on EC2 again:
 the user decides.
+
+## 48. The settlement file
+
+**Decision.** `switch settle --date <yyyy-mm-dd> --out <directory>` writes `settlement-<date>.csv`: the purchases approved
+up to the end of that UTC day that were in no file yet, and the reversals of purchases that an earlier file held. Each movement
+of money is in one file, once.
+
+**Why.** A ledger needs movements, not states, and needs each of them once however often the command runs. So the database keeps
+what has been put into a file, and a unique key enforces the "once". Rejected: a file worked out from the journal by date alone,
+where a purchase reversed a day later silently drops out of a file that was made again, and a late commit can be in none;
+a flag on `journal`, which would make this command write the rows the switch works on; a schedule inside the switch, which is
+one more thing that can go wrong in the program that takes payments.
+
+**Behaviour.** `V9__settlement.sql` adds `settlement` (the day and when it was made) and `settlement_item` (the day, the journal
+id and `SALE` or `REVERSAL`), unique on the journal id and the kind.
+
+- **A sale** is a row that is `APPROVED`, with `updated_at` before midnight UTC after the day, and no `SALE` item. `updated_at` of
+  an approved row is the time of its approval. There is no lower bound, so a missed day or a late commit is in the next file.
+- **A reversal** is a `SALE` item whose row is now `REVERSING` or `REVERSED` and that has no `REVERSAL` item. An `0400` counts from
+  its commit (section 32), whether or not the issuer has confirmed. A purchase reversed before it was settled is in neither way.
+- **One statement** makes the day and its items, so both are one commit and one view of the journal. It commits before the file
+  is written (rule "persist before send"). A second run of the day adds nothing and writes the same bytes, so a lost file can be
+  made again.
+- **Refused,** with exit code 1: a day that has not ended; a day before the newest settled one that was not settled itself.
+- **Two runs at once:** of one day, the second waits on the primary key and then only writes the file; of two days that pick the same
+  rows, the unique key rolls one back as a whole, and it says to run it again. Two that pick nothing in common both commit.
+- **No foreign key from `settlement_item` to `journal`.** Its check would lock each journal row until the whole day is committed,
+  and the statement that finishes a reversal advice locks its row `FOR UPDATE` with a wait of 1 s (section 31). The ids are selected
+  from `journal` by the statement that writes them, and no row of `journal` is deleted.
+- **Exit codes:** 0 written, 1 refused, 2 failed. It never migrates, and needs no card keys: the file has the masked number only.
+
+The file is CSV in UTF-8 with CRLF, quoted as in RFC 4180:
+
+| Line                 | Fields after the first                                                                                                     |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `HEADER`             | Day, time the day was settled                                                                                              |
+| `SALE` or `REVERSAL` | Journal id, acquirer id, STAN, transmitted at, issuer id, masked card, processing code, amount, currency, authorization code, RRN, merchant id, terminal id |
+| `TOTAL`              | Issuer id, currency, count and sum of sales, count and sum of reversals                                                   |
+| `TRAILER`            | Number of `SALE` and `REVERSAL` lines                                                                                      |
+
+Sales come first, each kind by journal id. Amounts are minor units. The file is written beside its name and renamed, so a reader
+finds the old one or the new one; a file without its `TRAILER` is not whole. A sum that no `long` holds stops the file.
+
+**What it costs.** On 2 million rows on the laptop: 41 s for a first day of 2 million sales, file of 277 MB included, and 2 s for
+10,000 new sales on top of 2 million settled ones. The second figure is the price of looking at all history, and it grows with the
+journal, which nothing deletes (section 20). The limits are in section 19.
+
+**Failure modes.**
+
+- **A plan that never ends.** Written with `NOT EXISTS`, the statement ran for minutes on an empty `settlement_item`: the planner
+  took the table for empty and read all of it once for each journal row, while the statement itself was filling it. That is every
+  first day. It is written with `EXCEPT` and `INTERSECT`, which have no such plan.
+- **A failed or unknown commit** writes no file. Running it again is safe either way.
+- **A disk that hangs** while the file is written would keep a transaction open, which holds back vacuum and any later
+  migration. The server ends that session after 60 s; the next run writes the file.
+- **A first run of a large backlog** writes much log, and the switch's commits wait for the log flush (section 23). The figures
+  above were measured with no switch running, so settle such a backlog at a quiet hour.
+- **The file could not be written** after the commit: the day is settled, and the next run writes it.
+- **Text from an acquirer** (merchant id, terminal id, RRN) is in the file as sent. A program that reads it as data is safe; a
+  spreadsheet could take a leading `=` for a formula.
+
+**Tests.** `SettlementStoreTest`: the states, the edge of the day, reversals, a second run, two runs at once, a failed statement,
+and that no journal row is locked. `SettlementFileTest`: quoting, totals, overflow. `SettleCommandTest`: arguments, refusals,
+same bytes again, no migration, no half file. `CardDataLeakTest` searches the file for card numbers.
+
+**Open questions.** When to run it, and who fetches the file: whoever builds the ledger.
